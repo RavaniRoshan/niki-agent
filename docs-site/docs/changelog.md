@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 7bbfc4bf39d8f467720261a9a212e3e8b1112981054c394e68bd7c44ff1acef0
+  source-sha256: c11406fe1eac02ff8a03103d4c6f1a55d81fa6e03a359909897acc0f81d285d3
 -->
 # Changelog
 
@@ -11,7 +11,7 @@ All notable changes to Niki Agent are recorded here. The format follows
 
 The product is a single Rust binary, distributed as one archive per platform.
 
-## [Unreleased]
+## [2.4.0] - 2026-11-28
 
 ### Added
 
