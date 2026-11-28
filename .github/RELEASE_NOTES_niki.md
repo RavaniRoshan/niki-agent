@@ -41,6 +41,28 @@ No key is needed to look around — `niki` boots to a working composer.
 
 The full guides are at **<https://niki-docs.vercel.app>**.
 
+## What changed in 2.5.0
+
+**A list that finds the command you meant.** Every list that answers a partial
+word now goes through one ranked matcher: an exact name first, then a prefix, a
+word boundary, a substring, letters in order (`/pln` finds `/plan`) and finally
+a single typo (`/hlep` finds `/help`). The characters that matched are
+highlighted in the row, the highlight stays on the row you moved to as the list
+narrows instead of jumping back to the top, and a one-character query only
+matches names that start with it, so `/t` no longer lists every command with a
+`t` in it. Slash commands, `/threads` and file mentions share the engine.
+
+**Undo in the composer.** `Ctrl+Z` steps back over the last run of edits and
+`Ctrl+Shift+Z` — or `Alt+Z`, where the terminal does not report the shift bit —
+brings it forward. A word typed in one go undoes in one press, and so does a run
+of backspaces; a paste and a completion each undo as their own step. The history
+is bounded so a long session cannot grow without limit, and sending or clearing
+the draft ends it.
+
+**A draft belongs to its session.** A half-written prompt is filed under the
+session it was typed in, so `/new`, `/resume` and `/fork` no longer throw it away
+or carry it into someone else's conversation. Switching back restores it.
+
 ## What changed in 2.4.0
 
 **Every turn closes with one line you can read at a glance.** How it ended, how

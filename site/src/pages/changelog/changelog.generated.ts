@@ -15,9 +15,9 @@ export interface ChangelogRelease {
 
 export const CHANGELOG: ChangelogRelease[] = [
   {
-    "version": "Unreleased",
-    "date": null,
-    "unreleased": true,
+    "version": "2.5.0",
+    "date": "2026-11-28",
+    "unreleased": false,
     "sections": [
       {
         "title": "Added",
