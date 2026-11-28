@@ -107,6 +107,8 @@ pub enum Command {
     SelectModel(String),
     /// Compact the agent's history through its provider.
     Compact,
+    /// Ask the agent for a short recap of the conversation so far.
+    Recap,
     /// Ask the agent for its context report.
     Context,
     /// Ask for the split of what the next request would inject.
@@ -1721,6 +1723,13 @@ impl App {
                 self.open_settings();
                 None
             }
+            SlashCommand::Recap => {
+                if self.refuse_while_busy("/recap") {
+                    return None;
+                }
+                self.status.turn = TurnState::Working;
+                Some(Command::Recap)
+            }
             SlashCommand::Compact => {
                 if self.refuse_while_busy("/compact") {
                     return None;
@@ -1940,6 +1949,21 @@ impl App {
             Err(error) => self
                 .transcript
                 .push_error(format!("compaction failed: {error}")),
+        }
+    }
+
+    /// Print the recap `/recap` asked for, then return to idle.
+    ///
+    /// The recap is text for the person, not a turn: it is one notice row and
+    /// nothing is sent to the agent afterwards.
+    pub fn recapped(&mut self, result: Result<String, String>) {
+        self.status.turn = TurnState::Idle;
+        match result {
+            Ok(text) if !text.is_empty() => self.transcript.push_notice(format!("recap: {text}")),
+            Ok(_) => self
+                .transcript
+                .push_notice("nothing to recap yet; send a prompt first"),
+            Err(error) => self.transcript.push_error(format!("recap failed: {error}")),
         }
     }
 
@@ -3869,6 +3893,39 @@ mod tests {
         let last = app.transcript.rows().last().expect("notice");
         assert_eq!(last.kind, RowKind::Notice);
         assert!(last.text.contains("nothing to compact"), "{}", last.text);
+    }
+
+    #[test]
+    fn a_recap_is_one_notice_row_and_the_turn_ends() {
+        let mut app = app();
+        app.status.turn = TurnState::Working;
+
+        app.recapped(Ok("You asked for the parser fix; it is done.".to_owned()));
+
+        assert_eq!(app.status.turn, TurnState::Idle);
+        assert_eq!(app.transcript.rows().len(), 1);
+        let last = app.transcript.rows().last().expect("a notice");
+        assert_eq!(last.kind, RowKind::Notice);
+        assert!(
+            last.text.starts_with("recap: You asked for the parser fix"),
+            "{}",
+            last.text
+        );
+    }
+
+    #[test]
+    fn an_empty_recap_says_why_and_a_failed_one_is_an_error() {
+        let mut app = app();
+        app.recapped(Ok(String::new()));
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("nothing to recap yet"), "{}", last.text);
+
+        let mut failed = self::app();
+        failed.recapped(Err("provider scripted failed: 503".to_owned()));
+        let last = failed.transcript.rows().last().expect("an error");
+        assert_eq!(last.kind, RowKind::Error);
+        assert!(last.text.contains("503"), "{}", last.text);
+        assert_eq!(failed.status.turn, TurnState::Idle);
     }
 
     #[test]

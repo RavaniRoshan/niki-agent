@@ -279,3 +279,66 @@ async fn compaction_keeps_the_last_n_turns_of_a_saved_history() {
     assert!(messages[0].content.contains("kept"));
     assert_eq!(&messages[1..], &history[2..]);
 }
+
+#[tokio::test]
+async fn a_recap_answers_with_the_summary_and_leaves_the_history_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(vec![
+        reply("a1", 1, 1),
+        reply("a2", 1, 1),
+        reply("You asked for two things; both are done.", 11, 7),
+    ]);
+    let mut agent = agent(provider.clone(), dir.path());
+    for prompt in ["first", "second"] {
+        agent.run(prompt, &mut |_| {}).await.expect("run");
+    }
+    let before = agent.messages().to_vec();
+
+    let recap = agent.recap(&provider).await.expect("recap");
+
+    assert_eq!(recap, "You asked for two things; both are done.");
+    assert_eq!(agent.messages(), before.as_slice(), "nothing is folded");
+
+    let requests = provider.requests();
+    let request = requests.last().expect("recap request");
+    assert_eq!(request.messages.len(), before.len() + 1);
+    assert!(
+        request
+            .messages
+            .last()
+            .expect("instruction")
+            .content
+            .starts_with("Recap this conversation"),
+        "{}",
+        request.messages.last().expect("instruction").content
+    );
+    assert!(request.tools.is_empty(), "a recap runs no tools");
+    assert_eq!(agent.session_usage().input_tokens, 13);
+    assert_eq!(agent.session_usage().output_tokens, 9);
+}
+
+#[tokio::test]
+async fn an_empty_conversation_recaps_without_a_request() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(Vec::new());
+    let mut agent = agent(provider.clone(), dir.path());
+
+    let recap = agent.recap(&provider).await.expect("recap");
+
+    assert!(recap.is_empty());
+    assert!(provider.requests().is_empty(), "nothing to send");
+}
+
+#[tokio::test]
+async fn a_failed_recap_is_an_error_and_keeps_the_history() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(vec![reply("a1", 1, 1), failure()]);
+    let mut agent = agent(provider.clone(), dir.path());
+    agent.run("first", &mut |_| {}).await.expect("run");
+    let before = agent.messages().to_vec();
+
+    let error = agent.recap(&provider).await.expect_err("provider fails");
+
+    assert!(matches!(error, AgentError::Provider { .. }));
+    assert_eq!(agent.messages(), before.as_slice());
+}

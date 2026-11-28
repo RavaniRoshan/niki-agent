@@ -76,6 +76,8 @@ pub enum WorkerEvent {
         /// Whether the fallback dropped history without a model.
         fallback: bool,
     },
+    /// A `/recap` finished: the summary text, or why there is none.
+    Recap(Result<String, String>),
 }
 
 impl std::fmt::Debug for WorkerEvent {
@@ -99,6 +101,10 @@ impl std::fmt::Debug for WorkerEvent {
                 .field("announce", announce)
                 .finish(),
             Self::Audit(audit) => f.debug_tuple("Audit").field(audit).finish(),
+            Self::Recap(result) => f
+                .debug_tuple("Recap")
+                .field(&result.as_ref().map(|_| "ok").map_err(String::as_str))
+                .finish(),
             Self::Compacted { result, fallback } => f
                 .debug_struct("Compacted")
                 .field(
@@ -139,6 +145,7 @@ enum Request {
     Model(String),
     Mode(Mode),
     Compact(usize),
+    Recap,
     Context,
     Audit,
     System(String),
@@ -346,6 +353,22 @@ impl WorkerHandle {
                             .map_or_else(ContextAudit::default, |running| running.context_audit());
                         let _ = event_tx.send(WorkerEvent::Audit(audit));
                     }
+                    Request::Recap => {
+                        let result = match agent.as_mut() {
+                            None => Err("nothing to recap yet; send a prompt first".to_owned()),
+                            Some(running) => match providers.as_mut() {
+                                Some(build_provider) => match build_provider(&model) {
+                                    Ok(provider) => runtime
+                                        .block_on(running.recap(provider.as_ref()))
+                                        .map_err(|error| error.to_string()),
+                                    Err(message) => Err(message),
+                                },
+                                None => Err("no provider is available for a recap".to_owned()),
+                            },
+                        };
+                        send_context(&event_tx, agent.as_ref());
+                        let _ = event_tx.send(WorkerEvent::Recap(result));
+                    }
                     Request::Context => {
                         let (report, usage) = agent.as_ref().map_or_else(
                             || (ContextReport::default(), SessionUsage::default()),
@@ -430,6 +453,14 @@ impl WorkerHandle {
     /// provider builder falls back to a model-free fold and reports it.
     pub fn compact(&self, keep_last: usize) -> bool {
         self.requests.send(Request::Compact(keep_last)).is_ok()
+    }
+
+    /// Ask the agent for a short recap of the conversation so far.
+    ///
+    /// The worker answers with [`WorkerEvent::Recap`]; a session with no turn
+    /// yet answers with the reason instead of calling a provider.
+    pub fn recap(&self) -> bool {
+        self.requests.send(Request::Recap).is_ok()
     }
 
     /// Ask for the agent's [`ContextReport`] and [`SessionUsage`].
