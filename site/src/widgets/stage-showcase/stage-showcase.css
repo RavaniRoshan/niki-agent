@@ -5,12 +5,14 @@
  * palette the rest of the page uses.
  */
 
-/* The stage is the crop: the window bleeds past its right edge, so the stage
-   clips what is outside the shot. */
+/* The Stageshow Viewport Frame: a flush recessed obsidian plate bound by
+   hairline seams, with the terminal window cropped by it. */
 .ss-niki-stage {
   width: 100%;
   overflow: clip;
-  border-radius: 2px;
+  border-radius: 0;
+  background: #06070a;
+  box-shadow: inset 0 0 0 1px #282e46;
 }
 
 /* The window fills the stage and runs off the bottom edge, so the footer is
@@ -18,12 +20,14 @@
 .ss-niki-stage .ss-niki-win {
   position: absolute;
   left: 26px;
-  right: 26px;
+  /* Cropped by the frame on the right and the bottom; the content inside keeps
+     its own right inset, so nothing readable is cut. */
+  right: -46px;
   top: 24px;
-  bottom: -2px;
-  border-radius: 3px;
+  bottom: 0;
+  border-radius: 0;
   box-shadow:
-    0 0 0 1px #232a3d,
+    0 0 0 1px #282e46,
     0 26px 70px rgba(0, 0, 0, 0.72);
 }
 
@@ -52,7 +56,7 @@
 .ss-niki__body {
   flex: 1;
   min-height: 0;
-  padding: 14px 22px 0;
+  padding: 14px 68px 0 22px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -231,7 +235,7 @@
   display: flex;
   align-items: baseline;
   gap: 8px;
-  padding: 8px 22px;
+  padding: 8px 68px 8px 22px;
   border-top: 1px solid #232a3d;
   border-bottom: 1px solid #232a3d;
   min-height: 38px;
@@ -263,7 +267,7 @@
 }
 
 .ss-niki__footer {
-  padding: 7px 22px 9px;
+  padding: 7px 68px 9px 22px;
   font-size: 11.5px;
   color: #6f819c;
 }
@@ -310,16 +314,16 @@
 }
 
 .ss-niki[data-layout='compact'] .ss-niki__body {
-  padding: 10px 13px 0;
+  padding: 10px 58px 0 13px;
 }
 
 .ss-niki[data-layout='compact'] .ss-niki__composer {
-  padding: 7px 13px;
+  padding: 7px 58px 7px 13px;
   min-height: 34px;
 }
 
 .ss-niki[data-layout='compact'] .ss-niki__footer {
-  padding: 6px 13px 8px;
+  padding: 6px 58px 8px 13px;
   font-size: 10px;
 }
 
