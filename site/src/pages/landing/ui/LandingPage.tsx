@@ -9,6 +9,7 @@ import {
 import { ActiveModal, InteractiveModals } from '../../../features/detail-modals';
 import { Navbar } from '../../../widgets/navbar';
 import { HeroSection } from '../../../widgets/hero';
+import { FeatureShowcaseSection } from '../../../widgets/feature-showcase';
 import { FeatureBentoSection } from '../../../widgets/feature-bento';
 import { FeatureParallaxSection } from '../../../widgets/feature-parallax';
 import { FeatureOrbitalSection } from '../../../widgets/feature-orbital';
@@ -112,6 +113,9 @@ export function LandingPage() {
           onInstall={handleOpenInstall}
           onSelectProvider={handleSelectProvider}
         />
+
+        {/* Product shot: the terminal at an approval, every string real */}
+        <FeatureShowcaseSection />
 
         {/* Level 01: Asymmetric 12-Col Hairline Bento Grid */}
         <FeatureBentoSection onSelectDetail={handleSelectDetail} />
