@@ -926,6 +926,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "niki-fuzzy"
+version = "2.4.0"
+
+[[package]]
 name = "niki-hooks"
 version = "2.4.0"
 dependencies = [
@@ -1058,6 +1062,7 @@ dependencies = [
  "niki-agent",
  "niki-commands",
  "niki-config",
+ "niki-fuzzy",
  "niki-policy",
  "niki-provider",
  "niki-render",
@@ -1081,6 +1086,7 @@ dependencies = [
  "niki-agent",
  "niki-commands",
  "niki-config",
+ "niki-fuzzy",
  "niki-render",
  "niki-tools",
  "niki-tui",

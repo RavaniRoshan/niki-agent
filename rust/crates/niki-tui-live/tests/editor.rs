@@ -66,12 +66,9 @@ fn send(app: &mut App, prompt: &str) -> Option<Command> {
 fn the_list_puts_prefix_matches_before_substring_matches() {
     let mut app = app();
     type_text(&mut app, "/t");
-    assert_eq!(
-        names(&app),
-        [
-            "/theme", "/threads", "/tools", "/auto", "/compact", "/connect"
-        ]
-    );
+    // One letter is not a search: only names that start with `t` are listed,
+    // shortest first, plus `/cost` through its `/tokens` alias.
+    assert_eq!(names(&app), ["/theme", "/tools", "/threads", "/cost"]);
     assert_eq!(
         highlighted(&app),
         "/theme",
@@ -80,6 +77,7 @@ fn the_list_puts_prefix_matches_before_substring_matches() {
 
     let mut kept = self::app();
     type_text(&mut kept, "/t");
+    stroke(&mut kept, KeyCode::Down);
     stroke(&mut kept, KeyCode::Down);
     assert_eq!(highlighted(&kept), "/threads");
     type_text(&mut kept, "h");
@@ -109,8 +107,8 @@ fn matching_ignores_the_slash_and_the_case_of_the_draft() {
     type_text(&mut app, "/HE");
     assert_eq!(
         names(&app),
-        ["/help", "/theme", "/archive", "/threads"],
-        "`archive` also spells h-then-e in order"
+        ["/help", "/theme", "/threads", "/archive"],
+        "`threads` precedes `archive` because h-then-e is tighter there"
     );
 
     let mut app = self::app();
