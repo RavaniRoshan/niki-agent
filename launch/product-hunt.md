@@ -8,13 +8,15 @@ never claim a feature that is still under "Known gaps".
 
 **Name:** Niki Agent
 
+**Release the listing points to:** `v2.4.0` · 2026-11-28
+
 **Tagline (48 chars):** Your terminal coding agent, in one Rust binary.
 
 **Short description (under 260 chars):**
 
 > A quiet terminal coding agent in one native Rust binary. Eleven providers,
-> sessions on your disk, and an approval gate before shell commands and file writes. No runtime,
-> no account, no telemetry.
+> sessions on your disk, an approval gate before shell commands and file writes,
+> and one line that closes every turn. No runtime, no account, no telemetry.
 
 **Topics:** Developer Tools · Artificial Intelligence · Open Source · Productivity
 
@@ -35,7 +37,11 @@ never claim a feature that is still under "Known gaps".
 5. `gallery/thumbnail-240.png` — Thumbnail.
 
 The gallery is rendered from sessions recorded from the shipped binary against a
-loopback model, so the screenshots are the product, not a mock.
+loopback model, so the screenshots are the product, not a mock. These five files
+were rendered from the 2.3.0 recording; the 2.4.0 additions — the closing line
+under every turn, `read-only` in the state line, the first-turn trust card and
+the scripted footer — are not in them. Re-render from a 2.4.0 session before
+submitting, or keep the captions below, which describe what the slides do show.
 
 ## Maker comment
 
@@ -53,6 +59,16 @@ loopback model, so the screenshots are the product, not a mock.
 > It speaks to the model you already pay for: Anthropic, OpenAI, Gemini, Groq,
 > OpenRouter, Together, DeepSeek, NVIDIA, Mistral, xAI, and Ollama are built in,
 > and any OpenAI-compatible endpoint is one TOML block.
+>
+> Since the first draft of this listing the client grew the parts I use every
+> day. Every turn now closes with one line — how it ended, how long it took, how
+> many files it touched — so a long session reads back without scrolling. There
+> is a read-only switch (`--read-only`) for sessions that must not write, a
+> first-turn question before a workspace's hooks and skills load, `/fork`,
+> `/archive` and `/recap` for session housekeeping, `/ps` and `/stop` for shell
+> work a turn leaves behind, and a footer you can replace with a script of your
+> own. Multi-answer questions and separate "may run" and "may write" permissions
+> round it out.
 >
 > What I would love from you: install it, run one real task, and tell me where
 > the approval prompt got in the way — or where it should have appeared and
@@ -116,9 +132,12 @@ project hooks and skills, and sessions you can name, fork, archive, and export.
 The README's "Why this one" table is the short version.
 
 **What is still missing?**
-In-app trust prompts, `/fork` and `/archive` slash commands, `/ps` and `/stop`,
-`/recap`, two-axis permissions, and multi-select questions. The public roadmap
-is issue #114.
+There is no sandbox and no classifier: approval modes decide what asks before
+it runs, and do not constrain what an approved command can do. `--read-only`
+refuses the file tools' writes, while a shell command still follows the mode and
+the allow-list. The macOS Intel and Windows archives are built and checksummed
+but have not been run on those platforms. The public roadmap is issue #114, and
+the beta page lists the same gaps.
 
 ## Day-of checklist
 
@@ -127,7 +146,9 @@ Before submitting:
 - [ ] `niki --version` and the README badge match the newest tag.
 - [ ] `CHANGELOG.md` has an entry for that tag.
 - [ ] Both install one-liners were run into a fresh `HOME` on Linux.
-- [ ] The gallery images are the current UI.
+- [ ] The gallery images are the current UI. 2.4.0 painted a closing line under
+      every turn, added `read-only` to the state line and a trust card at the
+      first turn; re-render any slide that shows an older footer.
 - [ ] The site and docs are deployed and the beta/changelog links resolve.
 - [ ] The repo About line and topics match the listing.
 - [ ] A test issue submitted through the beta form reaches the right label.
