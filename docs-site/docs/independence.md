@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/INDEPENDENCE.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: fcf947bd58614e5d5dec91ec767109a9f8e47090c739822e1c595f91ef847aca
+  source-sha256: b8e31b73a140a7bc33681b8aa499221878e9e49815d1f73d512c8f7d994b2cca
 -->
 # Independent by design
 
@@ -46,16 +46,20 @@ Everything Niki writes lives under `NIKI_HOME` when set, otherwise `~/.niki`:
 
 ```
 ~/.niki/
-  config.toml            # providers, default model, theme, MCP servers
-  hooks.json             # user lifecycle hooks
-  skills/                # user skills
-  sessions.db            # SQLite transcript store
+  config.toml              # providers, default model, theme, MCP servers
+  credentials.toml         # keys /connect stored, owner-only permissions
+  trusted_workspaces.toml  # workspaces you granted
+  hooks.json               # user lifecycle hooks
+  skills/                  # user skills
+  sessions.db              # SQLite transcript store
 ```
 
 `NIKI_HOME` moves the whole tree, which is what makes a portable install and a
-test harness possible. The binary reads `config.toml`; it does not write it.
-Provider keys are read from the environment variable named by `api_key_env` and
-are never copied into the tree.
+test harness possible. The binary reads `config.toml`; the only files it writes
+into the tree are the `[ui]` block `/settings` saves, `credentials.toml` when
+`/connect` stores a key, and `trusted_workspaces.toml` when a workspace is
+trusted. Provider keys are otherwise read from the environment variable named by
+`api_key_env`, and a key is never written into `config.toml`.
 
 A project can carry its own `.niki/` directory for skills and hooks, so a
 repository can ship its Niki setup with it.

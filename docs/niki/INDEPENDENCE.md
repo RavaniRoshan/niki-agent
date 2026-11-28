@@ -41,16 +41,20 @@ Everything Niki writes lives under `NIKI_HOME` when set, otherwise `~/.niki`:
 
 ```
 ~/.niki/
-  config.toml            # providers, default model, theme, MCP servers
-  hooks.json             # user lifecycle hooks
-  skills/                # user skills
-  sessions.db            # SQLite transcript store
+  config.toml              # providers, default model, theme, MCP servers
+  credentials.toml         # keys /connect stored, owner-only permissions
+  trusted_workspaces.toml  # workspaces you granted
+  hooks.json               # user lifecycle hooks
+  skills/                  # user skills
+  sessions.db              # SQLite transcript store
 ```
 
 `NIKI_HOME` moves the whole tree, which is what makes a portable install and a
-test harness possible. The binary reads `config.toml`; it does not write it.
-Provider keys are read from the environment variable named by `api_key_env` and
-are never copied into the tree.
+test harness possible. The binary reads `config.toml`; the only files it writes
+into the tree are the `[ui]` block `/settings` saves, `credentials.toml` when
+`/connect` stores a key, and `trusted_workspaces.toml` when a workspace is
+trusted. Provider keys are otherwise read from the environment variable named by
+`api_key_env`, and a key is never written into `config.toml`.
 
 A project can carry its own `.niki/` directory for skills and hooks, so a
 repository can ship its Niki setup with it.
