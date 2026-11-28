@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 967d80a4b46af4bcc30990c5004be3f4b230b35fad6d2d661ec86881bf5d9a32
+  source-sha256: 146ada3ecc639ad58bc198b06753bf8c2e73766decad9fe04fefc097d8669aee
 -->
 # Changelog
 
@@ -10,6 +10,28 @@ All notable changes to Niki Agent are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 The product is a single Rust binary, distributed as one archive per platform.
+
+## [Unreleased]
+
+### Added
+
+- Every list that answers a partial word now goes through one ranked matcher:
+  slash commands, `/threads`, and the file mentions that share the same engine.
+  An exact name comes first, a prefix next, then a word boundary, a substring,
+  a compact subsequence (`/pln` finds `/plan`), and finally a single typo
+  (`/hlep` finds `/help`). The characters that matched are highlighted in the
+  row, and the highlight stays on the row you moved to as the list narrows.
+  A one-character query only matches names that start with it, so `/t` lists
+  `/theme` rather than every command containing a `t`.
+- `Ctrl+Z` undoes the draft and `Ctrl+Shift+Z` (or `Alt+Z`, where the terminal
+  does not report the shift bit) redoes it. A word typed in one go undoes in
+  one press, and so does a run of backspaces; a paste and a completion each
+  undo as their own step. The history is bounded, and sending or clearing the
+  draft ends it.
+- An unsent draft belongs to the session it was typed in. `/new`, `/resume`
+  and `/fork` file it away and bring back whatever was typed in the session
+  they open, so switching away no longer loses a half-written prompt or
+  carries it into someone else's conversation.
 
 ## [2.4.0] - 2026-11-28
 
