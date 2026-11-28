@@ -21,6 +21,7 @@ mod motion;
 mod run;
 mod scroll;
 mod status;
+mod status_script;
 mod transcript;
 mod transcript_overlay;
 mod ui;
@@ -36,6 +37,7 @@ pub use niki_tui_modals::{
 pub use run::run;
 pub use scroll::Scroll;
 pub use status::{Status, TurnResult, TurnState, TurnSummary};
+pub use status_script::StatusScript;
 pub use transcript::{Row, RowKind, Transcript};
 pub use transcript_overlay::TranscriptOverlay;
 pub use ui::{PLACEHOLDER, draw};

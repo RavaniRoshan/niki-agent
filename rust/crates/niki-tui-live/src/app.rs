@@ -39,6 +39,7 @@ use crate::status::{
     Status, TurnResult, TurnState, TurnSummary, context_percentage, describe_context,
     format_elapsed, format_tokens,
 };
+use crate::status_script::StatusScript;
 use crate::transcript::{Row, RowKind, Transcript};
 use crate::transcript_overlay::TranscriptOverlay;
 
@@ -209,6 +210,13 @@ pub struct App {
     spinner: usize,
     /// When the running turn was first seen, for the clock on the busy row.
     turn_clock: Option<Instant>,
+    /// The `[status_line]` program, when the configuration names one.
+    status_script: Option<StatusScript>,
+    /// The state the newest request described, so an unchanged frame runs
+    /// nothing.
+    status_script_signature: Option<String>,
+    /// Terminal size the footer program is told about in `COLUMNS`/`LINES`.
+    viewport: (u16, u16),
 }
 
 impl App {
@@ -258,6 +266,9 @@ impl App {
             clipboard: !clipboard_disabled(),
             spinner: 0,
             turn_clock: None,
+            status_script: None,
+            status_script_signature: None,
+            viewport: (80, 24),
         }
     }
 
@@ -328,6 +339,153 @@ impl App {
     /// The status line names it, so the person can see the switch is on.
     pub fn set_writes(&mut self, writes: WriteAccess) {
         self.status.writes = writes;
+    }
+
+    /// Install the `[status_line]` program, which draws the footer.
+    ///
+    /// A blank program installs nothing, so the built-in status line stays.
+    pub fn set_status_line(&mut self, program: Option<&str>, args: &[String]) {
+        self.status_script = StatusScript::new(program, args);
+    }
+
+    /// The size the footer program is told about in `COLUMNS` and `LINES`.
+    pub fn set_viewport(&mut self, columns: u16, lines: u16) {
+        self.viewport = (columns, lines);
+    }
+
+    /// Run the footer program when the state it describes has changed.
+    ///
+    /// One run per distinct state: the signature covers the turn, the mode, the
+    /// write switch, the queue, the model, the branch, the directory and the
+    /// context reading. A run still in flight is killed when a newer one
+    /// starts, so the footer never shows an old state.
+    pub fn sync_status_script(&mut self) {
+        if self.status_script.is_none() {
+            return;
+        }
+        let signature = self.status_script_signature_now();
+        if self.status_script_signature.as_deref() == Some(signature.as_str()) {
+            return;
+        }
+        let json = self.status_script_json();
+        let (columns, lines) = self.viewport;
+        if let Some(script) = self.status_script.as_mut() {
+            script.request(&json, columns, lines);
+        }
+        self.status_script_signature = Some(signature);
+    }
+
+    /// Take the footer program's newest answer; true when the frame changed.
+    pub fn poll_status_script(&mut self) -> bool {
+        let Some(script) = self.status_script.as_mut() else {
+            return false;
+        };
+        script.poll()
+    }
+
+    /// Whether the footer program has not answered its newest request yet.
+    #[must_use]
+    pub fn status_script_pending(&self) -> bool {
+        self.status_script
+            .as_ref()
+            .is_some_and(StatusScript::is_pending)
+    }
+
+    /// The lines the footer program drew; empty means the built-in footer.
+    #[must_use]
+    pub fn status_script_lines(&self) -> &[String] {
+        match &self.status_script {
+            Some(script) => script.lines(),
+            None => &[],
+        }
+    }
+
+    /// What the state signature names, so a change starts one run.
+    fn status_script_signature_now(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.status.turn.label(),
+            self.status.mode.label(),
+            self.status.writes.label(),
+            self.queued.len(),
+            self.status.model,
+            self.status.git_branch.as_deref().unwrap_or(""),
+            self.status.cwd,
+            self.session_id().unwrap_or(""),
+            self.status
+                .context
+                .map_or(0, |context| context.estimated_tokens),
+        )
+    }
+
+    /// The JSON the footer program reads on stdin, schema 1.
+    ///
+    /// A fact the session does not know is left out rather than sent as a
+    /// null or a zero, so a script can tell "no branch" from "not known".
+    #[must_use]
+    pub fn status_script_json(&self) -> String {
+        let mut root = serde_json::Map::new();
+        root.insert("schema".to_owned(), serde_json::Value::from(1));
+        let mut model = serde_json::Map::new();
+        model.insert(
+            "id".to_owned(),
+            serde_json::Value::from(self.status.model.clone()),
+        );
+        if let Some((provider, _)) = self.status.model.split_once(':') {
+            model.insert("provider".to_owned(), serde_json::Value::from(provider));
+        }
+        root.insert("model".to_owned(), serde_json::Value::Object(model));
+        if let Some(id) = self.session_id() {
+            let mut session = serde_json::Map::new();
+            session.insert("id".to_owned(), serde_json::Value::from(id));
+            root.insert("session".to_owned(), serde_json::Value::Object(session));
+        }
+        let mut workspace = serde_json::Map::new();
+        workspace.insert(
+            "cwd".to_owned(),
+            serde_json::Value::from(self.status.cwd.clone()),
+        );
+        if let Some(branch) = &self.status.git_branch {
+            workspace.insert(
+                "git_branch".to_owned(),
+                serde_json::Value::from(branch.clone()),
+            );
+        }
+        root.insert("workspace".to_owned(), serde_json::Value::Object(workspace));
+        let mut mode = serde_json::Map::new();
+        mode.insert(
+            "approval".to_owned(),
+            serde_json::Value::from(self.status.mode.label()),
+        );
+        mode.insert(
+            "writes".to_owned(),
+            serde_json::Value::from(self.status.writes.label()),
+        );
+        root.insert("mode".to_owned(), serde_json::Value::Object(mode));
+        root.insert(
+            "turn".to_owned(),
+            serde_json::json!({ "state": self.status.turn.label() }),
+        );
+        root.insert(
+            "queue".to_owned(),
+            serde_json::json!({ "length": self.queued.len() }),
+        );
+        if let (Some(context), Some(window)) = (self.status.context, self.status.context_window)
+            && let Some(percent) = context_percentage(context.estimated_tokens, window)
+        {
+            root.insert(
+                "context".to_owned(),
+                serde_json::json!({
+                    "window_size": window,
+                    "used_percentage": percent,
+                }),
+            );
+        }
+        root.insert(
+            "version".to_owned(),
+            serde_json::Value::from(env!("CARGO_PKG_VERSION")),
+        );
+        serde_json::Value::Object(root).to_string()
     }
 
     /// Ask whether this workspace may load its own hooks, skills and
@@ -5311,6 +5469,85 @@ mod tests {
             "no notice for a clean draft: {:?}",
             app.transcript.rows()
         );
+    }
+
+    #[test]
+    fn the_footer_json_names_the_session_and_leaves_unknown_facts_out() {
+        let mut app = app();
+        app.set_branch(Some("niki-agent".to_owned()));
+        app.status.writes = WriteAccess::Deny;
+        let json: serde_json::Value =
+            serde_json::from_str(&app.status_script_json()).expect("valid JSON");
+        assert_eq!(json["schema"], 1);
+        assert_eq!(json["model"]["id"], "mock:mock-model");
+        assert_eq!(json["model"]["provider"], "mock");
+        assert_eq!(json["workspace"]["cwd"], "/work");
+        assert_eq!(json["workspace"]["git_branch"], "niki-agent");
+        assert_eq!(json["mode"]["approval"], "manual");
+        assert_eq!(json["mode"]["writes"], "read-only");
+        assert_eq!(json["turn"]["state"], "idle");
+        assert_eq!(json["queue"]["length"], 0);
+        assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
+        assert!(
+            json.get("session").is_none(),
+            "a session id the store never issued is omitted"
+        );
+        assert!(
+            json.get("context").is_none(),
+            "a context reading the agent never reported is omitted"
+        );
+    }
+
+    #[test]
+    fn the_footer_json_reports_a_known_context_share() {
+        let mut app = app();
+        app.status.context = Some(niki_agent::ContextReport {
+            estimated_tokens: 41_000,
+            ..niki_agent::ContextReport::default()
+        });
+        app.status.context_window = Some(100_000);
+        let json: serde_json::Value =
+            serde_json::from_str(&app.status_script_json()).expect("valid JSON");
+        assert_eq!(json["context"]["window_size"], 100_000);
+        assert_eq!(json["context"]["used_percentage"], 41);
+    }
+
+    #[test]
+    fn a_configured_footer_program_replaces_the_status_line_once_per_state() {
+        let mut app = app();
+        app.set_status_line(
+            Some("sh"),
+            &["-c".to_owned(), "printf 'on branch %s' \"$PWD\"".to_owned()],
+        );
+        app.sync_status_script();
+        assert!(
+            app.status_script_pending(),
+            "the first state runs the program"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !app.poll_status_script() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the footer program never answered"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(app.status_script_lines().len(), 1);
+        assert!(app.status_script_lines()[0].starts_with("on branch "));
+
+        // The same state runs nothing: an idle session stays idle.
+        app.sync_status_script();
+        assert!(!app.status_script_pending());
+    }
+
+    #[test]
+    fn an_unconfigured_footer_program_leaves_the_builtin_lines() {
+        let mut app = app();
+        app.set_status_line(None, &[]);
+        app.sync_status_script();
+        assert!(app.status_script_lines().is_empty());
+        assert!(!app.status_script_pending());
+        assert!(!app.poll_status_script());
     }
 
     #[test]

@@ -35,6 +35,8 @@ use crate::worker::{WorkerEvent, WorkerHandle};
 /// A timeout redraws nothing: an idle session paints only when something
 /// changed.
 const IDLE_WAIT: Duration = Duration::from_secs(60);
+/// How often an idle loop checks for a `[status_line]` program's answer.
+const STATUS_SCRIPT_WAIT: Duration = Duration::from_millis(50);
 /// Turns `/compact` keeps verbatim when the agent summarises the rest.
 const COMPACT_KEEP_TURNS: usize = 6;
 
@@ -218,16 +220,29 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
             app.tick();
             changed = true;
         }
+        if let Ok(size) = screen.terminal.size() {
+            app.set_viewport(size.width, size.height);
+        }
+        app.sync_status_script();
+        if app.poll_status_script() {
+            changed = true;
+        }
         if changed {
             screen.terminal.draw(|frame| ui::draw(frame, app))?;
             show_title(app, &mut title);
         }
 
-        if !event::poll(if busy {
+        // A footer program answers off the loop, so a run in flight shortens
+        // the wait; otherwise an idle session would hold its answer until the
+        // next key.
+        let wait = if busy {
             motion::LOADING_INTERVAL
+        } else if app.status_script_pending() {
+            STATUS_SCRIPT_WAIT
         } else {
             IDLE_WAIT
-        })? {
+        };
+        if !event::poll(wait)? {
             continue;
         }
         match event::read()? {

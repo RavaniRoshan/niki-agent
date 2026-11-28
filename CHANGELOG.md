@@ -41,6 +41,13 @@ The product is a single Rust binary, distributed as one archive per platform.
   exploration session cannot edit the tree even where a mode would allow it.
   The model is told why, the status bar names the switch, reads still work, and
   a shell command still follows the mode and the allow-list.
+- A `[status_line]` program draws the footer. It reads one JSON object on stdin
+  describing the session (model, mode, write switch, turn, queue, context,
+  branch, directory, version) and prints one or two lines, which replace the
+  state line and the key hints. It runs on each state change in a thread of its
+  own, so a slow script never stalls a frame; a superseded or two-second run is
+  killed, output is drawn as plain text with escapes removed, and an empty
+  answer leaves the built-in footer.
 
 ## [2.3.0] - 2026-11-28
 
