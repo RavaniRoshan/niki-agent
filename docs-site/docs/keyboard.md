@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/KEYMAP.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 4335d84504d6897ace008a3302474dd2d45a09fa04e52846231e3eb957118f38
+  source-sha256: 02077cd2bc7a60a76edf6f67d5e46c96633460a103fce81ec73f8ddb13515fa8
 -->
 # Niki Agent -- Keymap
 
@@ -200,6 +200,7 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 
 | Command | What it does |
 | --- | --- |
+| `/archive` | Hide a saved session from the lists — this one by default — and, when it was this one, start fresh. Nothing is deleted; `niki sessions archive --undo` restores it. |
 | `/auto` | Switch to Auto approval mode without restarting. |
 | `/clear` | Start a fresh session and empty the view. |
 | `/compact` | Fold older rows out of the view; the session store keeps them. |
@@ -207,6 +208,7 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/context` | Show the conversation's size and the session's token total. |
 | `/diff` | Show the working tree's staged, unstaged and untracked changes; `/diff staged`, `/diff unstaged`, `/diff untracked` narrow it. |
 | `/export` | Write the session to `niki-<id>.md` in the workspace, or to a path you give. |
+| `/fork` | Copy a saved session — this one by default — and open the copy, so an experiment does not write over the conversation it came from. |
 | `/help` | This list. `/keys` is an alias. |
 | `/init` | Write a starter `AGENTS.md` when the workspace has none. |
 | `/manual` | Switch to Manual approval mode without restarting. |

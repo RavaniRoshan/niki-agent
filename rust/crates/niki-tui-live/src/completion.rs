@@ -133,7 +133,12 @@ mod tests {
     fn a_bare_slash_lists_the_commands_in_order() {
         let listed = names("/");
         assert_eq!(listed.len(), MAX_COMPLETIONS);
-        assert_eq!(listed[0], "/auto");
+        let expected: Vec<&'static str> = COMMANDS
+            .iter()
+            .take(MAX_COMPLETIONS)
+            .map(|command| command.name)
+            .collect();
+        assert_eq!(listed, expected, "the menu follows the command table");
     }
 
     #[test]
