@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/KEYMAP.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 7fa3c79a20a3b2e30039785e6057c90913a1331f12346390902961cb5a1736ff
+  source-sha256: cc9fe8b25c05abbb4f2ad21f7153bab90f75de9f3385ad4ea4ab1142bb4261df
 -->
 # Niki Agent -- Keymap
 
@@ -29,6 +29,8 @@ These apply when no dialog is open.
 | `Ctrl+R` | Open the session browser, the same list `/threads` draws. |
 | `Ctrl+T` | Open the whole conversation in a scrollable overlay: `Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End`, `Esc` closes. |
 | `Ctrl+Y` | Copy the newest answer to the terminal clipboard (OSC 52). `NIKI_NO_CLIPBOARD=1` turns it off. |
+| `Ctrl+Z` | Undo the last run of edits in the draft. A word typed in one go, or a run of backspaces, comes back in one press. |
+| `Ctrl+Shift+Z` / `Alt+Z` | Redo the last undone run. `Alt+Z` is there for terminals that do not report the shift bit with `Ctrl`. |
 | `Shift+Tab` | Cycle Manual, Auto and YOLO. |
 | `?` | Open the key list, when the composer is empty. |
 | `PageUp` / `PageDown` | Scroll the transcript one page. |
@@ -55,6 +57,12 @@ app).
 | `Backspace` / `Delete` | Delete before or after the cursor. |
 | `Esc` | Close the command list if it is open; otherwise clear the draft first; a further press stops the running turn. A second `Esc` within two seconds of the first, with an empty composer, restores the last prompt. |
 | `Ctrl+Y` | Copy the newest answer. |
+| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo or redo the draft. Sending or clearing the draft ends the undo history. |
+
+An unsent draft belongs to the session it was typed in: `/new`, `/resume`
+and `/fork` file it away and bring back whatever you had typed in the session
+they open, and a session with nothing typed starts with an empty composer.
+Drafts are kept for the run of the app, not across launches.
 
 Bracketed paste is enabled, so a multi-line paste arrives as one paste and is
 inserted literally. A paste never sends the prompt. A line that starts with `/`

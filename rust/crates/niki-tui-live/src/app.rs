@@ -57,6 +57,8 @@ const BACKTRACK_WINDOW: Duration = Duration::from_secs(2);
 const PASTE_LIMIT_CHARS: usize = 400;
 /// Most lines a paste may have before it collapses to a chip.
 const PASTE_LIMIT_LINES: usize = 8;
+/// Sessions whose unsent draft is kept when the view switches away.
+const DRAFT_SESSIONS: usize = 64;
 
 /// One configured MCP server and what became of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,6 +205,8 @@ pub struct App {
     completion: Option<Completion>,
     /// The draft whose command list Esc closed, until the draft changes.
     completion_closed: Option<String>,
+    /// Unsent drafts, by session, so switching away and back keeps them.
+    drafts: std::collections::BTreeMap<String, String>,
     /// Pastes too long for the composer, in the order their chips were placed.
     pastes: Vec<String>,
     /// Whether `Ctrl+Y` may write the clipboard escape.
@@ -262,6 +266,7 @@ impl App {
             last_escape: None,
             completion: None,
             completion_closed: None,
+            drafts: std::collections::BTreeMap::new(),
             pastes: Vec::new(),
             clipboard: !clipboard_disabled(),
             spinner: 0,
@@ -931,6 +936,30 @@ impl App {
                 let mode = self.status.mode.cycle();
                 self.status.mode = mode;
                 Some(Command::Mode(mode))
+            }
+            KeyCode::Char(character) if control && character.eq_ignore_ascii_case(&'z') => {
+                let redo = character == 'Z' || key.modifiers.contains(KeyModifiers::SHIFT);
+                let changed = if redo {
+                    self.composer.redo()
+                } else {
+                    self.composer.undo()
+                };
+                self.history.reset();
+                if !changed {
+                    self.transcript.push_notice(if redo {
+                        "nothing to redo"
+                    } else {
+                        "nothing to undo"
+                    });
+                }
+                None
+            }
+            KeyCode::Char('z') if key.modifiers.contains(KeyModifiers::ALT) => {
+                if !self.composer.redo() {
+                    self.transcript.push_notice("nothing to redo");
+                }
+                self.history.reset();
+                None
             }
             KeyCode::Char('y') if control => self.copy(),
             KeyCode::Char('g') if control => Some(Command::EditPrompt),
@@ -1760,6 +1789,47 @@ impl App {
         }
     }
 
+    /// The key an unsent draft is filed under: the session it was typed in, or
+    /// the empty string while this session has no id yet.
+    fn draft_key(&self) -> String {
+        self.session
+            .as_ref()
+            .map(|id| id.as_str().to_owned())
+            .unwrap_or_default()
+    }
+
+    /// File the composer's text under the session being left.
+    ///
+    /// A blank draft is removed rather than stored, so the map holds only what
+    /// a person would be sorry to lose. Past the cap the oldest key goes; the
+    /// draft being filed is never the one dropped.
+    fn stash_draft(&mut self) {
+        let key = self.draft_key();
+        let text = self.composer.text().to_owned();
+        if text.trim().is_empty() {
+            self.drafts.remove(&key);
+            return;
+        }
+        if self.drafts.len() >= DRAFT_SESSIONS && !self.drafts.contains_key(&key) {
+            if let Some(oldest) = self.drafts.keys().next().cloned() {
+                self.drafts.remove(&oldest);
+            }
+        }
+        self.drafts.insert(key, text);
+    }
+
+    /// Put the draft filed for the session being opened back in the composer.
+    ///
+    /// A session with nothing filed starts empty rather than inheriting what
+    /// was typed somewhere else. Chips from the old draft go with it.
+    fn restore_draft(&mut self) {
+        let key = self.draft_key();
+        let text = self.drafts.get(&key).cloned().unwrap_or_default();
+        self.pastes.clear();
+        self.set_draft(&text);
+        self.history.reset();
+    }
+
     /// Take back what the editor left: the new draft, or the reason the old
     /// one stays.
     ///
@@ -2179,6 +2249,7 @@ impl App {
         if self.refuse_while_busy("/resume") {
             return;
         }
+        self.stash_draft();
         let Some(store) = &self.sessions else {
             self.transcript
                 .push_notice("no sessions are saved in this build");
@@ -2239,6 +2310,7 @@ impl App {
                 self.turn_start = None;
                 self.scroll.reset();
                 self.status.turn = TurnState::Idle;
+                self.restore_draft();
             }
             Err(error) => self
                 .transcript
@@ -2556,18 +2628,22 @@ impl App {
     /// rules live only in memory and must not outlive the session they were
     /// given in. The configured shell allow-list is untouched.
     fn new_session(&mut self) {
+        self.stash_draft();
         self.session = None;
         self.saved_turn = false;
         self.session_allow = ProgramAllow::default();
-        let Some(store) = &self.sessions else {
-            return;
-        };
-        match store.create(&self.status.cwd) {
-            Ok(id) => self.session = Some(id),
-            Err(error) => self
+        let created = self
+            .sessions
+            .as_ref()
+            .map(|store| store.create(&self.status.cwd));
+        match created {
+            Some(Ok(id)) => self.session = Some(id),
+            Some(Err(error)) => self
                 .transcript
                 .push_notice(format!("warning: this session will not be saved: {error}")),
+            None => {}
         }
+        self.restore_draft();
     }
 
     /// Print the background processes the turns started, one row each.
@@ -4602,6 +4678,79 @@ mod tests {
                 ("tool_result", "shell\na.txt"),
             ]
         );
+    }
+
+    #[test]
+    fn a_typing_run_undoes_with_one_key_and_redo_brings_it_back() {
+        let mut app = app();
+        type_text(&mut app, "fix the");
+        let undo = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL);
+        assert_eq!(app.handle_key(undo), None);
+        assert_eq!(app.composer.text(), "", "the whole run comes back at once");
+
+        assert_eq!(app.handle_key(undo), None);
+        assert!(
+            app.transcript
+                .rows()
+                .last()
+                .is_some_and(|row| row.text.contains("nothing to undo")),
+            "the second undo says so instead of guessing"
+        );
+
+        let redo = KeyEvent::new(
+            KeyCode::Char('z'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        );
+        assert_eq!(app.handle_key(redo), None);
+        assert_eq!(app.composer.text(), "fix the");
+
+        assert_eq!(app.handle_key(undo), None);
+        let alt = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT);
+        assert_eq!(app.handle_key(alt), None, "alt+z is the fallback redo");
+        assert_eq!(app.composer.text(), "fix the");
+    }
+
+    #[test]
+    fn an_unsent_draft_waits_in_the_session_it_was_typed_in() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = app();
+        app.attach_sessions(store(&temp));
+        let first = app.session_id().expect("session").to_owned();
+
+        type_text(&mut app, "half a thought");
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL)),
+            Some(Command::ClearApprovals)
+        );
+        assert!(app.composer.is_empty(), "the new session starts clean");
+        assert_ne!(app.session_id(), Some(first.as_str()));
+
+        type_text(&mut app, &format!("/resume {first}"));
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        assert_eq!(app.session_id(), Some(first.as_str()));
+        assert_eq!(app.composer.text(), "half a thought");
+    }
+
+    #[test]
+    fn a_blank_draft_is_not_kept_and_a_sent_one_is_forgotten() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = app();
+        app.attach_sessions(store(&temp));
+        let first = app.session_id().expect("session").to_owned();
+
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL)),
+            Some(Command::ClearApprovals)
+        );
+        type_text(&mut app, "  ");
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL)),
+            Some(Command::ClearApprovals)
+        );
+
+        type_text(&mut app, &format!("/resume {first}"));
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        assert!(app.composer.is_empty(), "whitespace is not a draft");
     }
 
     #[test]

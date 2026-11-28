@@ -53,6 +53,7 @@ pub const GROUPS: [ShortcutGroup; 3] = [
             ("enter", "Send or queue"),
             ("alt+enter", "New line; steers"),
             ("escape escape", "Restore last prompt"),
+            ("ctrl+z", "Undo the draft"),
             ("ctrl+g", "Edit in $EDITOR"),
             ("ctrl+y", "Copy answer"),
         ],
@@ -141,6 +142,10 @@ impl HelpOverlay {
                 "Clear the draft; on an empty composer, restore the last prompt",
             ),
             ("ctrl+y", "Copy the newest answer to the terminal clipboard"),
+            (
+                "ctrl+z, ctrl+shift+z",
+                "Undo a run of edits, or bring it back; alt+z redoes where the terminal drops the shift bit",
+            ),
         ];
         ENTRIES
     }

@@ -1,11 +1,40 @@
+use std::collections::VecDeque;
+
+/// Undo steps kept before the oldest is dropped.
+const UNDO_STEPS: usize = 100;
+/// Bytes the undo and redo stacks may hold between them.
+const UNDO_BYTES: usize = 512 * 1024;
+
+/// One step the composer can return to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Snapshot {
+    text: String,
+    cursor: usize,
+}
+
+/// Which run of edits is in progress, so a burst of keystrokes undoes once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Run {
+    #[default]
+    None,
+    Typing,
+    Deleting,
+}
+
 /// The multi-line prompt at the bottom of the screen.
 ///
 /// The cursor is a character index, not a byte offset, so a prompt with
 /// non-ASCII text edits and renders the way the person typed it.
+///
+/// Undo keeps whole runs: a word typed in one go comes back in one `Ctrl+Z`,
+/// and so does a run of backspaces. A paste or a completion is its own step.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Composer {
     text: String,
     cursor: usize,
+    undo: VecDeque<Snapshot>,
+    redo: Vec<Snapshot>,
+    run: Run,
 }
 
 impl Composer {
@@ -65,13 +94,17 @@ impl Composer {
 
     /// Insert one character at the cursor.
     pub fn insert_char(&mut self, character: char) {
+        self.record(Run::Typing);
         let at = self.byte_index();
         self.text.insert(at, character);
         self.cursor += 1;
     }
 
     /// Insert text, newlines included, at the cursor.
+    ///
+    /// A paste or a completion lands as its own undo step.
     pub fn insert_str(&mut self, text: &str) {
+        self.record(Run::None);
         let at = self.byte_index();
         self.text.insert_str(at, text);
         self.cursor += text.chars().count();
@@ -79,7 +112,10 @@ impl Composer {
 
     /// Break the line at the cursor.
     pub fn newline(&mut self) {
-        self.insert_char('\n');
+        self.record(Run::None);
+        let at = self.byte_index();
+        self.text.insert(at, '\n');
+        self.cursor += 1;
     }
 
     /// Remove the character before the cursor.
@@ -87,6 +123,7 @@ impl Composer {
         if self.cursor == 0 {
             return;
         }
+        self.record(Run::Deleting);
         let end = self.byte_index();
         self.cursor -= 1;
         let start = self.byte_index();
@@ -98,6 +135,7 @@ impl Composer {
         if self.cursor >= self.text.chars().count() {
             return;
         }
+        self.record(Run::Deleting);
         let start = self.byte_index();
         self.cursor += 1;
         let end = self.byte_index();
@@ -107,17 +145,20 @@ impl Composer {
 
     /// Move one character left.
     pub fn left(&mut self) {
+        self.run = Run::None;
         self.cursor = self.cursor.saturating_sub(1);
     }
 
     /// Move one character right.
     pub fn right(&mut self) {
+        self.run = Run::None;
         self.cursor = (self.cursor + 1).min(self.text.chars().count());
     }
 
     /// Move to the same column of the previous line, or to the start of the
     /// text from the first line.
     pub fn up(&mut self) {
+        self.run = Run::None;
         let (row, column) = self.row_col();
         if row == 0 {
             self.cursor = 0;
@@ -131,6 +172,7 @@ impl Composer {
     /// Move to the same column of the next line, or to the end of the text from
     /// the last line.
     pub fn down(&mut self) {
+        self.run = Run::None;
         let (row, column) = self.row_col();
         if row + 1 >= self.line_count() {
             self.cursor = self.text.chars().count();
@@ -143,26 +185,117 @@ impl Composer {
 
     /// Move to the start of the current line.
     pub fn home(&mut self) {
+        self.run = Run::None;
         let (row, _) = self.row_col();
         self.cursor = self.row_start(row);
     }
 
     /// Move to the end of the current line.
     pub fn end(&mut self) {
+        self.run = Run::None;
         let (row, _) = self.row_col();
         self.cursor = self.row_start(row) + self.row_width(row);
     }
 
     /// Empty the composer and return what it held.
+    ///
+    /// The undo stacks go with the text: what was sent is in the history, not
+    /// behind `Ctrl+Z`.
     pub fn take(&mut self) -> String {
-        self.cursor = 0;
+        self.forget();
         std::mem::take(&mut self.text)
     }
 
     /// Empty the composer.
     pub fn clear(&mut self) {
-        self.cursor = 0;
+        self.forget();
         self.text.clear();
+    }
+
+    /// Step back to the state before the last run of edits.
+    ///
+    /// Returns whether anything changed, so a caller can leave a notice when
+    /// there is nothing left to undo.
+    pub fn undo(&mut self) -> bool {
+        self.run = Run::None;
+        let Some(previous) = self.undo.pop_back() else {
+            return false;
+        };
+        self.redo.push(self.snapshot());
+        self.restore(previous);
+        true
+    }
+
+    /// Step forward again after [`Self::undo`].
+    pub fn redo(&mut self) -> bool {
+        self.run = Run::None;
+        let Some(next) = self.redo.pop() else {
+            return false;
+        };
+        self.push_undo(self.snapshot());
+        self.restore(next);
+        true
+    }
+
+    /// Whether `Ctrl+Z` has anywhere to go.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    /// Whether redo has anywhere to go.
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            text: self.text.clone(),
+            cursor: self.cursor,
+        }
+    }
+
+    fn restore(&mut self, snapshot: Snapshot) {
+        self.text = snapshot.text;
+        self.cursor = snapshot.cursor.min(self.text.chars().count());
+    }
+
+    /// Take a snapshot unless this edit continues the run already open.
+    fn record(&mut self, run: Run) {
+        if self.run != Run::None && self.run == run {
+            return;
+        }
+        // A new edit invalidates the redo branch, but a redo step itself does
+        // not: `Self::redo` pushes through [`Self::push_undo`] directly.
+        self.redo.clear();
+        self.push_undo(self.snapshot());
+        self.run = run;
+    }
+
+    fn push_undo(&mut self, snapshot: Snapshot) {
+        self.undo.push_back(snapshot);
+        while self.undo.len() > UNDO_STEPS {
+            self.undo.pop_front();
+        }
+        while self.undo.len() > 1 && self.bytes() > UNDO_BYTES {
+            self.undo.pop_front();
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        self.undo
+            .iter()
+            .chain(self.redo.iter())
+            .map(|snapshot| snapshot.text.len())
+            .sum()
+    }
+
+    fn forget(&mut self) {
+        self.cursor = 0;
+        self.undo.clear();
+        self.redo.clear();
+        self.run = Run::None;
     }
 
     fn byte_index(&self) -> usize {
@@ -317,5 +450,98 @@ mod tests {
         assert_eq!(composer.take(), "send me");
         assert!(composer.is_empty());
         assert_eq!(composer.take(), "");
+    }
+
+    #[test]
+    fn a_typing_run_undoes_in_one_step_and_redoes_whole() {
+        let mut composer = Composer::default();
+        composer.insert_str("fix the ");
+        for character in "auth".chars() {
+            composer.insert_char(character);
+        }
+        assert!(composer.undo());
+        assert_eq!(composer.text(), "fix the ");
+        assert!(composer.undo());
+        assert_eq!(composer.text(), "");
+        assert!(!composer.undo(), "nothing is left behind the first edit");
+        assert!(composer.redo());
+        assert_eq!(composer.text(), "fix the ");
+        assert!(composer.redo());
+        assert_eq!(composer.text(), "fix the auth");
+        assert_eq!(composer.row_col(), (0, 12));
+    }
+
+    #[test]
+    fn a_paste_is_its_own_step_and_a_later_run_undoes_separately() {
+        let mut composer = Composer::default();
+        composer.insert_str("one\ntwo");
+        composer.insert_char('!');
+        assert!(composer.undo());
+        assert_eq!(composer.text(), "one\ntwo");
+        assert!(composer.undo());
+        assert_eq!(composer.text(), "");
+    }
+
+    #[test]
+    fn backspaces_undo_as_one_run() {
+        let mut composer = Composer::default();
+        composer.insert_str("abc");
+        composer.backspace();
+        composer.backspace();
+        composer.backspace();
+        assert_eq!(composer.text(), "");
+        assert!(composer.undo());
+        assert_eq!(composer.text(), "abc");
+    }
+
+    #[test]
+    fn a_cursor_move_breaks_the_typing_run() {
+        let mut composer = Composer::default();
+        composer.insert_str("ab");
+        composer.left();
+        composer.insert_char('X');
+        assert_eq!(composer.text(), "aXb");
+        assert!(composer.undo());
+        assert_eq!(composer.text(), "ab");
+        assert_eq!(composer.row_col(), (0, 1), "the cursor returns with it");
+    }
+
+    #[test]
+    fn undo_restores_non_ascii_text_and_its_cursor() {
+        let mut composer = Composer::default();
+        composer.insert_str("héllo");
+        composer.left();
+        composer.insert_str("ô");
+        assert_eq!(composer.text(), "héllôo");
+        assert!(composer.undo());
+        assert_eq!(composer.text(), "héllo");
+        assert_eq!(composer.row_col(), (0, 4));
+    }
+
+    #[test]
+    fn the_undo_stack_is_bounded_and_costs_no_more_than_its_budget() {
+        let mut composer = Composer::default();
+        for index in 0..250 {
+            composer.insert_str(&index.to_string());
+        }
+        let mut steps = 0;
+        while composer.undo() {
+            steps += 1;
+            assert!(steps <= UNDO_STEPS, "the stack kept more than its cap");
+        }
+        assert!(steps > 0);
+        assert!(composer.text().len() < 1000, "old text falls off the front");
+    }
+
+    #[test]
+    fn sending_or_clearing_drops_what_undo_could_bring_back() {
+        let mut composer = Composer::default();
+        composer.insert_str("sent");
+        composer.take();
+        assert!(!composer.undo());
+        composer.insert_str("dropped");
+        composer.clear();
+        assert!(!composer.undo());
+        assert!(composer.is_empty());
     }
 }
