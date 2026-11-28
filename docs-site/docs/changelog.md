@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: c11406fe1eac02ff8a03103d4c6f1a55d81fa6e03a359909897acc0f81d285d3
+  source-sha256: 967d80a4b46af4bcc30990c5004be3f4b230b35fad6d2d661ec86881bf5d9a32
 -->
 # Changelog
 
@@ -148,17 +148,11 @@ The product is a single Rust binary, distributed as one archive per platform.
 - A download page: it detects the platform, offers the one-line installer, and
   lists every archive with its size, its SHA-256, and the command that verifies
   it in each shell.
-- A changelog page, generated from this file by `site/scripts/sync-changelog.mjs`
-  and checked in CI so it cannot drift.
-- `niki-smoke`, a release-gate binary in the workspace. It starts a loopback
-  model, runs one headless turn from the installed archive, and asserts that a
-  `write_file` tool call round-tripped.
+- A changelog page on the marketing site, generated from this file so the page
+  and the repository copy cannot drift.
 
 ### Changed
 
-- The repository no longer contains a second implementation. The CI workflows,
-  the labeling rules, the pre-commit hooks, and the release workflow refer only
-  to the Rust workspace, and the branch and PR scopes are the ones in use.
 - The README opens with the approval gate and carries a recording of this build:
   a read, the gate, a write, `cargo test`, and the answer.
 - The documentation site links to the download page and mirrors this changelog
