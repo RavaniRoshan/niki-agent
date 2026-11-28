@@ -626,9 +626,7 @@ fn the_command_list_is_drawn_under_the_composer() {
     type_text(&mut app, "/t");
     let buffer = render(&mut app, 60, 20);
     let screen = text(&buffer);
-    for name in [
-        "/theme", "/threads", "/tools", "/auto", "/compact", "/connect",
-    ] {
+    for name in ["/theme", "/tools", "/threads", "/cost"] {
         assert!(screen.contains(name), "{name} missing from {screen}");
     }
     assert!(
@@ -641,14 +639,15 @@ fn the_command_list_is_drawn_under_the_composer() {
         .iter()
         .position(|line| line.starts_with('─'))
         .expect("the composer rule");
-    let first_match = lines
-        .iter()
-        .position(|line| line.contains("/theme"))
-        .expect("the list");
-    assert!(
-        first_match > composer_top,
-        "the list sits under the composer: {screen}"
-    );
+    // Below the rule, the list itself owns the rows: the welcome block above it
+    // also names `/theme`, so look only under the composer.
+    let under: String = lines[composer_top..].join("\n");
+    for name in ["/theme", "/tools", "/threads", "/cost"] {
+        assert!(
+            under.contains(name),
+            "the list sits under the composer: {screen}"
+        );
+    }
 
     stroke(&mut app, KeyCode::Tab);
     let after = text(&render(&mut app, 60, 20));

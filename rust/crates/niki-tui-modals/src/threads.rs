@@ -194,22 +194,45 @@ impl ThreadPicker {
         };
     }
 
-    /// Recompute the matching rows and put the highlight back on the first.
+    /// Recompute the matching rows, best first, and keep the highlight where
+    /// it was whenever that row still matches.
+    ///
+    /// Ranking is [`niki_fuzzy`]'s, over whichever of the preview, directory or
+    /// id matches the typed word most strongly. Keeping the highlight is what
+    /// makes a narrowing filter feel like a search rather than a reset.
     fn refilter(&mut self) {
-        let needle = self.filter.to_lowercase();
-        self.visible = self
+        let needle = self.filter.trim();
+        let was_on = self.highlighted().map(|entry| entry.id.clone());
+        let mut hits: Vec<(u32, usize)> = self
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, entry)| {
-                needle.is_empty()
-                    || entry.preview.to_lowercase().contains(&needle)
-                    || entry.cwd.to_lowercase().contains(&needle)
-                    || entry.id.to_lowercase().contains(&needle)
+            .filter_map(|(index, entry)| {
+                if needle.is_empty() {
+                    return Some((0, index));
+                }
+                [
+                    entry.preview.as_str(),
+                    entry.cwd.as_str(),
+                    entry.id.as_str(),
+                ]
+                .iter()
+                .filter_map(|field| niki_fuzzy::best(needle, field))
+                .max_by_key(|found| found.score)
+                .map(|found| (found.score, index))
             })
-            .map(|(index, _)| index)
             .collect();
-        self.selected = 0;
+        hits.sort_by(|(left_score, left), (right_score, right)| {
+            right_score.cmp(left_score).then_with(|| left.cmp(right))
+        });
+        self.visible = hits.into_iter().map(|(_, index)| index).collect();
+        self.selected = was_on
+            .and_then(|id| {
+                self.visible
+                    .iter()
+                    .position(|index| self.entries[*index].id == id)
+            })
+            .unwrap_or(0);
     }
 }
 
@@ -254,6 +277,38 @@ mod tests {
         assert!(picker.is_filtered_empty());
         assert_eq!(picker.len(), 0);
         assert!(picker.highlighted().is_none());
+    }
+
+    #[test]
+    fn the_filter_reaches_a_session_by_a_subsequence_of_its_preview() {
+        let mut picker = picker();
+        type_text(&mut picker, "dpl");
+        assert_eq!(picker.len(), 1, "dpl reaches `deploy the site`");
+        assert_eq!(
+            picker.highlighted().map(|entry| entry.id.as_str()),
+            Some("a1")
+        );
+    }
+
+    #[test]
+    fn the_highlight_stays_on_its_row_when_the_filter_narrows() {
+        let mut picker = ThreadPicker::new(vec![
+            ThreadEntry::new("a1", Some("deploy the site"), 4, "/work/site"),
+            ThreadEntry::new("b2", Some("deploy the parser"), 2, "/work/parser"),
+        ]);
+        type_text(&mut picker, "deploy");
+        assert_eq!(picker.len(), 2);
+        picker.handle_key(key(KeyCode::Down));
+        let picked = picker.highlighted().map(|entry| entry.id.clone());
+        assert_eq!(picked.as_deref(), Some("b2"));
+
+        type_text(&mut picker, " par");
+        assert_eq!(picker.len(), 1, "only the parser row survives");
+        assert_eq!(
+            picker.highlighted().map(|entry| entry.id.as_str()),
+            Some("b2"),
+            "a narrowing filter keeps the row it was on"
+        );
     }
 
     #[test]

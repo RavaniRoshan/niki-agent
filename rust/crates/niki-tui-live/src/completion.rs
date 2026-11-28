@@ -1,6 +1,7 @@
 //! Matching a draft against the slash commands while it is typed.
 
 use niki_commands::{COMMANDS, CommandInfo};
+use niki_fuzzy::Match;
 
 /// How many commands the list shows at once.
 pub const MAX_COMPLETIONS: usize = 6;
@@ -9,23 +10,27 @@ pub const MAX_COMPLETIONS: usize = 6;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Completion {
     matches: Vec<&'static CommandInfo>,
+    positions: Vec<Vec<usize>>,
     selected: usize,
 }
 
 impl Completion {
     /// The list for `draft`, when it is a command name in progress.
     ///
-    /// A draft matches while it is one word behind a slash: names that start
-    /// with the word come first, then names that contain it elsewhere, each in
-    /// the registry's order.
+    /// A draft matches while it is one word behind a slash. Ranking is
+    /// [`niki_fuzzy`]'s: an exact name first, then a prefix, then a word
+    /// inside the name, then a substring, then a subsequence such as `pln`
+    /// for `/plan`, then one typo. A command whose alias matches is listed
+    /// just below one whose name does.
     #[must_use]
     pub fn of(draft: &str) -> Option<Self> {
-        let matches = matching(draft);
+        let (matches, positions) = matching(draft);
         if matches.is_empty() {
             return None;
         }
         Some(Self {
             matches,
+            positions,
             selected: 0,
         })
     }
@@ -34,6 +39,14 @@ impl Completion {
     #[must_use]
     pub fn commands(&self) -> &[&'static CommandInfo] {
         &self.matches
+    }
+
+    /// The character offsets the draft matched in the command at `index`,
+    /// for highlighting. Empty when the row matched by alias, or when there is
+    /// no such index.
+    #[must_use]
+    pub fn positions(&self, index: usize) -> &[usize] {
+        self.positions.get(index).map_or(&[], Vec::as_slice)
     }
 
     /// The index of the highlighted command.
@@ -74,48 +87,68 @@ impl Completion {
     }
 }
 
-fn matching(draft: &str) -> Vec<&'static CommandInfo> {
+fn matching(draft: &str) -> (Vec<&'static CommandInfo>, Vec<Vec<usize>>) {
     let Some(word) = draft.strip_prefix('/') else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     if word.chars().any(char::is_whitespace) {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
-    let word = word.to_lowercase();
-    let mut ranked: Vec<(u8, usize, &'static CommandInfo)> = Vec::new();
+    let mut ranked: Vec<(u32, usize, &'static CommandInfo, Vec<usize>)> = Vec::new();
     for (index, command) in COMMANDS.iter().enumerate() {
-        let Some(name) = command.name.strip_prefix('/') else {
-            continue;
+        let name = command.name.trim_start_matches('/');
+        // The list draws the name with its slash, so a position the matcher
+        // found in `name` has to shift by the characters the slash occupies
+        // before a caller can highlight `command.name`.
+        let lead = command.name[..command.name.len() - name.len()]
+            .chars()
+            .count();
+        let by_name = niki_fuzzy::best(word, name);
+        let by_alias = command
+            .aliases
+            .iter()
+            .filter_map(|alias| niki_fuzzy::best(word, alias.trim_start_matches('/')))
+            .max_by_key(|found| found.score);
+        // A name match carries positions for highlighting; an alias match
+        // surfaces the command but highlights nothing, because the row draws
+        // the name, not the alias. An alias sits just under the name it names.
+        let (found, from_name) = match (by_name, by_alias) {
+            (Some(name), Some(alias)) if alias.score > name.score => (
+                Match {
+                    score: alias.score.saturating_sub(50),
+                    positions: Vec::new(),
+                },
+                false,
+            ),
+            (Some(name), _) => (name, true),
+            (None, Some(alias)) => (
+                Match {
+                    score: alias.score.saturating_sub(50),
+                    positions: Vec::new(),
+                },
+                false,
+            ),
+            (None, None) => continue,
         };
-        let name = name.to_lowercase();
-        let rank = if name.starts_with(&word) {
-            0
-        } else if name.contains(word.as_str()) {
-            1
-        } else if is_subsequence(&word, &name) {
-            2
+        let positions = if from_name {
+            found.positions.iter().map(|at| at + lead).collect()
         } else {
-            continue;
+            found.positions
         };
-        ranked.push((rank, index, command));
+        ranked.push((found.score, index, command, positions));
     }
-    ranked.sort_by_key(|(rank, index, _)| (*rank, *index));
+    ranked.sort_by(
+        |(left_score, left_index, _, _), (right_score, right_index, _, _)| {
+            right_score
+                .cmp(left_score)
+                .then_with(|| left_index.cmp(right_index))
+        },
+    );
     ranked
         .into_iter()
         .take(MAX_COMPLETIONS)
-        .map(|(_, _, command)| command)
-        .collect()
-}
-
-/// Whether every character of `needle` appears in `haystack` in order.
-///
-/// This is the loose tier: `/cmpct` reaches `/compact` without the person
-/// remembering where the vowels are.
-fn is_subsequence(needle: &str, haystack: &str) -> bool {
-    let mut haystack = haystack.chars();
-    needle
-        .chars()
-        .all(|wanted| haystack.any(|candidate| candidate == wanted))
+        .map(|(_, _, command, positions)| (command, positions))
+        .unzip()
 }
 
 #[cfg(test)]
@@ -124,6 +157,7 @@ mod tests {
 
     fn names(draft: &str) -> Vec<&'static str> {
         matching(draft)
+            .0
             .into_iter()
             .map(|command| command.name)
             .collect()
@@ -165,5 +199,60 @@ mod tests {
     #[test]
     fn whitespace_ends_the_command_name() {
         assert!(names("/clear now").is_empty());
+    }
+
+    #[test]
+    fn a_typo_still_reaches_the_command() {
+        assert!(names("/hlep").contains(&"/help"), "a transposition");
+        assert!(names("/hxlp").contains(&"/help"), "a substitution");
+        assert!(names("/helps").contains(&"/help"), "an extra character");
+    }
+
+    #[test]
+    fn an_alias_lists_the_command_it_names() {
+        // `/auth` is an alias of `/connect`; the row drawn is still `/connect`.
+        assert!(names("/auth").contains(&"/connect"));
+        assert!(names("/q").contains(&"/quit"));
+    }
+
+    #[test]
+    fn a_name_match_highlights_inside_the_name() {
+        let completion = Completion::of("/cmpct").expect("matches");
+        let index = completion
+            .commands()
+            .iter()
+            .position(|command| command.name == "/compact")
+            .expect("compact is listed");
+        let positions = completion.positions(index);
+        // c(1) o m(3) p(4) a c(6) t(7) — the `o` and `a` are skipped.
+        assert_eq!(positions, &[1, 3, 4, 6, 7], "c m p c t inside /compact");
+        assert!(positions.iter().all(|at| *at < "/compact".chars().count()));
+    }
+
+    #[test]
+    fn an_alias_match_highlights_nothing() {
+        let completion = Completion::of("/auth").expect("matches");
+        let index = completion
+            .commands()
+            .iter()
+            .position(|command| command.name == "/connect")
+            .expect("connect is listed");
+        assert!(completion.positions(index).is_empty());
+    }
+
+    #[test]
+    fn the_highlight_survives_a_narrower_query() {
+        let mut completion = Completion::of("/co").expect("matches");
+        completion.down();
+        let picked = completion.selected().name;
+        let mut refined = Completion::of("/con").expect("matches");
+        refined.reselect(picked);
+        if refined
+            .commands()
+            .iter()
+            .any(|command| command.name == picked)
+        {
+            assert_eq!(refined.selected().name, picked);
+        }
     }
 }
