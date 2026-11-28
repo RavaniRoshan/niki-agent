@@ -87,9 +87,11 @@ An unknown `--mode` is a warning, not a failure: the run continues in `manual`.
 | `niki: <provider> returned HTTP 403: …` | The key lacks access to that model or endpoint. |
 | `niki: <provider> sent a stream this client cannot read: …` | The endpoint speaks the other wire protocol; change `protocol`. |
 
-Niki reads keys only from the environment variable named in the provider block.
-It does not write a key to disk, so there is no stored-key fallback to check.
-The variable name for each provider is in [Providers](/providers/).
+Niki reads a provider key from the environment variable named in its provider
+block, and `/connect` can also store one in `credentials.toml` with owner-only
+permissions. When both exist the stored key is used, so renew a key in
+`/connect` as well as in your shell profile. The variable name for each
+provider is in [Providers](/providers/).
 
 ## The workspace will not open
 

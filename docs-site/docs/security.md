@@ -1,7 +1,7 @@
 <!--
   Mirrored from SECURITY.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: d469808cd8f79e0319662698877000705f766a40ef051a0352b409e4bf7f3c10
+  source-sha256: 09654997507175007d7c813222c60ec36b6b654c74babe513ab464d9ce2dc7e9
 -->
 # Security policy
 
@@ -34,10 +34,10 @@ Reporters are credited in the advisory unless they ask not to be.
 
 | Version | Supported |
 | --- | --- |
-| 2.2.x | Yes |
-| 2.1.x | Security fixes only |
-| 2.0.x | No |
-| < 2.0 | No |
+| 2.4.x | Yes |
+| 2.3.x | Security fixes only |
+| 2.2.x | No |
+| < 2.2 | No |
 
 ## What the agent can do
 
@@ -77,7 +77,7 @@ flag in this build.
 | Hooks | `hooks.json` commands are shell code and run as you. A project file is read only after `niki trust` records the workspace; review it before granting that. |
 | Skills | Instruction files the model reads. A skill cannot execute code by itself, but it can direct the model to call a tool, and those calls meet the same policy gate. |
 | Release artifacts | `SHA256SUMS` covers every archive; the installer verifies it before installing. |
-| Configuration and keys | Niki reads `config.toml` and reads provider keys from the environment variables it names. It does not write the configuration and does not store keys. |
+| Configuration and keys | Niki reads `config.toml`. `/connect` can store a provider key in `credentials.toml` beside it, written with owner-only permissions where the platform has them; `/settings` writes the `[ui]` block back and `niki trust` writes `trusted_workspaces.toml`. A key is never written into `config.toml`. |
 | Network | The only outbound requests are to the provider endpoint and the MCP endpoints you configure. This build makes no update check, telemetry request, pricing refresh, or remote-configuration fetch. |
 | Session data | `sessions.db` holds prompts, answers and tool output under `~/.niki` (or `NIKI_HOME`). Protect that directory like any other transcript. |
 | The composer | A draft is cleaned of invisible characters — the tag block, bidi overrides, zero-width spaces, joiners' non-printing neighbours — before it is sent. The cleaned text goes back into the composer with a notice, and the next Enter sends it, so an instruction hidden in a paste is never sent unseen. |
