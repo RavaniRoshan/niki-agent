@@ -13,6 +13,8 @@ const PAGE: usize = 10;
 pub enum QuestionReply {
     /// One of the offered options, by its label.
     Choice(String),
+    /// Several offered options, by their labels, in the order they were offered.
+    Choices(Vec<String>),
     /// Text typed when the question allowed a free-form answer.
     Freeform(String),
     /// Escape, or a closed prompt: the question was not answered.
@@ -47,13 +49,16 @@ pub enum QuestionRow {
 
 /// A structured question waiting for the person's answer.
 ///
-/// The request comes from `request_user_input`. Exactly one option is returned
-/// because the tool's schema offers no multi-select field; a free-text row is
-/// added only when the request's `allow_freeform` is set.
+/// The request comes from `request_user_input`. One option is returned unless
+/// the request sets `multi_select`, in which case any number may be marked; a
+/// free-text row is added only when the request's `allow_freeform` is set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QuestionModal {
     request: AskRequest,
     selected: usize,
+    /// Options toggled with `Space` when the request allows several answers,
+    /// kept in the order they were offered.
+    marked: Vec<usize>,
     freeform: String,
     /// A manual scroll set by PageUp/PageDown; `None` follows the highlight.
     scroll: Option<usize>,
@@ -66,6 +71,7 @@ impl QuestionModal {
         Self {
             request,
             selected: 0,
+            marked: Vec::new(),
             freeform: String::new(),
             scroll: None,
         }
@@ -116,19 +122,32 @@ impl QuestionModal {
 
         let count = self.request.options.len();
         let noun = if count == 1 { "option" } else { "options" };
-        rows.push(QuestionRow::Count(format!(
-            "{count} {noun} · single answer"
-        )));
+        let rule = if self.request.multi_select {
+            "pick any number"
+        } else {
+            "single answer"
+        };
+        rows.push(QuestionRow::Count(format!("{count} {noun} · {rule}")));
 
-        let option_width = width.saturating_sub(2);
+        let mark = if self.request.multi_select { 4 } else { 0 };
+        let option_width = width.saturating_sub(2 + mark);
         for (index, option) in self.request.options.iter().enumerate() {
             let text = match &option.description {
                 Some(description) => format!("{} — {description}", option.label),
                 None => option.label.clone(),
             };
+            let prefix = if self.request.multi_select {
+                if self.marked.contains(&index) {
+                    "[x] "
+                } else {
+                    "[ ] "
+                }
+            } else {
+                ""
+            };
             rows.push(QuestionRow::Option {
                 index,
-                text: ellipsize(&text, option_width),
+                text: format!("{prefix}{}", ellipsize(&text, option_width)),
             });
         }
 
@@ -143,13 +162,25 @@ impl QuestionModal {
             });
         }
 
-        let hint = if self.request.allow_freeform {
-            "enter choose | type an answer | up and down move | page up and down scroll | escape cancel"
-        } else {
-            "enter choose | up and down move | page up and down scroll | escape cancel"
-        };
-        rows.push(QuestionRow::Hint(ellipsize(hint, width)));
+        rows.push(QuestionRow::Hint(ellipsize(&self.hint(), width)));
         rows
+    }
+
+    fn hint(&self) -> String {
+        let mut parts: Vec<&str> = Vec::new();
+        if self.request.multi_select {
+            parts.push("space toggles");
+            parts.push("enter confirm");
+        } else {
+            parts.push("enter choose");
+        }
+        if self.request.allow_freeform {
+            parts.push("type an answer");
+        }
+        parts.push("up and down move");
+        parts.push("page up and down scroll");
+        parts.push("escape cancel");
+        parts.join(" | ")
     }
 
     /// The first question line to draw for a frame `visible` rows tall.
@@ -203,6 +234,9 @@ impl QuestionModal {
                 self.freeform.pop();
                 self.scroll = None;
             }
+            KeyCode::Char(' ') if self.request.multi_select && !self.is_freeform_selected() => {
+                self.toggle(self.selected);
+            }
             KeyCode::Char(character) if !control && !alt && self.request.allow_freeform => {
                 self.selected = self.request.options.len();
                 self.freeform.push(character);
@@ -221,10 +255,34 @@ impl QuestionModal {
             }
             return Outcome::Question(QuestionReply::Freeform(answer.to_owned()));
         }
+        if self.request.multi_select && !self.marked.is_empty() {
+            let labels: Vec<String> = self
+                .marked
+                .iter()
+                .filter_map(|&index| self.request.options.get(index))
+                .map(|option| option.label.clone())
+                .collect();
+            if !labels.is_empty() {
+                return Outcome::Question(QuestionReply::Choices(labels));
+            }
+        }
         match self.request.options.get(self.selected) {
             Some(option) => Outcome::Question(QuestionReply::Choice(option.label.clone())),
             None => Outcome::Stay,
         }
+    }
+
+    fn toggle(&mut self, index: usize) {
+        if index >= self.request.options.len() {
+            return;
+        }
+        match self.marked.binary_search(&index) {
+            Ok(position) => {
+                self.marked.remove(position);
+            }
+            Err(position) => self.marked.insert(position, index),
+        }
+        self.scroll = None;
     }
 
     fn step(&mut self, direction: isize) {
@@ -285,6 +343,14 @@ mod tests {
                 },
             ],
             allow_freeform,
+            multi_select: false,
+        }
+    }
+
+    fn multi() -> AskRequest {
+        AskRequest {
+            multi_select: true,
+            ..request(false)
         }
     }
 
@@ -302,6 +368,7 @@ mod tests {
                 },
             ],
             allow_freeform,
+            multi_select: false,
         }
     }
 
@@ -491,5 +558,94 @@ mod tests {
             .expect("a free-text row");
         assert!(display_width(row) <= 20, "{row:?}");
         assert!(row.ends_with("columns"), "{row:?}");
+    }
+
+    #[test]
+    fn a_multi_select_question_says_any_number_may_be_picked() {
+        let modal = QuestionModal::new(multi());
+        let rows = modal.rows(60);
+        assert_eq!(
+            rows[1],
+            QuestionRow::Count("2 options · pick any number".to_owned())
+        );
+        assert!(
+            matches!(rows.last(), Some(QuestionRow::Hint(hint)) if hint.contains("space toggles"))
+        );
+    }
+
+    #[test]
+    fn space_marks_and_unmarks_an_option_for_a_multi_select_question() {
+        let mut modal = QuestionModal::new(multi());
+        assert_eq!(
+            modal.rows(60)[2],
+            QuestionRow::Option {
+                index: 0,
+                text: "[ ] SQLite — one file, no server".to_owned()
+            }
+        );
+        assert_eq!(modal.handle_key(key(KeyCode::Char(' '))), Outcome::Stay);
+        assert_eq!(
+            modal.rows(60)[2],
+            QuestionRow::Option {
+                index: 0,
+                text: "[x] SQLite — one file, no server".to_owned()
+            }
+        );
+        assert_eq!(modal.handle_key(key(KeyCode::Char(' '))), Outcome::Stay);
+        assert_eq!(
+            modal.rows(60)[2],
+            QuestionRow::Option {
+                index: 0,
+                text: "[ ] SQLite — one file, no server".to_owned()
+            }
+        );
+    }
+
+    #[test]
+    fn enter_returns_every_marked_option_in_the_order_offered() {
+        let mut modal = QuestionModal::new(multi());
+        assert_eq!(modal.handle_key(key(KeyCode::Down)), Outcome::Stay);
+        assert_eq!(modal.handle_key(key(KeyCode::Char(' '))), Outcome::Stay);
+        assert_eq!(modal.handle_key(key(KeyCode::Up)), Outcome::Stay);
+        assert_eq!(modal.handle_key(key(KeyCode::Char(' '))), Outcome::Stay);
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Enter)),
+            Outcome::Question(QuestionReply::Choices(vec![
+                "SQLite".to_owned(),
+                "JSON".to_owned()
+            ]))
+        );
+    }
+
+    #[test]
+    fn enter_without_a_mark_still_returns_the_highlighted_option() {
+        let mut modal = QuestionModal::new(multi());
+        assert_eq!(modal.handle_key(key(KeyCode::Down)), Outcome::Stay);
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Enter)),
+            Outcome::Question(QuestionReply::Choice("JSON".to_owned()))
+        );
+    }
+
+    #[test]
+    fn space_does_not_mark_when_multi_select_is_off() {
+        let mut modal = QuestionModal::new(request(false));
+        assert_eq!(modal.handle_key(key(KeyCode::Char(' '))), Outcome::Stay);
+        assert_eq!(
+            modal.handle_key(key(KeyCode::Enter)),
+            Outcome::Question(QuestionReply::Choice("SQLite".to_owned()))
+        );
+    }
+
+    #[test]
+    fn space_types_into_the_free_text_row_of_a_multi_select_question() {
+        let mut modal = QuestionModal::new(AskRequest {
+            allow_freeform: true,
+            ..multi()
+        });
+        modal.handle_key(key(KeyCode::Char('a')));
+        assert!(modal.is_freeform_selected());
+        assert_eq!(modal.handle_key(key(KeyCode::Char(' '))), Outcome::Stay);
+        assert_eq!(modal.freeform(), "a ");
     }
 }

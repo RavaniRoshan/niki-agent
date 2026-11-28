@@ -726,6 +726,7 @@ fn pump_question(app: &mut App, worker: &mut WorkerHandle, keys: &[KeyCode]) -> 
                         Some(Command::AnswerQuestion(answer)) => {
                             let result = match answer {
                                 QuestionReply::Choice(label) => Ok(AskAnswer::Choice(label)),
+                                QuestionReply::Choices(labels) => Ok(AskAnswer::Choices(labels)),
                                 QuestionReply::Freeform(text) => Ok(AskAnswer::Freeform(text)),
                                 QuestionReply::Cancelled => Err(AskError::Failed(
                                     "the question was cancelled; ask again or continue without it"

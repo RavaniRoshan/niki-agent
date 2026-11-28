@@ -66,6 +66,11 @@ impl Tool for RequestUserInput {
                     "type": "boolean",
                     "default": false,
                     "description": "Whether the person may type an answer instead of choosing."
+                },
+                "multi_select": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Whether the person may pick more than one of the listed options."
                 }
             },
             "required": ["question", "options"],
@@ -80,6 +85,17 @@ impl Tool for RequestUserInput {
         };
         match asker.ask(request.clone()) {
             Ok(AskAnswer::Choice(label)) => Ok(ToolOutput::new(label)),
+            Ok(AskAnswer::Choices(labels)) => {
+                if request.multi_select {
+                    Ok(ToolOutput::new(labels.join(", ")))
+                } else {
+                    Err(ToolError::Ask(
+                        "the asker returned several answers, but this question is not \
+                         multi-select; ask again and offer a single choice"
+                            .to_owned(),
+                    ))
+                }
+            }
             Ok(AskAnswer::Freeform(text)) => {
                 if request.allow_freeform {
                     Ok(ToolOutput::new(text))
@@ -115,6 +131,7 @@ fn parse_request(args: &Value) -> Result<AskRequest, ToolError> {
         question: question.to_owned(),
         options: parse_options(args)?,
         allow_freeform: args::optional_bool(args, "allow_freeform")?.unwrap_or(false),
+        multi_select: args::optional_bool(args, "multi_select")?.unwrap_or(false),
     })
 }
 
@@ -376,6 +393,46 @@ mod tests {
 
         assert!(output.text.contains("No interactive user is attached"));
         assert!(output.text.contains("SQLite"));
+    }
+
+    #[tokio::test]
+    async fn several_choices_are_joined_when_multi_select_is_set() {
+        let (_dir, ctx) = workspace();
+        let ctx = ctx.with_asker(Arc::new(ScriptedAsker::new([AskAnswer::Choices(vec![
+            "SQLite".to_owned(),
+            "JSON".to_owned(),
+        ])])));
+
+        let output = ask(
+            &ctx,
+            json!({
+                "question": "Which stores?",
+                "options": two_options(),
+                "multi_select": true
+            }),
+        )
+        .await
+        .expect("several choices are offered");
+
+        assert_eq!(output.text, "SQLite, JSON");
+    }
+
+    #[tokio::test]
+    async fn several_choices_are_rejected_when_multi_select_is_off() {
+        let (_dir, ctx) = workspace();
+        let ctx = ctx.with_asker(Arc::new(ScriptedAsker::new([AskAnswer::Choices(vec![
+            "SQLite".to_owned(),
+            "JSON".to_owned(),
+        ])])));
+
+        let error = ask(
+            &ctx,
+            json!({"question": "Which store?", "options": two_options()}),
+        )
+        .await
+        .expect_err("several answers need `multi_select`");
+
+        assert!(error.to_string().contains("multi"), "{error}");
     }
 
     #[tokio::test]

@@ -62,6 +62,7 @@ fn question(allow_freeform: bool) -> AskRequest {
             },
         ],
         allow_freeform,
+        multi_select: false,
     }
 }
 

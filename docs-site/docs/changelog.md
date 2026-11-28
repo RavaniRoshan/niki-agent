@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 4ce7fc143161016c3850e9b8553e56e899ab493690c216d5503a21c3b54c4e70
+  source-sha256: f8e66a8ad6d1244aaef71ebcdf9a0a44279cb528c5692d873b28f83f7a2a1b1f
 -->
 # Changelog
 
@@ -21,6 +21,20 @@ The product is a single Rust binary, distributed as one archive per platform.
   and names the next step. A fact the provider did not report is left out
   rather than shown as a zero, and the line is never written to the session, so
   a resumed conversation does not repeat it.
+- The app asks once before it loads a project's `AGENTS.md` or `.niki/`
+  directory: `Not now` or `Trust this workspace`, remembered across launches.
+  `y`/`t` grants, `n`/`Esc` declines, and the highlight starts on `Not now` so a
+  stray Enter cannot trust a directory. A headless run keeps printing the
+  notice instead of asking, and `niki trust` still grants from the shell.
+- `/fork [id]` opens a copy of a session with its own id, and `/archive [id]`
+  hides one from the session list; archiving the current session starts a fresh
+  one. Both take the current session when no id is given.
+- `/recap` asks the model to summarise the conversation so far in one short
+  message, without tools and without touching the history, for the moment a
+  cold resume leaves you unsure what was happening.
+- A question from `request_user_input` can offer several answers: set
+  `multi_select` and the prompt takes `Space` to mark options and returns every
+  marked label in one answer.
 
 ## [2.3.0] - 2026-11-28
 

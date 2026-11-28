@@ -3103,6 +3103,7 @@ mod tests {
                 },
             ],
             allow_freeform,
+            multi_select: false,
         }
     }
 
@@ -3253,6 +3254,26 @@ mod tests {
                 "SQLite".to_owned()
             )))
         );
+    }
+
+    #[test]
+    fn space_marks_options_and_enter_answers_them_all() {
+        let mut app = app();
+        app.request_question(AskRequest {
+            multi_select: true,
+            ..question(false)
+        });
+        assert_eq!(press(&mut app, KeyCode::Char(' ')), None);
+        assert_eq!(press(&mut app, KeyCode::Down), None);
+        assert_eq!(press(&mut app, KeyCode::Char(' ')), None);
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Some(Command::AnswerQuestion(QuestionReply::Choices(vec![
+                "SQLite".to_owned(),
+                "JSON".to_owned()
+            ])))
+        );
+        assert!(app.modal.is_none());
     }
 
     #[test]
