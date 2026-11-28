@@ -15,6 +15,7 @@ mod ask;
 mod context;
 mod error;
 mod output;
+mod process;
 mod registry;
 mod tool;
 mod tools;
@@ -24,6 +25,7 @@ pub use ask::{AskAnswer, AskError, AskOption, AskRequest, Asker, ScriptedAsker};
 pub use context::ToolContext;
 pub use error::ToolError;
 pub use output::{MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, ToolOutput};
+pub use process::{ProcessInfo, ProcessState, Processes, StopOutcome};
 pub use registry::{Registry, ToolHandle};
 pub use tool::{Tool, ToolFuture};
 pub use tools::{

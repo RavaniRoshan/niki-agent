@@ -53,6 +53,10 @@ pub enum SlashCommand {
     Export(Option<String>),
     /// Name the current session, or show its title.
     Rename(Option<String>),
+    /// List background shell work a turn started.
+    Ps,
+    /// End one background process by the id `/ps` shows.
+    Stop(Option<String>),
     /// List the configured MCP servers and their state.
     Mcp,
     /// List the registered tools.
@@ -200,6 +204,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         aliases: &[],
     },
     CommandInfo {
+        name: "/ps",
+        summary: "List background shell work a turn started",
+        aliases: &[],
+    },
+    CommandInfo {
         name: "/quit",
         summary: "Leave the app",
         aliases: &["/exit", "/q"],
@@ -232,6 +241,11 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/status",
         summary: "Show the running session's model, mode, paths and counts",
+        aliases: &[],
+    },
+    CommandInfo {
+        name: "/stop",
+        summary: "End one background process by the id /ps shows",
         aliases: &[],
     },
     CommandInfo {
@@ -391,6 +405,8 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/resume" => SlashCommand::Resume(argument),
         "/fork" => SlashCommand::Fork(argument),
         "/recap" => SlashCommand::Recap,
+        "/ps" => SlashCommand::Ps,
+        "/stop" => SlashCommand::Stop(argument),
         "/archive" => SlashCommand::Archive(argument),
         "/threads" => SlashCommand::Threads,
         "/export" => SlashCommand::Export(remainder(text)),
@@ -484,9 +500,20 @@ mod tests {
     }
 
     #[test]
+    fn ps_and_stop_take_the_id_the_list_shows() {
+        assert_eq!(parse("/ps"), Ok(SlashCommand::Ps));
+        assert_eq!(parse("/ps ignored"), Ok(SlashCommand::Ps));
+        assert_eq!(parse("/stop"), Ok(SlashCommand::Stop(None)));
+        assert_eq!(
+            parse("/stop 2"),
+            Ok(SlashCommand::Stop(Some("2".to_owned())))
+        );
+    }
+
+    #[test]
     fn the_command_list_and_the_parser_agree() {
         let listed: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(listed.len(), 34);
+        assert_eq!(listed.len(), 36);
         for (index, info) in COMMANDS.iter().enumerate() {
             assert!(parse(info.name).is_ok(), "{} does not parse", info.name);
             assert!(!info.summary.is_empty(), "{} has no summary", info.name);

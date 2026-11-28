@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: f8e66a8ad6d1244aaef71ebcdf9a0a44279cb528c5692d873b28f83f7a2a1b1f
+  source-sha256: 7ba50199bed6e00ee1d6e7e7d57712fc88864a1cca8516c4f81ffd8e6a110474
 -->
 # Changelog
 
@@ -35,6 +35,12 @@ The product is a single Rust binary, distributed as one archive per platform.
 - A question from `request_user_input` can offer several answers: set
   `multi_select` and the prompt takes `Space` to mark options and returns every
   marked label in one answer.
+- A turn can start a shell command in the background (`background: true` on the
+  `shell` tool) and keep working. `/ps` lists what the session started, with
+  its state and elapsed time, and `/stop <id>` ends one. Both work while the
+  turn is waiting on the model, because the registry is shared with the screen
+  instead of sent through the turn. A background command's output is
+  discarded, and the process ends when the app closes.
 
 ## [2.3.0] - 2026-11-28
 

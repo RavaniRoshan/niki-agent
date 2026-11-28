@@ -18,7 +18,7 @@ use niki_agent::{
     ContextReport, Provider, RunOutcome, SessionUsage, Steering,
 };
 use niki_policy::Mode;
-use niki_tools::{AskAnswer, AskError, AskRequest, Asker, Shell, Tool, ToolContext};
+use niki_tools::{AskAnswer, AskError, AskRequest, Asker, Processes, Shell, Tool, ToolContext};
 use serde_json::json;
 use tokio::sync::oneshot;
 
@@ -126,6 +126,9 @@ pub struct WorkerHandle {
     /// inside `run` while a turn is in flight, so this is shared rather than
     /// sent down the request channel.
     steering: Steering,
+    /// Background shell work the worker's turns started, shared with the
+    /// screen so `/ps` and `/stop` work while a turn is in flight.
+    processes: Arc<Processes>,
     model: String,
 }
 
@@ -237,6 +240,8 @@ impl WorkerHandle {
         let mut model = model.to_owned();
         let steering = Steering::new();
         let thread_steering = steering.clone();
+        let processes = Arc::new(Processes::new());
+        let thread_processes = Arc::clone(&processes);
 
         thread::spawn(move || {
             let asker: Arc<dyn Asker + Send + Sync> = Arc::new(ScreenAsker {
@@ -306,6 +311,7 @@ impl WorkerHandle {
                                     agent = Some(
                                         built
                                             .with_asker(Arc::clone(&asker))
+                                            .with_processes(Arc::clone(&thread_processes))
                                             .with_steering(thread_steering.clone()),
                                     );
                                 }
@@ -389,6 +395,7 @@ impl WorkerHandle {
             events: event_rx,
             cancel,
             steering,
+            processes,
             model: model_label,
         }
     }
@@ -397,6 +404,16 @@ impl WorkerHandle {
     #[must_use]
     pub fn model(&self) -> &str {
         &self.model
+    }
+
+    /// The background shell work this session started.
+    ///
+    /// Shared with the worker, so `/ps` and `/stop` reach a process a running
+    /// turn started without going through the request channel, which the turn
+    /// is occupying.
+    #[must_use]
+    pub fn processes(&self) -> Arc<Processes> {
+        Arc::clone(&self.processes)
     }
 
     /// Ask for a turn. Returns false when the worker is gone.

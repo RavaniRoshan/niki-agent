@@ -51,7 +51,7 @@ impl Tool for Shell {
     }
 
     fn description(&self) -> &str {
-        "Run a shell command in the workspace with /bin/sh -c. Returns the exit code, stdout and stderr."
+        "Run a shell command in the workspace with /bin/sh -c. Returns the exit code, stdout and stderr. With `background: true` it starts the command and returns at once; /ps lists it and /stop ends it."
     }
 
     fn schema(&self) -> Value {
@@ -65,6 +65,11 @@ impl Tool for Shell {
                 "cwd": {
                     "type": "string",
                     "description": "Working directory relative to the workspace root. Defaults to the root."
+                },
+                "background": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Start the command and return immediately instead of waiting for it. The person can list it with /ps and end it with /stop; a headless run refuses this."
                 }
             },
             "required": ["command"],
@@ -75,6 +80,9 @@ impl Tool for Shell {
     async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let command = args::required_str(&args, "command")?;
         let cwd = ctx.resolve(args::optional_str(&args, "cwd")?.unwrap_or("."))?;
+        if args::optional_bool(&args, "background")?.unwrap_or(false) {
+            return start_background(command, cwd, ctx);
+        }
 
         let mut child = Command::new("/bin/sh")
             .arg("-c")
@@ -163,6 +171,43 @@ fn push_stream(text: &mut String, stream: &str) {
     if !text.ends_with('\n') {
         text.push('\n');
     }
+}
+
+/// Start `command` without waiting, handing the child to the session registry.
+///
+/// Output goes nowhere: a background command has no turn to return it to, and
+/// inheriting the terminal would draw over the screen. The exit status is read
+/// from the registry when someone lists or stops it.
+fn start_background(
+    command: &str,
+    cwd: std::path::PathBuf,
+    ctx: &ToolContext,
+) -> Result<ToolOutput, ToolError> {
+    let Some(processes) = ctx.processes.as_ref() else {
+        return Err(ToolError::InvalidArguments(
+            "`background` needs the interactive app, which lists and stops background work; \
+             run the command in the foreground"
+                .to_owned(),
+        ));
+    };
+    let child = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(command)
+        .current_dir(&cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|source| io_error(&cwd, source))?;
+    let pid = child
+        .id()
+        .map_or_else(|| "unknown".to_owned(), |pid| pid.to_string());
+    let id = processes.register(command.to_owned(), cwd, child);
+    Ok(ToolOutput::new(format!(
+        "started background process {id} (pid {pid}): {command}\n\
+         follow it with /ps and end it with /stop {id}"
+    )))
 }
 
 #[cfg(test)]

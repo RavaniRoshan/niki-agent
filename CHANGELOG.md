@@ -30,6 +30,12 @@ The product is a single Rust binary, distributed as one archive per platform.
 - A question from `request_user_input` can offer several answers: set
   `multi_select` and the prompt takes `Space` to mark options and returns every
   marked label in one answer.
+- A turn can start a shell command in the background (`background: true` on the
+  `shell` tool) and keep working. `/ps` lists what the session started, with
+  its state and elapsed time, and `/stop <id>` ends one. Both work while the
+  turn is waiting on the model, because the registry is shared with the screen
+  instead of sent through the turn. A background command's output is
+  discarded, and the process ends when the app closes.
 
 ## [2.3.0] - 2026-11-28
 

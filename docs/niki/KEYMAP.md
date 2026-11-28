@@ -210,11 +210,13 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/manual` | Switch to Manual approval mode without restarting. |
 | `/model` | Choose a model, or name one with `/model provider:model`. |
 | `/new` | Start a fresh session; the same reset `/clear` performs, under the name people reach for. |
+| `/ps` | List the background shell commands this session started: id, state, how long it has run and the command line. |
 | `/quit` | Leave the app. `/exit` is an alias. |
 | `/recap` | Summarise the conversation so far in a few sentences, written by the model. It is one notice row; nothing is added to the conversation. |
 | `/rename` | Name the current session; with no argument, report the current name. |
 | `/resume` | List saved sessions, or resume one by id or one-based index. |
 | `/skills` | List the skills discovery found. |
+| `/stop` | Ask one background process to end: `/stop 2` for the id `/ps` printed. A process that already finished says so. |
 | `/theme` | Choose a palette, or cycle to the next one. |
 | `/threads` | Browse saved sessions and resume the one you choose. |
 | `/tools` | List the registered tools. |
@@ -227,6 +229,12 @@ newest rows in the view. The session store keeps the original rows, so a
 
 `/resume` redraws the selected session on screen. This build does not replay
 the resumed session into the model's context.
+
+A turn can start a shell command with `background: true` on the `shell` tool.
+The turn returns at once with the process id, and the command keeps running
+while the conversation continues; `/ps` and `/stop` work while a turn is
+waiting on the model. Output goes nowhere because no turn is waiting for it,
+and the process ends when the app closes.
 
 ## Themes
 
