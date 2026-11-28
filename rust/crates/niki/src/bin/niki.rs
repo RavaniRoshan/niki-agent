@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use niki_agent::{Agent, AgentConfig, AgentEvent, AllowList, CancelHandle, Mode, RunOutcome};
+use niki_agent::{
+    Agent, AgentConfig, AgentEvent, AllowList, CancelHandle, Mode, RunOutcome, WriteAccess,
+};
 use niki_config::instructions::Instructions;
 use niki_config::trust::{ProjectTrust, TrustStore};
 use niki_config::{Config, McpTransport, Protocol, config_home};
@@ -67,6 +69,8 @@ OPTIONS:
     --root <PATH>         Workspace root (default: the current directory)
     --mode <MODE>         manual, auto or yolo (default: manual)
     --allow <SPEC>        Comma-separated shell allow-list, e.g. \"git*,cargo*\"
+    --read-only           Refuse the file tools' writes in every mode; shell
+                          still follows --mode and --allow
     --max-steps <N>       Model turns allowed (default: 40)
     --system <TEXT>       Override the system prompt
     --quiet               Do not report tool calls on stderr
@@ -502,6 +506,7 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
 
     let mode = mode(options.mode.as_deref());
     let allow = AllowList::parse(options.allow.as_deref().unwrap_or(""));
+    let writes = write_access(options.read_only);
     let settings = agent_config(&options, &spec, &skills, &instructions)?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -530,6 +535,7 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
         system: settings.system.clone(),
         mode,
         allow: allow.clone(),
+        writes,
         hooks: Arc::clone(&hooks),
         cancel: cancel.clone(),
     };
@@ -538,6 +544,7 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
     let mut agent = Agent::new(provider, ctx, settings)
         .with_registry(tool_registry(mcp_tools.as_slice(), Some(subagent)))
         .with_policy(mode, allow)
+        .with_writes(writes)
         .with_hooks(hooks)
         .with_cancel(cancel.clone())
         .with_history(history);
@@ -836,6 +843,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         .with_context(|| format!("open the workspace at {}", root.display()))?;
     let mode = mode(options.mode.as_deref());
     let allow = AllowList::parse(options.allow.as_deref().unwrap_or(""));
+    let writes = write_access(options.read_only);
     let max_steps = options.max_steps.unwrap_or(40);
     let skills = skill_catalog(&ctx.root);
     // The model cannot use a skill it was never told about, so `--system`
@@ -862,6 +870,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         cwd: root,
     });
     app.set_allow_list(allow.clone());
+    app.set_writes(writes);
     app.set_branch(git_branch(&ctx.root));
     app.set_approver(true);
     app.set_skills(skills);
@@ -950,6 +959,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
                 system: build_system(),
                 mode: parts.mode,
                 allow: allow.clone(),
+                writes,
                 hooks: Arc::clone(&hooks),
                 cancel: parts.cancel.clone(),
             };
@@ -957,6 +967,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
             let mut agent = Agent::new(provider, ctx.clone(), settings)
                 .with_registry(tool_registry(mcp_tools.as_slice(), Some(subagent)))
                 .with_policy(parts.mode, allow.clone())
+                .with_writes(writes)
                 .with_hooks(Arc::clone(&hooks))
                 .with_cancel(parts.cancel)
                 .with_approver(parts.approver);
@@ -985,6 +996,7 @@ fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
     let spec = model_spec(&options, &config, &config_path)?;
     let default_mode = mode(options.mode.as_deref());
     let allow = AllowList::parse(options.allow.as_deref().unwrap_or(""));
+    let writes = write_access(options.read_only);
     let max_steps = options.max_steps.unwrap_or(40);
     let base_system = options
         .system
@@ -1034,6 +1046,7 @@ fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
                 system,
                 mode: seed.mode,
                 allow: allow.clone(),
+                writes,
                 hooks: Arc::clone(&hooks),
                 cancel: seed.cancel.clone(),
             };
@@ -1042,6 +1055,7 @@ fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
             let mut agent = Agent::new(provider, ctx, settings)
                 .with_registry(tool_registry(factory_tools.as_slice(), Some(subagent)))
                 .with_policy(seed.mode, allow.clone())
+                .with_writes(writes)
                 .with_hooks(hooks)
                 .with_cancel(seed.cancel)
                 .with_approver(seed.approver)
@@ -1146,6 +1160,7 @@ struct Delegation {
     spec: String,
     system: String,
     mode: Mode,
+    writes: WriteAccess,
     allow: AllowList,
     hooks: Arc<dyn HookRunner>,
     cancel: CancelHandle,
@@ -1159,6 +1174,7 @@ impl Delegation {
         let spec = self.spec.clone();
         let system = self.system.clone();
         let mode = self.mode;
+        let writes = self.writes;
         let allow = self.allow.clone();
         let hooks = Arc::clone(&self.hooks);
         let ctx = ctx.clone();
@@ -1178,6 +1194,7 @@ impl Delegation {
                 Ok(Agent::new(provider, ctx.clone(), settings)
                     .with_registry(registry)
                     .with_policy(mode, allow.clone())
+                    .with_writes(writes)
                     .with_hooks(Arc::clone(&hooks)))
             },
         )
@@ -1243,6 +1260,7 @@ struct Options {
     root: Option<PathBuf>,
     mode: Option<String>,
     allow: Option<String>,
+    read_only: bool,
     max_steps: Option<u32>,
     system: Option<String>,
     quiet: bool,
@@ -1289,6 +1307,7 @@ fn parse_options(args: Vec<String>) -> Result<Parsed> {
             "--root" => options.root = Some(PathBuf::from(value(&argument, iter.next())?)),
             "--mode" => options.mode = Some(value(&argument, iter.next())?),
             "--allow" => options.allow = Some(value(&argument, iter.next())?),
+            "--read-only" => options.read_only = true,
             "--max-steps" => {
                 let raw = value(&argument, iter.next())?;
                 options.max_steps = Some(
@@ -1639,6 +1658,15 @@ fn mode(raw: Option<&str>) -> Mode {
             eprintln!("niki: unknown mode {other:?}; using manual (manual, auto or yolo)");
             Mode::Manual
         }
+    }
+}
+
+/// The write axis: `--read-only` refuses the file tools' writes in every mode.
+fn write_access(read_only: bool) -> WriteAccess {
+    if read_only {
+        WriteAccess::Deny
+    } else {
+        WriteAccess::Ask
     }
 }
 

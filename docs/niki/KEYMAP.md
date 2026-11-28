@@ -97,6 +97,15 @@ write would land on and whether it resolves inside the workspace.
 Closing the prompt without an answer counts as a refusal, so the turn never
 waits on a question nobody answered.
 
+## Read-only sessions
+
+`niki --read-only` refuses the writes `write_file` and `edit_file` would make,
+in every mode including YOLO, so no write prompt is even opened for them; the
+model gets a tool result that names the switch. The status bar draws
+`read-only` beside the mode for the whole session. Reads are unaffected, and a
+shell command still follows the mode and the allow-list, because a command is
+approved as a command line rather than as a write.
+
 ## Question prompt
 
 The model opens this with `request_user_input`. The body shows the question,

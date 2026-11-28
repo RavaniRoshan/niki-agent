@@ -59,6 +59,7 @@ The complete option list:
 | `--root <PATH>` | Workspace root. Defaults to the current directory. |
 | `--mode <MODE>` | `manual`, `auto`, or `yolo`. Default `manual`. |
 | `--allow <SPEC>` | Comma-separated shell allow-list, e.g. `"git*,cargo*"`. |
+| `--read-only` | Refuse the file tools' writes in every mode. Shell still follows `--mode` and `--allow`. |
 | `--max-steps <N>` | Model turns allowed. Default 40. |
 | `--system <TEXT>` | Replace the system prompt. |
 | `--quiet` | Do not report tool calls or the summary on stderr. |

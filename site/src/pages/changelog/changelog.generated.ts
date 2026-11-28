@@ -27,7 +27,8 @@ export const CHANGELOG: ChangelogRelease[] = [
           "`/fork [id]` opens a copy of a session with its own id, and `/archive [id]` hides one from the session list; archiving the current session starts a fresh one. Both take the current session when no id is given.",
           "`/recap` asks the model to summarise the conversation so far in one short message, without tools and without touching the history, for the moment a cold resume leaves you unsure what was happening.",
           "A question from `request_user_input` can offer several answers: set `multi_select` and the prompt takes `Space` to mark options and returns every marked label in one answer.",
-          "A turn can start a shell command in the background (`background: true` on the `shell` tool) and keep working. `/ps` lists what the session started, with its state and elapsed time, and `/stop <id>` ends one. Both work while the turn is waiting on the model, because the registry is shared with the screen instead of sent through the turn. A background command's output is discarded, and the process ends when the app closes."
+          "A turn can start a shell command in the background (`background: true` on the `shell` tool) and keep working. `/ps` lists what the session started, with its state and elapsed time, and `/stop <id>` ends one. Both work while the turn is waiting on the model, because the registry is shared with the screen instead of sent through the turn. A background command's output is discarded, and the process ends when the app closes.",
+          "`--read-only` is the second axis of the policy: it refuses the writes `write_file` and `edit_file` would make, in every mode including YOLO, so an exploration session cannot edit the tree even where a mode would allow it. The model is told why, the status bar names the switch, reads still work, and a shell command still follows the mode and the allow-list."
         ]
       }
     ]

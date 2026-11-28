@@ -1,7 +1,7 @@
 <!--
   Mirrored from SECURITY.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 1b86e39e15d6a631055eb5ba26d33d823dc6bedae239f807fe9dea02b48c4b62
+  source-sha256: d469808cd8f79e0319662698877000705f766a40ef051a0352b409e4bf7f3c10
 -->
 # Security policy
 
@@ -94,8 +94,12 @@ flag in this build.
 
 - No sandbox and no sandbox flag. Approval decides what asks, not what an
   approved command can do.
-- There is no separate read-only mode: "what may run" and "what may write" are
-  one axis.
+- Reads and runs share one approval axis. `--read-only` refuses the writes the
+  file tools (`write_file`, `edit_file`) would make, in every mode including
+  YOLO. A shell command is a run decision, not a write decision: it follows
+  `--mode` and `--allow` as before, so a read-only session that also wants no
+  shell writes needs `--mode manual` with a narrow allow-list. An external tool
+  (MCP) declares its own access and is not covered by `--read-only`.
 - The workspace trust decision is asked once, in the app, when the workspace
   holds project content: "Trust this workspace" writes the same grant `niki
   trust` records, and declining writes nothing so the next launch asks again.

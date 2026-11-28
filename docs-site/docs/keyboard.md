@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/KEYMAP.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: e5c37612efb4e9c74c5c6e50a3972c97e474c8c90c9c3a5e95a908c4fd9a05fb
+  source-sha256: 7fa3c79a20a3b2e30039785e6057c90913a1331f12346390902961cb5a1736ff
 -->
 # Niki Agent -- Keymap
 
@@ -101,6 +101,15 @@ write would land on and whether it resolves inside the workspace.
 
 Closing the prompt without an answer counts as a refusal, so the turn never
 waits on a question nobody answered.
+
+## Read-only sessions
+
+`niki --read-only` refuses the writes `write_file` and `edit_file` would make,
+in every mode including YOLO, so no write prompt is even opened for them; the
+model gets a tool result that names the switch. The status bar draws
+`read-only` beside the mode for the whole session. Reads are unaffected, and a
+shell command still follows the mode and the allow-list, because a command is
+approved as a command line rather than as a write.
 
 ## Question prompt
 
