@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/KEYMAP.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 042a9f3d9fd3de1c72dd54712bccc6a0efc9d8ed82f7cad26881936081fc8321
+  source-sha256: f88107eed393f0637d4c058dbdd73de65070065bd26dbb04271d0cda0f28a72b
 -->
 # Niki Agent -- Keymap
 
@@ -105,14 +105,15 @@ waits on a question nobody answered.
 ## Question prompt
 
 The model opens this with `request_user_input`. The body shows the question,
-how many choices there are and that one answer is expected. The tool's schema
-offers one answer, so there is no multi-select. A question whose arguments set
-`allow_freeform` adds a row you can type into.
+how many choices there are and whether one answer or any number is expected. A
+question whose arguments set `multi_select` lets you mark several options; one
+whose arguments set `allow_freeform` adds a row you can type into.
 
 | Key | What it does |
 | --- | --- |
 | `Up` / `Down` | Move the highlight through the options and the free-text row. `Left`/`Right` and `Tab`/`Shift+Tab` work too. |
-| `Enter` | Return the highlighted option, or the text typed on the free-text row. |
+| `Space` | Mark or unmark the highlighted option when the question allows several answers. |
+| `Enter` | Return the marked options, the highlighted option, or the text typed on the free-text row. |
 | Printable characters | Type an answer on the free-text row, when the question allows one. `q` is text, never a close key. |
 | `Backspace` | Delete a typed character. |
 | `PageUp` / `PageDown` | Scroll a long question; the options stay on screen. |

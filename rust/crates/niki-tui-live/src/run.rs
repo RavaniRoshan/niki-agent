@@ -261,6 +261,7 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
                     if let Some(answer_to) = question_reply.take() {
                         let result = match answer {
                             QuestionReply::Choice(label) => Ok(AskAnswer::Choice(label)),
+                            QuestionReply::Choices(labels) => Ok(AskAnswer::Choices(labels)),
                             QuestionReply::Freeform(text) => Ok(AskAnswer::Freeform(text)),
                             QuestionReply::Cancelled => Err(AskError::Failed(
                                 "the question was cancelled; ask again or continue without it"

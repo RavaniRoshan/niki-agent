@@ -29,6 +29,8 @@ pub struct AskRequest {
     pub options: Vec<AskOption>,
     /// Whether the person may type an answer instead of choosing.
     pub allow_freeform: bool,
+    /// Whether the person may pick more than one option.
+    pub multi_select: bool,
 }
 
 /// What the person answered.
@@ -36,6 +38,8 @@ pub struct AskRequest {
 pub enum AskAnswer {
     /// One of the offered options, by its label.
     Choice(String),
+    /// Several offered options, by their labels, in the order they were offered.
+    Choices(Vec<String>),
     /// Text the person typed; only offered when the request allowed free form.
     Freeform(String),
 }
@@ -43,10 +47,11 @@ pub enum AskAnswer {
 impl AskAnswer {
     /// The text a tool result carries.
     #[must_use]
-    pub fn text(&self) -> &str {
+    pub fn text(&self) -> String {
         match self {
-            Self::Choice(label) => label,
-            Self::Freeform(text) => text,
+            Self::Choice(label) => label.clone(),
+            Self::Choices(labels) => labels.join(", "),
+            Self::Freeform(text) => text.clone(),
         }
     }
 }
