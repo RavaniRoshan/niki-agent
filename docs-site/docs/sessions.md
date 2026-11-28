@@ -149,8 +149,8 @@ running turn, as `/resume` does.
 
 `/archive` hides a session from the lists a person picks from: the `/resume`
 list, the `/threads` browser, `niki sessions list` and `--continue`. With no
-argument it archives the current session and starts a fresh one; `/archive
-<id>` archives a named session and leaves the current one open.
+argument it archives the current session and starts a fresh one; `/archive`
+with an id archives that session and leaves the current one open.
 
 ```text
 /archive
