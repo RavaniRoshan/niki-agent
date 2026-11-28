@@ -97,12 +97,7 @@ fn the_list_is_capped_at_six_commands_in_registry_order() {
     assert_eq!(
         names(&app),
         [
-            "/auto",
-            "/clear",
-            "/compact",
-            "/connect",
-            "/context",
-            "/context-doctor"
+            "/archive", "/auto", "/clear", "/compact", "/connect", "/context"
         ]
     );
     assert_eq!(app.completion_height(), 7, "six names and the description");
@@ -112,7 +107,11 @@ fn the_list_is_capped_at_six_commands_in_registry_order() {
 fn matching_ignores_the_slash_and_the_case_of_the_draft() {
     let mut app = app();
     type_text(&mut app, "/HE");
-    assert_eq!(names(&app), ["/help", "/theme", "/threads"]);
+    assert_eq!(
+        names(&app),
+        ["/help", "/theme", "/archive", "/threads"],
+        "`archive` also spells h-then-e in order"
+    );
 
     let mut app = self::app();
     type_text(&mut app, "/le");
@@ -176,18 +175,14 @@ fn the_arrows_move_the_highlight_while_the_list_is_open() {
     let mut app = app();
     type_text(&mut app, "/");
     stroke(&mut app, KeyCode::Up);
-    assert_eq!(highlighted(&app), "/auto", "the first row is the top");
+    assert_eq!(highlighted(&app), "/archive", "the first row is the top");
 
     stroke(&mut app, KeyCode::Down);
-    assert_eq!(highlighted(&app), "/clear");
+    assert_eq!(highlighted(&app), "/auto");
     for _ in 0..10 {
         stroke(&mut app, KeyCode::Down);
     }
-    assert_eq!(
-        highlighted(&app),
-        "/context-doctor",
-        "the last row is the bottom"
-    );
+    assert_eq!(highlighted(&app), "/context", "the last row is the bottom");
     assert_eq!(app.composer.text(), "/", "the draft is untouched");
 }
 

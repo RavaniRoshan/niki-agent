@@ -129,6 +129,37 @@ A target that matches nothing prints `there is no saved session 9; /resume
 lists them` and leaves the current session alone. The [keyboard
 reference](/keyboard) covers the `/threads` keys.
 
+## `/fork`
+
+`/fork` copies a session and opens the copy. With no argument it copies the
+session you are in; `/fork <id>` copies a saved one by id, id prefix or the
+index `/resume` prints. The original is left untouched, so an experiment can
+run without writing over the conversation it came from.
+
+```text
+/fork
+resumed 000000000000000018ebde1290c41a7f-00 (12 messages)
+forked 000000000000000018ebde1290c41a7f-00 from 000000000000000018ebde128ab2bf5e-00
+```
+
+A title is carried into the copy with ` (fork)` appended. `/fork` waits for a
+running turn, as `/resume` does.
+
+## `/archive`
+
+`/archive` hides a session from the lists a person picks from: the `/resume`
+list, the `/threads` browser, `niki sessions list` and `--continue`. With no
+argument it archives the current session and starts a fresh one; `/archive
+<id>` archives a named session and leaves the current one open.
+
+```text
+/archive
+archived 000000000000000018ebde128ab2bf5e-00 · started 000000000000000018ebde12a1d3b0c2-00; niki sessions archive --undo restores it
+```
+
+Nothing is deleted. An archived session stays reachable by its full id, and
+`niki sessions archive <id> --undo` puts it back in the lists.
+
 ## `/rename`
 
 `/rename <title>` names the current session. The title is trimmed before it is

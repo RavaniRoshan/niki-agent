@@ -42,6 +42,11 @@ pub enum SlashCommand {
     Resume(Option<String>),
     /// Browse saved sessions and preview their first prompt.
     Threads,
+    /// Copy a saved session, or this one, and open the copy.
+    Fork(Option<String>),
+    /// Hide a session from the default lists, or archive this one and start
+    /// fresh.
+    Archive(Option<String>),
     /// Write the current session as Markdown, or to the path named.
     Export(Option<String>),
     /// Name the current session, or show its title.
@@ -87,6 +92,11 @@ pub struct CommandInfo {
 
 /// Every command the parser accepts, in a stable order for help.
 pub const COMMANDS: &[CommandInfo] = &[
+    CommandInfo {
+        name: "/archive",
+        summary: "Hide a session from the lists, or archive this one and start fresh",
+        aliases: &[],
+    },
     CommandInfo {
         name: "/auto",
         summary: "Switch to Auto approval mode",
@@ -150,6 +160,11 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/feedback",
         summary: "Print where to file an issue",
+        aliases: &[],
+    },
+    CommandInfo {
+        name: "/fork",
+        summary: "Copy a session, or this one, and open the copy",
         aliases: &[],
     },
     CommandInfo {
@@ -367,6 +382,8 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/docs" => SlashCommand::Docs,
         "/feedback" => SlashCommand::Feedback,
         "/resume" => SlashCommand::Resume(argument),
+        "/fork" => SlashCommand::Fork(argument),
+        "/archive" => SlashCommand::Archive(argument),
         "/threads" => SlashCommand::Threads,
         "/export" => SlashCommand::Export(remainder(text)),
         "/rename" => SlashCommand::Rename(remainder(text)),
@@ -403,6 +420,7 @@ mod tests {
     fn every_listed_command_parses_to_its_own_variant() {
         let commands: Vec<(SlashCommand, &str)> = vec![
             (SlashCommand::Mode(Mode::Auto), "/auto"),
+            (SlashCommand::Archive(None), "/archive"),
             (SlashCommand::Clear, "/clear"),
             (SlashCommand::Compact, "/compact"),
             (SlashCommand::Connect, "/connect"),
@@ -416,6 +434,7 @@ mod tests {
             (SlashCommand::Docs, "/docs"),
             (SlashCommand::Feedback, "/feedback"),
             (SlashCommand::Export(None), "/export"),
+            (SlashCommand::Fork(None), "/fork"),
             (SlashCommand::Help, "/help"),
             (SlashCommand::Init, "/init"),
             (SlashCommand::Mode(Mode::Manual), "/manual"),
@@ -442,9 +461,23 @@ mod tests {
     }
 
     #[test]
+    fn fork_and_archive_take_a_session_id_or_none() {
+        assert_eq!(parse("/fork"), Ok(SlashCommand::Fork(None)));
+        assert_eq!(
+            parse("/fork abc123"),
+            Ok(SlashCommand::Fork(Some("abc123".to_owned())))
+        );
+        assert_eq!(parse("/archive"), Ok(SlashCommand::Archive(None)));
+        assert_eq!(
+            parse("/archive 2"),
+            Ok(SlashCommand::Archive(Some("2".to_owned())))
+        );
+    }
+
+    #[test]
     fn the_command_list_and_the_parser_agree() {
         let listed: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(listed.len(), 31);
+        assert_eq!(listed.len(), 33);
         for (index, info) in COMMANDS.iter().enumerate() {
             assert!(parse(info.name).is_ok(), "{} does not parse", info.name);
             assert!(!info.summary.is_empty(), "{} has no summary", info.name);

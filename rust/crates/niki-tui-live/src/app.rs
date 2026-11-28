@@ -1747,6 +1747,11 @@ impl App {
                 self.open_threads();
                 None
             }
+            SlashCommand::Fork(target) => {
+                self.fork_session(target.as_deref());
+                None
+            }
+            SlashCommand::Archive(target) => self.archive_session(target.as_deref()),
             SlashCommand::Export(path) => {
                 if self.refuse_while_busy("/export") {
                     return None;
@@ -2036,6 +2041,167 @@ impl App {
                 .transcript
                 .push_notice(format!("could not resume {target}: {error}")),
         }
+    }
+
+    /// `/fork [id]`: copy a saved session — this one by default — and open the
+    /// copy, so an experiment never writes over the conversation it came from.
+    fn fork_session(&mut self, target: Option<&str>) {
+        if self.refuse_while_busy("/fork") {
+            return;
+        }
+        if self.sessions.is_none() {
+            self.transcript
+                .push_notice("no sessions are saved in this build");
+            return;
+        }
+        let source = match target {
+            Some(target) => match self.named_session(target) {
+                Ok(Some(id)) => id,
+                Ok(None) => {
+                    self.transcript.push_notice(format!(
+                        "there is no saved session {target}; /resume lists them"
+                    ));
+                    return;
+                }
+                Err(error) => {
+                    self.transcript
+                        .push_notice(format!("could not look up the session: {error}"));
+                    return;
+                }
+            },
+            None => match &self.session {
+                Some(id) => id.clone(),
+                None => {
+                    self.transcript.push_notice(
+                        "this session has not been saved yet; /fork <id> copies a saved one",
+                    );
+                    return;
+                }
+            },
+        };
+        let forked = self
+            .sessions
+            .as_ref()
+            .expect("the store exists")
+            .fork(&source);
+        match forked {
+            Ok(forked) => {
+                self.resume(Some(forked.as_str()));
+                self.transcript.push_notice(format!(
+                    "forked {} from {}",
+                    forked.as_str(),
+                    source.as_str()
+                ));
+            }
+            Err(error) => self
+                .transcript
+                .push_notice(format!("could not fork {}: {error}", source.as_str())),
+        }
+    }
+
+    /// `/archive [id]`: hide a saved session from the lists — this one by
+    /// default — and, when it was this one, start fresh.
+    ///
+    /// The archived session stays reachable by id, which is what `niki
+    /// sessions archive` does; nothing is deleted.
+    fn archive_session(&mut self, target: Option<&str>) -> Option<Command> {
+        if self.refuse_while_busy("/archive") {
+            return None;
+        }
+        if self.sessions.is_none() {
+            self.transcript
+                .push_notice("no sessions are saved in this build");
+            return None;
+        }
+        let (id, current) = match target {
+            Some(target) => match self.named_session(target) {
+                Ok(Some(id)) => {
+                    let current = self.session.as_ref() == Some(&id);
+                    (id, current)
+                }
+                Ok(None) => {
+                    self.transcript.push_notice(format!(
+                        "there is no saved session {target}; /resume lists them"
+                    ));
+                    return None;
+                }
+                Err(error) => {
+                    self.transcript
+                        .push_notice(format!("could not look up the session: {error}"));
+                    return None;
+                }
+            },
+            None => match &self.session {
+                Some(id) => (id.clone(), true),
+                None => {
+                    self.transcript.push_notice(
+                        "this session has not been saved yet; /archive <id> hides a saved one",
+                    );
+                    return None;
+                }
+            },
+        };
+        let archived = self
+            .sessions
+            .as_ref()
+            .expect("the store exists")
+            .set_archived(&id, true);
+        match archived {
+            Ok(()) if current => {
+                self.transcript.clear();
+                self.pastes.clear();
+                self.scroll.reset();
+                self.turn_start = None;
+                self.queued.clear();
+                self.new_session();
+                let next = self
+                    .session
+                    .as_ref()
+                    .map_or_else(|| "a fresh session".to_owned(), |id| id.as_str().to_owned());
+                self.transcript.push_notice(format!(
+                    "archived {} · started {next}; niki sessions archive --undo restores it",
+                    id.as_str()
+                ));
+                Some(Command::ClearApprovals)
+            }
+            Ok(()) => {
+                self.transcript
+                    .push_notice(format!("archived {}", id.as_str()));
+                None
+            }
+            Err(error) => {
+                self.transcript
+                    .push_notice(format!("could not archive {}: {error}", id.as_str()));
+                None
+            }
+        }
+    }
+
+    /// The saved session `target` names: its id, a unique id prefix, or a
+    /// one-based index into the active list `/resume` prints.
+    fn named_session(&self, target: &str) -> Result<Option<SessionId>, String> {
+        let Some(store) = &self.sessions else {
+            return Ok(None);
+        };
+        if let Ok(index) = target.parse::<usize>() {
+            let summaries = store.list_active().map_err(|error| error.to_string())?;
+            return Ok(index
+                .checked_sub(1)
+                .and_then(|index| summaries.get(index))
+                .map(|summary| summary.id.clone()));
+        }
+        if let Some(summary) = store
+            .list_active()
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .find(|summary| summary.id.as_str().starts_with(target))
+        {
+            return Ok(Some(summary.id));
+        }
+        Ok(store
+            .find(target)
+            .map_err(|error| error.to_string())?
+            .map(|summary| summary.id))
     }
 
     fn list_sessions(&mut self, summaries: &[Summary]) {
@@ -3495,6 +3661,143 @@ mod tests {
         let kept = store.load(&id).expect("load");
         assert_eq!(kept.len(), 1, "clearing the view deletes nothing");
         assert_eq!(kept[0].content, "keep me");
+    }
+
+    #[test]
+    fn fork_copies_the_current_session_and_opens_the_copy() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = app();
+        app.attach_sessions(store(&temp));
+        let first = app.session_id().expect("session").to_owned();
+        let id = app.sessions.as_ref().expect("store").list().expect("list")[0]
+            .id
+            .clone();
+        app.sessions
+            .as_ref()
+            .expect("store")
+            .append(&id, "user", "the original")
+            .expect("append");
+
+        type_text(&mut app, "/fork");
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+
+        let second = app.session_id().expect("session").to_owned();
+        assert_ne!(first, second, "the copy is a new session");
+        let store = app.sessions.as_ref().expect("store");
+        let copied = store
+            .find(&second)
+            .expect("find")
+            .expect("the copy is stored");
+        assert!(copied.messages >= 1, "the copy kept the original messages");
+        // Opening the copy replays its rows, so the transcript names it.
+        assert!(
+            app.transcript
+                .rows()
+                .iter()
+                .any(|row| row.text.contains(&format!("resumed {second}"))),
+            "{:?}",
+            app.transcript
+                .rows()
+                .iter()
+                .map(|row| &row.text)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            app.transcript
+                .rows()
+                .iter()
+                .any(|row| row.text.contains(&format!("forked {second} from {first}"))),
+            "the notice names both sessions"
+        );
+    }
+
+    #[test]
+    fn fork_takes_a_saved_session_by_id() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = app();
+        app.attach_sessions(store(&temp));
+        let mine = app.session_id().expect("session").to_owned();
+        type_text(&mut app, &format!("/fork {mine}"));
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        let opened = app.session_id().expect("session").to_owned();
+        assert_ne!(opened, mine, "the copy is what opens, not the source");
+    }
+
+    #[test]
+    fn archive_hides_the_current_session_and_starts_fresh() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = app();
+        app.attach_sessions(store(&temp));
+        let first = app.session_id().expect("session").to_owned();
+
+        type_text(&mut app, "/archive");
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Some(Command::ClearApprovals)
+        );
+
+        let second = app.session_id().expect("session").to_owned();
+        assert_ne!(first, second, "a fresh session takes over");
+        let store = app.sessions.as_ref().expect("store");
+        assert!(
+            !store
+                .list_active()
+                .expect("list")
+                .iter()
+                .any(|summary| summary.id.as_str() == first),
+            "the archived session leaves the active list"
+        );
+        assert!(
+            store.find(&first).expect("find").is_some(),
+            "archiving deletes nothing"
+        );
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains(&first), "{}", last.text);
+        assert!(last.text.contains("started"), "{}", last.text);
+    }
+
+    #[test]
+    fn archive_of_another_session_keeps_this_one_open() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = app();
+        app.attach_sessions(store(&temp));
+        let current = app.session_id().expect("session").to_owned();
+        let other = app
+            .sessions
+            .as_ref()
+            .expect("store")
+            .create("/work/other")
+            .expect("create");
+
+        type_text(&mut app, &format!("/archive {}", other.as_str()));
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+
+        assert_eq!(app.session_id(), Some(current.as_str()), "still open");
+        let store = app.sessions.as_ref().expect("store");
+        assert!(
+            !store
+                .list_active()
+                .expect("list")
+                .iter()
+                .any(|summary| summary.id.as_str() == other.as_str()),
+            "the named session is archived"
+        );
+    }
+
+    #[test]
+    fn fork_and_archive_wait_for_a_running_turn() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = app();
+        app.attach_sessions(store(&temp));
+        app.status.turn = TurnState::Working;
+        type_text(&mut app, "/fork");
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(
+            last.text.contains("waits until the turn finishes"),
+            "{}",
+            last.text
+        );
     }
 
     #[test]
