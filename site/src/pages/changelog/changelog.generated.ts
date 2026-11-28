@@ -22,7 +22,11 @@ export const CHANGELOG: ChangelogRelease[] = [
       {
         "title": "Added",
         "items": [
-          "Every turn now ends with one quiet line: how it ended, how long it took, how many tokens it spent, how many files it changed and how many tools it ran. A failed turn says so in the error colour, keeps the full message above it, and names the next step. A fact the provider did not report is left out rather than shown as a zero, and the line is never written to the session, so a resumed conversation does not repeat it."
+          "Every turn now ends with one quiet line: how it ended, how long it took, how many tokens it spent, how many files it changed and how many tools it ran. A failed turn says so in the error colour, keeps the full message above it, and names the next step. A fact the provider did not report is left out rather than shown as a zero, and the line is never written to the session, so a resumed conversation does not repeat it.",
+          "The app asks once before it loads a project's `AGENTS.md` or `.niki/` directory: `Not now` or `Trust this workspace`, remembered across launches. `y`/`t` grants, `n`/`Esc` declines, and the highlight starts on `Not now` so a stray Enter cannot trust a directory. A headless run keeps printing the notice instead of asking, and `niki trust` still grants from the shell.",
+          "`/fork [id]` opens a copy of a session with its own id, and `/archive [id]` hides one from the session list; archiving the current session starts a fresh one. Both take the current session when no id is given.",
+          "`/recap` asks the model to summarise the conversation so far in one short message, without tools and without touching the history, for the moment a cold resume leaves you unsure what was happening.",
+          "A question from `request_user_input` can offer several answers: set `multi_select` and the prompt takes `Space` to mark options and returns every marked label in one answer."
         ]
       }
     ]
