@@ -41,6 +41,48 @@ No key is needed to look around — `niki` boots to a working composer.
 
 The full guides are at **<https://niki-docs.vercel.app>**.
 
+## What changed in 2.4.0
+
+**Every turn closes with one line you can read at a glance.** How it ended, how
+long it took, how many tokens it spent, how many files it changed and how many
+tools it ran. A failed turn says so in the error colour and names the next step,
+a fact the provider did not report is left out rather than shown as a zero, and
+the line is never written to the session, so a resumed conversation does not
+repeat it.
+
+**Two policy axes instead of one.** `--read-only` refuses the writes the file
+tools would make, in every mode including YOLO, so an exploration session cannot
+edit the tree. The model is told why, the status bar names the switch, and a
+shell command still follows the mode and the allow-list, because a command is
+approved as a command line rather than as a write.
+
+**The footer can be yours.** `[status_line]` names a program that receives the
+session as one JSON object on stdin — model, mode, write switch, turn, queue,
+context, branch, directory, version — and prints the footer lines back. It runs
+on each state change in a thread of its own, so a slow script never stalls a
+frame; a superseded run is killed, output is drawn as plain text, and an empty
+answer leaves the built-in footer.
+
+**Sessions you can branch and hide.** `/fork [id]` opens a copy of a session with
+its own id, so an experiment does not write over the conversation it came from,
+and `/archive [id]` hides a session from the lists without deleting it.
+`/recap` asks the model to summarise where the conversation stands, without
+tools and without touching the history.
+
+**Long work in the background.** A turn can start a shell command in the
+background and keep working. `/ps` lists what the session started, with its state
+and elapsed time, and `/stop <id>` ends one; both work while the turn is waiting
+on the model.
+
+**Trust is a question, not only a command.** A workspace that holds project
+content is asked once, in the app, before its `AGENTS.md`, `.niki/hooks.json` or
+skills load. The highlight starts on "Not now", so a stray Enter cannot trust a
+directory, and `niki trust` still grants from the shell.
+
+**A question can take several answers.** `request_user_input` gained
+`multi_select`: `Space` marks an option, `Enter` returns every marked label in
+one answer.
+
 ## What changed in 2.3.0
 
 **Providers are set up inside the app.** `/connect` opens a catalog: pick one of
@@ -72,27 +114,6 @@ its transport and what became of it.
 **Two mistakes fixed.** A narrow terminal cut the welcome sentence mid-word; it
 now wraps at word boundaries. `--root .` printed as a literal `.`; the workspace
 root is resolved at start-up.
-
-## What changed in 2.2.0
-
-**The first thing you see is the product.** A fresh session now opens on a
-welcome block: the name and version, the one-line promise, the model, the
-approval mode, and the folder you are in, followed by the four commands worth
-knowing first. It yields to the transcript the moment you send a prompt.
-
-**The repository holds one implementation.** Every workflow, label, pre-commit
-hook and release step now refers only to the Rust workspace; the earlier client
-tree and its tooling are gone. The gate that proves an installed archive runs a
-real turn is a Rust binary in that workspace rather than a script beside it.
-
-**A download page and a changelog page.** The marketing site now detects your
-platform, offers the one-line installer, and lists every archive with its size,
-its SHA-256, and the command that verifies it. The changelog page is generated
-from `CHANGELOG.md` and checked in CI, so it cannot drift.
-
-**A just-saved hook script runs.** A notify program written moments earlier
-could fail to start with `ETXTBSY` and be dropped with a warning. Niki now
-retries for up to a second.
 
 Older releases are recorded in
 [`CHANGELOG.md`](https://github.com/RavaniRoshan/niki-agent/blob/niki-agent/CHANGELOG.md).

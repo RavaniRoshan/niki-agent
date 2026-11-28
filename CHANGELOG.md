@@ -6,7 +6,7 @@ All notable changes to Niki Agent are recorded here. The format follows
 
 The product is a single Rust binary, distributed as one archive per platform.
 
-## [Unreleased]
+## [2.4.0] - 2026-11-28
 
 ### Added
 

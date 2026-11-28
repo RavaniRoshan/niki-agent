@@ -29,17 +29,17 @@ quarantine attribute; a browser download may need the Gatekeeper prompt or
 
 Pin the exact pre-release with `NIKI_VERSION` (no leading `v`). Beta tags are
 published as GitHub pre-releases; take the number from the tag you are testing,
-which the examples below show as `2.3.0-beta.1`.
+which the examples below show as `2.4.0-beta.1`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.sh \
-  | NIKI_VERSION=2.3.0-beta.1 bash
+  | NIKI_VERSION=2.4.0-beta.1 bash
 ```
 
 On Windows, pass the same value to the PowerShell installer:
 
 ```powershell
-$env:NIKI_VERSION = "2.3.0-beta.1"
+$env:NIKI_VERSION = "2.4.0-beta.1"
 irm https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.ps1 | iex
 ```
 
@@ -67,24 +67,28 @@ disk. Keep a copy of `~/.niki` if you move between builds often.
   archive it with `niki sessions archive <id>`.
 - Try a headless turn: `niki -n "summarize this repo" --output-format jsonl`.
 - On a repository with `.niki/hooks.json` or `.niki/skills/`, confirm that the
-  content loads only after `niki trust`.
+  content loads only after the startup question is answered with "Trust this
+  workspace", or after `niki trust`.
+- Ask for a long-running command and let the turn start it in the background;
+  `/ps` should list it and `/stop <id>` should end it.
+- Run an exploration session with `--read-only` and confirm a write is refused
+  even in YOLO mode.
+- Add a `[status_line]` program to `config.toml` and watch the footer take its
+  first line; see the [status line](/status-line) page.
 
 ## Known gaps
 
 These are understood and not yet in a release:
 
-- The app does not ask "do you trust this workspace?"; trust is the `niki trust`
-  command today.
-- No `/fork` or `/archive` slash commands yet, and the session picker is not
-  filterable. The behaviour ships in `niki sessions`.
-- No `/ps` or `/stop` for background shell work started by a turn.
-- No `/recap` summary when a session is resumed cold.
-- Permissions are one axis: "what may run" and "what may write" are not
-  separate, so a read-only exploration mode is not expressible.
-- `request_user_input` returns one choice; a multi-select form is not
-  expressible.
 - There is no sandbox and no classifier. Approval modes decide what asks; they
-  do not constrain what an approved command can do.
+  do not constrain what an approved command can do, so run Niki in a container
+  or under a dedicated user when you need a hard boundary.
+- `--read-only` refuses the file tools' writes. A shell command still follows
+  the mode and the allow-list, so a read-only session that must not run a
+  writing command needs `--mode manual` with a narrow allow-list. An MCP tool
+  declares its own access and is not covered.
+- The macOS Intel and Windows archives are built and checksummed in CI but have
+  not been executed on those platforms.
 
 The public [roadmap issue](https://github.com/RavaniRoshan/niki-agent/issues/114)
 tracks the same list and moves items to "Shipped" as they land.
