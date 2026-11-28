@@ -970,6 +970,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         },
         provider_builder,
     );
+    app.set_processes(worker.processes());
 
     run_screen(&mut app, &mut worker).context("run the full-screen app")
 }

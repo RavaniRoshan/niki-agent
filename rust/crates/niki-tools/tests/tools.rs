@@ -1,8 +1,10 @@
 use std::fs;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use niki_tools::{
-    MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, Registry, Shell, Tool, ToolContext, ToolError, ToolOutput,
+    MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, ProcessState, Processes, Registry, Shell, StopOutcome,
+    Tool, ToolContext, ToolError, ToolOutput,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -233,6 +235,85 @@ async fn shell_finishes_and_stays_bounded_when_a_command_floods_output() {
         elapsed < Duration::from_secs(20),
         "the flood was drained promptly: {elapsed:?}"
     );
+}
+
+#[tokio::test]
+async fn shell_refuses_background_without_a_registry() {
+    let dir = TempDir::new().expect("temp dir");
+    let ctx = context(&dir);
+    let shell = Shell::new();
+
+    let error = Tool::run(&shell, json!({"command": "true", "background": true}), &ctx)
+        .await
+        .expect_err("no registry to list or stop the process");
+
+    assert!(error.to_string().contains("interactive app"), "{error}");
+}
+
+#[tokio::test]
+async fn shell_background_registers_a_process_that_can_be_stopped() {
+    let dir = TempDir::new().expect("temp dir");
+    let processes = Arc::new(Processes::new());
+    let ctx = context(&dir).with_processes(Arc::clone(&processes));
+    let shell = Shell::new();
+
+    let output = Tool::run(
+        &shell,
+        json!({"command": "sleep 5", "background": true}),
+        &ctx,
+    )
+    .await
+    .expect("the command starts");
+
+    assert!(
+        output.text.contains("started background process 1"),
+        "{}",
+        output.text
+    );
+    let listed = processes.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].state, ProcessState::Running);
+    assert_eq!(listed[0].command, "sleep 5");
+    assert_eq!(processes.stop(1), StopOutcome::Signalled);
+    assert_ne!(wait_finished(&processes, 1).await, ProcessState::Running);
+}
+
+#[tokio::test]
+async fn a_background_process_that_exits_reports_its_code() {
+    let dir = TempDir::new().expect("temp dir");
+    let processes = Arc::new(Processes::new());
+    let ctx = context(&dir).with_processes(Arc::clone(&processes));
+    let shell = Shell::new();
+
+    Tool::run(
+        &shell,
+        json!({"command": "exit 7", "background": true}),
+        &ctx,
+    )
+    .await
+    .expect("the command starts");
+
+    assert_eq!(wait_finished(&processes, 1).await, ProcessState::Exited(7));
+}
+
+#[tokio::test]
+async fn stopping_an_unknown_process_says_so() {
+    let processes = Processes::new();
+    assert_eq!(processes.stop(42), StopOutcome::Unknown);
+    assert!(processes.is_empty());
+}
+
+/// Poll the list until process `id` leaves `Running`, then return its state.
+async fn wait_finished(processes: &Processes, id: u64) -> ProcessState {
+    for _ in 0..60 {
+        if let Some(info) = processes.list().into_iter().find(|info| info.id == id) {
+            if info.state != ProcessState::Running {
+                return info.state;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("process {id} never finished");
 }
 
 #[tokio::test]

@@ -2,16 +2,19 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use crate::{Asker, ToolError, io_error};
+use crate::{Asker, Processes, ToolError, io_error};
 
-/// The workspace a tool may touch, and the channel it may use to reach the
-/// person.
+/// The workspace a tool may touch, and the channels it may use to reach the
+/// person and to track background work.
 #[derive(Clone)]
 pub struct ToolContext {
     /// Root of the workspace. Paths handed to a tool are joined to it.
     pub root: PathBuf,
     /// The channel `request_user_input` asks through. `None` in a headless run.
     pub asker: Option<Arc<dyn Asker + Send + Sync>>,
+    /// The processes `shell` started in the background. `None` in a run with no
+    /// screen, where nothing could list or stop them.
+    pub processes: Option<Arc<Processes>>,
 }
 
 impl fmt::Debug for ToolContext {
@@ -20,6 +23,7 @@ impl fmt::Debug for ToolContext {
             .debug_struct("ToolContext")
             .field("root", &self.root)
             .field("asker", &self.asker.is_some())
+            .field("processes", &self.processes.is_some())
             .finish()
     }
 }
@@ -34,6 +38,7 @@ impl ToolContext {
         Ok(Self {
             root: canonical,
             asker: None,
+            processes: None,
         })
     }
 
@@ -44,6 +49,17 @@ impl ToolContext {
     #[must_use]
     pub fn with_asker(mut self, asker: Arc<dyn Asker + Send + Sync>) -> Self {
         self.asker = Some(asker);
+        self
+    }
+
+    /// Attach the registry `shell` gives a background command to.
+    ///
+    /// Without one the shell tool refuses `background` and says to run the
+    /// command in the foreground, so a headless run cannot leave work nobody
+    /// can list or stop.
+    #[must_use]
+    pub fn with_processes(mut self, processes: Arc<Processes>) -> Self {
+        self.processes = Some(processes);
         self
     }
 

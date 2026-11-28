@@ -143,6 +143,16 @@ impl Agent {
         self
     }
 
+    /// Install the registry `shell` gives a background command to.
+    ///
+    /// Without one the shell tool refuses `background`, so a headless run never
+    /// starts work nobody can list or stop.
+    #[must_use]
+    pub fn with_processes(mut self, processes: Arc<niki_tools::Processes>) -> Self {
+        self.ctx = self.ctx.with_processes(processes);
+        self
+    }
+
     /// Install the callback that answers [`Decision::Ask`].
     ///
     /// Without one the agent has nobody to ask and reports the request to the

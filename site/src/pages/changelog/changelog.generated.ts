@@ -26,7 +26,8 @@ export const CHANGELOG: ChangelogRelease[] = [
           "The app asks once before it loads a project's `AGENTS.md` or `.niki/` directory: `Not now` or `Trust this workspace`, remembered across launches. `y`/`t` grants, `n`/`Esc` declines, and the highlight starts on `Not now` so a stray Enter cannot trust a directory. A headless run keeps printing the notice instead of asking, and `niki trust` still grants from the shell.",
           "`/fork [id]` opens a copy of a session with its own id, and `/archive [id]` hides one from the session list; archiving the current session starts a fresh one. Both take the current session when no id is given.",
           "`/recap` asks the model to summarise the conversation so far in one short message, without tools and without touching the history, for the moment a cold resume leaves you unsure what was happening.",
-          "A question from `request_user_input` can offer several answers: set `multi_select` and the prompt takes `Space` to mark options and returns every marked label in one answer."
+          "A question from `request_user_input` can offer several answers: set `multi_select` and the prompt takes `Space` to mark options and returns every marked label in one answer.",
+          "A turn can start a shell command in the background (`background: true` on the `shell` tool) and keep working. `/ps` lists what the session started, with its state and elapsed time, and `/stop <id>` ends one. Both work while the turn is waiting on the model, because the registry is shared with the screen instead of sent through the turn. A background command's output is discarded, and the process ends when the app closes."
         ]
       }
     ]

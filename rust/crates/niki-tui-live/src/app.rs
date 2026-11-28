@@ -21,7 +21,7 @@ use niki_policy::{AllowList, Decision, Mode, ProgramAllow, decide};
 use niki_render::{DiffTheme, Glyphs};
 use niki_session::{SessionId, SessionStore, Summary};
 use niki_skills::SkillCatalog;
-use niki_tools::AskRequest;
+use niki_tools::{AskRequest, Processes, StopOutcome};
 use niki_tui_modals::{
     ApprovalModal, ConnectModal, ConnectRequest, HelpOverlay, Modal, ModelPicker, Outcome,
     QuestionModal, QuestionReply, Setting, SettingsModal, SettingsState, StatusCard, StatusField,
@@ -36,7 +36,8 @@ use crate::history::History;
 use crate::motion;
 use crate::scroll::Scroll;
 use crate::status::{
-    Status, TurnResult, TurnState, TurnSummary, context_percentage, describe_context, format_tokens,
+    Status, TurnResult, TurnState, TurnSummary, context_percentage, describe_context,
+    format_elapsed, format_tokens,
 };
 use crate::transcript::{Row, RowKind, Transcript};
 use crate::transcript_overlay::TranscriptOverlay;
@@ -191,6 +192,8 @@ pub struct App {
     session_allow: ProgramAllow,
     /// Whether the host can put a `!` command's question to the person.
     approver: bool,
+    /// Background shell work the turns started, when the host shares it.
+    processes: Option<Arc<Processes>>,
     /// A `!` command waiting for its approval answer.
     local_shell: Option<String>,
     /// When Esc was last pressed with an empty composer.
@@ -246,6 +249,7 @@ impl App {
             allow: AllowList::default(),
             session_allow: ProgramAllow::default(),
             approver: false,
+            processes: None,
             local_shell: None,
             last_escape: None,
             completion: None,
@@ -309,6 +313,14 @@ impl App {
         grant: impl Fn() -> Result<(), String> + Send + Sync + 'static,
     ) {
         self.trust_grant = Some(Arc::new(grant));
+    }
+
+    /// Share the background shell work the host's turns started.
+    ///
+    /// `/ps` lists it and `/stop` ends one. Both read the registry on the
+    /// screen thread, so they work while a turn is waiting on the model.
+    pub fn set_processes(&mut self, processes: Arc<Processes>) {
+        self.processes = Some(processes);
     }
 
     /// Ask whether this workspace may load its own hooks, skills and
@@ -1730,6 +1742,8 @@ impl App {
                 self.status.turn = TurnState::Working;
                 Some(Command::Recap)
             }
+            SlashCommand::Ps => self.list_processes(),
+            SlashCommand::Stop(id) => self.stop_process(id.as_deref()),
             SlashCommand::Compact => {
                 if self.refuse_while_busy("/compact") {
                     return None;
@@ -2391,6 +2405,62 @@ impl App {
         }
     }
 
+    /// Print the background processes the turns started, one row each.
+    fn list_processes(&mut self) -> Option<Command> {
+        let Some(processes) = self.processes.clone() else {
+            self.transcript.push_notice("no background processes");
+            return None;
+        };
+        let listed = processes.list();
+        if listed.is_empty() {
+            self.transcript.push_notice(
+                "no background processes; a turn starts one with `background: true` on the shell tool",
+            );
+            return None;
+        }
+        for info in listed {
+            self.transcript.push_notice(format!(
+                "process {} · {} · {} · {}",
+                info.id,
+                info.state.label(),
+                format_elapsed(info.elapsed),
+                info.command
+            ));
+        }
+        None
+    }
+
+    /// Ask one background process to end, by the id `/ps` printed.
+    fn stop_process(&mut self, argument: Option<&str>) -> Option<Command> {
+        let Some(processes) = self.processes.clone() else {
+            self.transcript.push_notice("no background processes");
+            return None;
+        };
+        let Some(argument) = argument else {
+            self.transcript
+                .push_notice("usage: /stop <id>; /ps lists the ids");
+            return None;
+        };
+        let Ok(id) = argument.parse::<u64>() else {
+            self.transcript.push_notice(format!(
+                "`{argument}` is not a process id; /ps lists the ids"
+            ));
+            return None;
+        };
+        match processes.stop(id) {
+            StopOutcome::Signalled => self
+                .transcript
+                .push_notice(format!("stop requested for process {id}")),
+            StopOutcome::AlreadyFinished => self
+                .transcript
+                .push_notice(format!("process {id} had already finished")),
+            StopOutcome::Unknown => self
+                .transcript
+                .push_notice(format!("no background process {id}")),
+        }
+        None
+    }
+
     /// Refuse a command that would pull rows out from under a running turn.
     fn refuse_while_busy(&mut self, command: &str) -> bool {
         if !self.status.turn.is_busy() {
@@ -2614,6 +2684,53 @@ mod tests {
         for character in text.chars() {
             stroke(app, KeyCode::Char(character));
         }
+    }
+
+    #[test]
+    fn ps_lists_background_work_and_stop_explains_a_missing_id() {
+        let mut app = app();
+        app.set_processes(Arc::new(Processes::new()));
+
+        type_text(&mut app, "/ps");
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(
+            last.text.contains("no background processes"),
+            "{}",
+            last.text
+        );
+
+        type_text(&mut app, "/stop");
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("usage: /stop <id>"), "{}", last.text);
+
+        type_text(&mut app, "/stop 7");
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(
+            last.text.contains("no background process 7"),
+            "{}",
+            last.text
+        );
+
+        type_text(&mut app, "/stop x");
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("is not a process id"), "{}", last.text);
+    }
+
+    #[test]
+    fn ps_without_a_registry_says_there_is_nothing_to_list() {
+        let mut app = app();
+        type_text(&mut app, "/ps");
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(
+            last.text.contains("no background processes"),
+            "{}",
+            last.text
+        );
     }
 
     #[test]
