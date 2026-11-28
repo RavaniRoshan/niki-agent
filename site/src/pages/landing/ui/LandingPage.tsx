@@ -11,6 +11,7 @@ import { Navbar } from '../../../widgets/navbar';
 import { HeroSection } from '../../../widgets/hero';
 import { FeatureShowcaseSection } from '../../../widgets/feature-showcase';
 import { FeatureBentoSection } from '../../../widgets/feature-bento';
+import { StageLoopSection } from '../../../widgets/stage-showcase';
 import { FeatureParallaxSection } from '../../../widgets/feature-parallax';
 import { FeatureOrbitalSection } from '../../../widgets/feature-orbital';
 import { FeatureBenchmarksSection } from '../../../widgets/feature-benchmarks';
@@ -116,6 +117,9 @@ export function LandingPage() {
 
         {/* Product shot: the terminal at an approval, every string real */}
         <FeatureShowcaseSection />
+
+        {/* Moving product shot: one turn from the typed prompt to the closing line */}
+        <StageLoopSection />
 
         {/* Level 01: Asymmetric 12-Col Hairline Bento Grid */}
         <FeatureBentoSection onSelectDetail={handleSelectDetail} />

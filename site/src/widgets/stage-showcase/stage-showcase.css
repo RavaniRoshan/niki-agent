@@ -1,0 +1,336 @@
+/*
+ * The terminal inside a stageshow stage. The kit draws the window chrome; this
+ * file draws what the real client puts in it — the transcript rows, the
+ * approval card, the busy row, the composer and the footer — in the same ink
+ * palette the rest of the page uses.
+ */
+
+/* The stage is the crop: the window bleeds past its right edge, so the stage
+   clips what is outside the shot. */
+.ss-niki-stage {
+  width: 100%;
+  overflow: clip;
+  border-radius: 2px;
+}
+
+/* The window fills the stage and runs off the bottom edge, so the footer is
+   the crop rather than a margin. */
+.ss-niki-stage .ss-niki-win {
+  position: absolute;
+  left: 26px;
+  right: 26px;
+  top: 24px;
+  bottom: -2px;
+  border-radius: 3px;
+  box-shadow:
+    0 0 0 1px #232a3d,
+    0 26px 70px rgba(0, 0, 0, 0.72);
+}
+
+/* The kit's terminal body carries its own padding and gap; the client lays out
+   its own frame, so take those back. */
+.ss-niki-stage .ss-niki-win > .ss-window__body {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+}
+
+.ss-niki {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.55;
+  color: #eef4fa;
+  letter-spacing: 0;
+}
+
+.ss-niki__body {
+  flex: 1;
+  min-height: 0;
+  padding: 14px 22px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: hidden;
+}
+
+.ss-niki__welcome {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  color: #9eb0c7;
+  transition: opacity 220ms ease;
+}
+
+.ss-niki__welcome[data-on='false'] {
+  opacity: 0;
+}
+
+.ss-niki__welcome-title {
+  color: #eef4fa;
+  font-weight: 500;
+}
+
+.ss-niki__welcome-meta {
+  font-size: 11.5px;
+  color: #6f819c;
+}
+
+.ss-niki__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+}
+
+.ss-niki-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  padding: 1px 0;
+}
+
+.ss-niki-row__glyph {
+  flex: none;
+  width: 12px;
+  text-align: center;
+  color: #6f819c;
+}
+
+.ss-niki-row__glyph--pad {
+  display: inline-block;
+}
+
+.ss-niki-row[data-kind='user'] .ss-niki-row__glyph,
+.ss-niki-row[data-kind='ok'] .ss-niki-row__glyph {
+  color: #9ec8f8;
+}
+
+.ss-niki-row__lead {
+  flex: none;
+  color: #9eb0c7;
+}
+
+.ss-niki-row__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ss-niki-row[data-kind='user'] .ss-niki-row__text {
+  color: #eef4fa;
+}
+
+.ss-niki-row[data-kind='tool'] .ss-niki-row__text {
+  color: #9eb0c7;
+}
+
+.ss-niki-row[data-kind='ok'] .ss-niki-row__text {
+  color: #b9c6d8;
+}
+
+.ss-niki-row--summary {
+  color: #6f819c;
+  padding-top: 4px;
+}
+
+.ss-niki-row--say {
+  color: #d6e2f0;
+  padding-left: 20px;
+}
+
+/* The approval card: the policy's surface, the one thing on screen with an
+   accent edge. */
+.ss-niki-card {
+  margin: 10px auto 4px;
+  max-width: 620px;
+  border: 1px solid #9ec8f8;
+  border-radius: 3px;
+  background: #0b0e15;
+  padding: 10px 14px 11px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.62);
+}
+
+.ss-niki-card__title {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #9ec8f8;
+}
+
+.ss-niki-card__cmd {
+  margin-top: 5px;
+  color: #eef4fa;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ss-niki-card__why {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: #9eb0c7;
+}
+
+.ss-niki-card__opts {
+  margin-top: 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ss-niki-card__opt {
+  padding: 1px 6px;
+  border-radius: 2px;
+  color: #c6d2e2;
+  transition: background-color 120ms ease;
+}
+
+.ss-niki-card__opt.is-focus {
+  color: #9ec8f8;
+}
+
+.ss-niki-card__opt[data-press='true'] {
+  background: rgba(158, 200, 248, 0.18);
+}
+
+.ss-niki-card__keys {
+  margin-top: 8px;
+  font-size: 11px;
+  color: #6f819c;
+}
+
+.ss-niki-busy {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 0 2px;
+  color: #9eb0c7;
+}
+
+.ss-niki-busy__glyph {
+  width: 12px;
+  text-align: center;
+  color: #9ec8f8;
+}
+
+.ss-niki-busy__meta {
+  color: #6f819c;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ss-niki__composer {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 8px 22px;
+  border-top: 1px solid #232a3d;
+  border-bottom: 1px solid #232a3d;
+  min-height: 38px;
+}
+
+.ss-niki__caret {
+  color: #9ec8f8;
+}
+
+.ss-niki__typed {
+  color: #eef4fa;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ss-niki__block {
+  display: inline-block;
+  width: 7px;
+  height: 14px;
+  margin-left: 1px;
+  translate: 0 2px;
+  background: #9ec8f8;
+  animation: ss-niki-blink 1.05s steps(1, end) infinite;
+}
+
+.ss-niki__hint {
+  color: #6f819c;
+}
+
+.ss-niki__footer {
+  padding: 7px 22px 9px;
+  font-size: 11.5px;
+  color: #6f819c;
+}
+
+.ss-niki__footer-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.ss-niki__footer-row > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ss-niki__footer-right {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes ss-niki-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ss-niki__block {
+    animation: none;
+  }
+}
+
+/* Compact: a tighter crop around the story, not the wide scene shrunk. */
+.ss-niki[data-layout='compact'] {
+  font-size: 11.5px;
+}
+
+.ss-niki[data-layout='compact'] .ss-niki__body {
+  padding: 10px 13px 0;
+}
+
+.ss-niki[data-layout='compact'] .ss-niki__composer {
+  padding: 7px 13px;
+  min-height: 34px;
+}
+
+.ss-niki[data-layout='compact'] .ss-niki__footer {
+  padding: 6px 13px 8px;
+  font-size: 10px;
+}
+
+.ss-niki[data-layout='compact'] .ss-niki-card {
+  padding: 8px 10px 9px;
+}
+
+.ss-niki[data-layout='compact'] .ss-niki-card__keys {
+  display: none;
+}
+
+.ss-niki[data-layout='compact'] .ss-niki-row__text {
+  white-space: normal;
+}
