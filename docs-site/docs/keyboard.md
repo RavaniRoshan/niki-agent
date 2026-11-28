@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/KEYMAP.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 02077cd2bc7a60a76edf6f67d5e46c96633460a103fce81ec73f8ddb13515fa8
+  source-sha256: 042a9f3d9fd3de1c72dd54712bccc6a0efc9d8ed82f7cad26881936081fc8321
 -->
 # Niki Agent -- Keymap
 
@@ -215,6 +215,7 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/model` | Choose a model, or name one with `/model provider:model`. |
 | `/new` | Start a fresh session; the same reset `/clear` performs, under the name people reach for. |
 | `/quit` | Leave the app. `/exit` is an alias. |
+| `/recap` | Summarise the conversation so far in a few sentences, written by the model. It is one notice row; nothing is added to the conversation. |
 | `/rename` | Name the current session; with no argument, report the current name. |
 | `/resume` | List saved sessions, or resume one by id or one-based index. |
 | `/skills` | List the skills discovery found. |

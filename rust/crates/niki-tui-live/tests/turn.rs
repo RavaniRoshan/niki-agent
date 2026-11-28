@@ -221,6 +221,7 @@ fn pump(app: &mut App, worker: &mut WorkerHandle) -> Vec<AgentEvent> {
             }
             Some(WorkerEvent::Audit(audit)) => app.show_audit(audit),
             Some(WorkerEvent::Compacted { result, fallback }) => app.compacted(result, fallback),
+            Some(WorkerEvent::Recap(result)) => panic!("this turn asks no recap: {result:?}"),
             Some(WorkerEvent::Approval { .. }) => panic!("this worker installs no approver"),
             Some(WorkerEvent::Question { .. }) => panic!("this worker installs no asker"),
             None => panic!("the worker went quiet before the turn finished"),
@@ -320,6 +321,7 @@ fn compact_summarises_older_turns_through_the_agent() {
             .recv_timeout(Duration::from_secs(10))
             .expect("a compaction result")
         {
+            WorkerEvent::Recap(result) => panic!("this turn asks no recap: {result:?}"),
             WorkerEvent::Compacted { result, fallback } => {
                 assert!(!fallback, "the provider answered the summary");
                 let compaction = result.expect("the compaction");
@@ -332,6 +334,110 @@ fn compact_summarises_older_turns_through_the_agent() {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+}
+
+#[test]
+fn recap_asks_the_provider_and_shows_one_notice() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let turns = Arc::new(Mutex::new(VecDeque::from(vec![text_turn("first answer")])));
+    let build_turns = Arc::clone(&turns);
+    let recap_turns = Arc::new(Mutex::new(VecDeque::from(vec![text_turn(
+        "You asked for one answer; it arrived.",
+    )])));
+    let summaries = Arc::clone(&recap_turns);
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+
+    let mut worker = WorkerHandle::spawn_with_provider(
+        "mock:mock-model",
+        Mode::Manual,
+        move |parts| {
+            Ok(Agent::new(
+                Box::new(Scripted {
+                    turns: Arc::clone(&build_turns),
+                }),
+                ctx.clone(),
+                AgentConfig {
+                    model: "mock-model".to_owned(),
+                    ..AgentConfig::default()
+                },
+            )
+            .with_policy(parts.mode, AllowList::parse(""))
+            .with_cancel(parts.cancel))
+        },
+        move |_spec| {
+            Ok(Box::new(Scripted {
+                turns: Arc::clone(&summaries),
+            }) as Box<dyn Provider>)
+        },
+    );
+    let mut app = app(workspace.path());
+    send(&mut app, &mut worker, "say hello");
+    pump(&mut app, &mut worker);
+
+    assert!(worker.recap());
+    loop {
+        match worker
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a recap result")
+        {
+            WorkerEvent::Recap(result) => {
+                let text = result.expect("the provider answered");
+                assert!(text.contains("one answer"), "{text}");
+                app.recapped(Ok(text));
+                break;
+            }
+            WorkerEvent::Context { .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    let last = app.transcript.rows().last().expect("a notice");
+    assert_eq!(last.kind, RowKind::Notice);
+    assert!(last.text.starts_with("recap: You asked"), "{}", last.text);
+    assert_eq!(
+        app.status.turn,
+        TurnState::Idle,
+        "the turn ends with the recap"
+    );
+}
+
+#[test]
+fn recap_before_any_turn_says_there_is_nothing_to_recap() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let turns = Arc::new(Mutex::new(VecDeque::new()));
+    let build_turns = Arc::clone(&turns);
+
+    let worker = WorkerHandle::spawn("mock:mock-model", move |parts| {
+        Ok(Agent::new(
+            Box::new(Scripted {
+                turns: Arc::clone(&build_turns),
+            }),
+            ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel))
+    });
+
+    assert!(worker.recap());
+    let mut recap = None;
+    while recap.is_none() {
+        match worker
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a recap result")
+        {
+            WorkerEvent::Recap(outcome) => recap = Some(outcome),
+            WorkerEvent::Context { .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    match recap.expect("a recap arrived") {
+        Err(reason) => assert!(reason.contains("nothing to recap yet"), "{reason}"),
+        Ok(text) => panic!("a session with no turn has nothing to recap: {text}"),
     }
 }
 
@@ -372,6 +478,7 @@ fn compact_without_a_provider_falls_back_and_says_so() {
             .recv_timeout(Duration::from_secs(10))
             .expect("a compaction result")
         {
+            WorkerEvent::Recap(result) => panic!("this turn asks no recap: {result:?}"),
             WorkerEvent::Compacted { result, fallback } => {
                 assert!(fallback, "there was no provider to summarise with");
                 assert_eq!(result.expect("the fallback compaction").replaced, 2);
@@ -506,6 +613,7 @@ fn cancelling_keeps_the_text_the_turn_already_wrote() {
             }
             WorkerEvent::Audit(audit) => app.show_audit(audit),
             WorkerEvent::Compacted { result, fallback } => app.compacted(result, fallback),
+            WorkerEvent::Recap(result) => panic!("this turn asks no recap: {result:?}"),
             WorkerEvent::Approval { .. } => panic!("this worker installs no approver"),
             WorkerEvent::Question { .. } => panic!("this worker installs no asker"),
         }
@@ -584,6 +692,7 @@ fn pump_answering(app: &mut App, worker: &mut WorkerHandle, keys: &[KeyCode]) ->
             }
             Some(WorkerEvent::Audit(audit)) => app.show_audit(audit),
             Some(WorkerEvent::Compacted { result, fallback }) => app.compacted(result, fallback),
+            Some(WorkerEvent::Recap(result)) => panic!("this turn asks no recap: {result:?}"),
             Some(WorkerEvent::Question { .. }) => panic!("no question in this test"),
             None => panic!("the worker went quiet before the turn finished"),
         }
@@ -652,6 +761,7 @@ fn pump_question(app: &mut App, worker: &mut WorkerHandle, keys: &[KeyCode]) -> 
             }
             Some(WorkerEvent::Audit(audit)) => app.show_audit(audit),
             Some(WorkerEvent::Compacted { result, fallback }) => app.compacted(result, fallback),
+            Some(WorkerEvent::Recap(result)) => panic!("this turn asks no recap: {result:?}"),
             Some(WorkerEvent::Approval { .. }) => panic!("no approval in this test"),
             None => panic!("the worker went quiet before the turn finished"),
         }

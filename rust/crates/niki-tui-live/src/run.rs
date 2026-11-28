@@ -208,6 +208,7 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
                     }
                 }
                 WorkerEvent::Compacted { result, fallback } => app.compacted(result, fallback),
+                WorkerEvent::Recap(result) => app.recapped(result),
             }
             changed = true;
         }
@@ -275,6 +276,9 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
                 }
                 Some(Command::Compact) => {
                     worker.compact(COMPACT_KEEP_TURNS);
+                }
+                Some(Command::Recap) => {
+                    worker.recap();
                 }
                 Some(Command::Context) => {
                     worker.context();

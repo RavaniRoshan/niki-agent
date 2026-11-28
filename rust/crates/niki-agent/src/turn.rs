@@ -36,6 +36,13 @@ const COMPACT_INSTRUCTION: &str = "\
 Summarize the conversation so far for another assistant to continue. Keep \
 decisions, file paths and open tasks. Do not add commentary.";
 
+/// Instruction sent with the whole conversation to produce a recap for the
+/// person, whether they are returning to it or still in it.
+const RECAP_INSTRUCTION: &str = "\
+Recap this conversation for the person in at most five sentences: what they \
+asked for, what was done, and what is still open. Write plainly, name file \
+paths where they matter, and add no commentary of your own.";
+
 /// Bounds and identity for one agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentConfig {
@@ -535,6 +542,48 @@ impl Agent {
             replaced: split,
             summary_tokens,
         })
+    }
+
+    /// Ask the provider to recap where the conversation stands, without
+    /// changing it.
+    ///
+    /// The whole history goes, with a closing instruction; the answer is text
+    /// for the person, so nothing is added to the messages and nothing is
+    /// folded. An empty history answers an empty string without a request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AgentError::Provider`] when the stream fails.
+    pub async fn recap(&mut self, provider: &dyn Provider) -> Result<String, AgentError> {
+        if self.messages.is_empty() {
+            return Ok(String::new());
+        }
+        let mut request_messages = self.messages.clone();
+        request_messages.push(Message::user(RECAP_INSTRUCTION));
+        let request = ChatRequest {
+            model: self.config.model.clone(),
+            system: self.config.system.clone(),
+            messages: request_messages,
+            tools: Vec::new(),
+            max_tokens: self.config.max_tokens,
+        };
+        let mut summary = String::new();
+        let mut stream = provider.stream(request);
+        while let Some(event) = stream.next().await {
+            match event.map_err(|source| AgentError::Provider {
+                provider: provider.name().to_owned(),
+                source,
+            })? {
+                StreamEvent::TextDelta(delta) => summary.push_str(&delta),
+                StreamEvent::Usage(usage) => {
+                    self.session.input_tokens += usage.input_tokens;
+                    self.session.output_tokens += usage.output_tokens;
+                    self.last_usage = usage;
+                }
+                StreamEvent::ToolCallDelta { .. } | StreamEvent::Done(_) => {}
+            }
+        }
+        Ok(summary.trim().to_owned())
     }
 
     /// Fold the turns older than the last `keep_last` without a model.

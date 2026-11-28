@@ -30,6 +30,8 @@ pub enum SlashCommand {
     New,
     /// Fold older transcript rows out of the view, keeping the session store.
     Compact,
+    /// Summarise the conversation so far in a few sentences.
+    Recap,
     /// Add a provider and store its key and model.
     Connect,
     /// Show the conversation's size and what the session has spent.
@@ -201,6 +203,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         name: "/quit",
         summary: "Leave the app",
         aliases: &["/exit", "/q"],
+    },
+    CommandInfo {
+        name: "/recap",
+        summary: "Summarise the conversation so far in a few sentences",
+        aliases: &[],
     },
     CommandInfo {
         name: "/rename",
@@ -383,6 +390,7 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/feedback" => SlashCommand::Feedback,
         "/resume" => SlashCommand::Resume(argument),
         "/fork" => SlashCommand::Fork(argument),
+        "/recap" => SlashCommand::Recap,
         "/archive" => SlashCommand::Archive(argument),
         "/threads" => SlashCommand::Threads,
         "/export" => SlashCommand::Export(remainder(text)),
@@ -442,6 +450,7 @@ mod tests {
             (SlashCommand::Model(None), "/model"),
             (SlashCommand::New, "/new"),
             (SlashCommand::Quit, "/quit"),
+            (SlashCommand::Recap, "/recap"),
             (SlashCommand::Rename(None), "/rename"),
             (SlashCommand::Resume(None), "/resume"),
             (SlashCommand::Theme(None), "/theme"),
@@ -477,7 +486,7 @@ mod tests {
     #[test]
     fn the_command_list_and_the_parser_agree() {
         let listed: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(listed.len(), 33);
+        assert_eq!(listed.len(), 34);
         for (index, info) in COMMANDS.iter().enumerate() {
             assert!(parse(info.name).is_ok(), "{} does not parse", info.name);
             assert!(!info.summary.is_empty(), "{} has no summary", info.name);

@@ -210,6 +210,7 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/model` | Choose a model, or name one with `/model provider:model`. |
 | `/new` | Start a fresh session; the same reset `/clear` performs, under the name people reach for. |
 | `/quit` | Leave the app. `/exit` is an alias. |
+| `/recap` | Summarise the conversation so far in a few sentences, written by the model. It is one notice row; nothing is added to the conversation. |
 | `/rename` | Name the current session; with no argument, report the current name. |
 | `/resume` | List saved sessions, or resume one by id or one-based index. |
 | `/skills` | List the skills discovery found. |
