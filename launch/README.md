@@ -8,20 +8,32 @@ the `niki` binary or by the installers.
 | `product-hunt.md` | Listing copy, maker comment, FAQ, timing, the MCP submission flow, and the day-of checklist |
 | `ph-launch.mjs` | Creates the draft, stages assets, and schedules the launch through the Product Hunt MCP server |
 | `ph-token.mjs` | Prints a live bearer token, refreshing the stored one from its refresh token |
-| `gallery/01-hero.png` … `04-proof.png` | 1270×760 gallery images, rendered from the 2.2.0 recording |
+| `gallery/01-hero.png` … `04-proof.png` | 1270×760 gallery images, captured from a 2.4.0 session |
 | `gallery/thumbnail-240.png` | 240×240 listing thumbnail |
 
 ## Rebuilding the gallery
 
-The screenshots come from the README recording, and the rendered results are
-committed assets. No gallery-rendering script is part of this repository:
-regenerate the images outside the tree from the committed `intro.gif`, then
-replace the files under `launch/gallery/`. Each slide is a 1270×760 canvas: the
-recording frame, full screen, inside a bordered card on the left at 760×474, and
-a kicker, headline and caption in the right column starting at x 860. Frame per
-slide: welcome at 2 s, the first approval card at 8 s, the shell approval at
-13 s, test result and answer at 28 s. The thumbnail is a 240×240 wordmark tile
-on the same background.
+The terminal inside each slide is a real frame from the shipped binary, not a
+mock. Reproduce it like this:
+
+1. Build the release binary (`cargo build --release -p niki --bin niki`) and run
+   a loopback OpenAI-compatible server that answers with `read_file`, then
+   `edit_file`, then `shell`, then one paragraph of text. `niki-smoke` carries
+   such a server if you need a starting point.
+2. Point a throwaway `NIKI_HOME` at it and run `niki` in a tmux pane of
+   100 columns by 34 rows with `TERM=tmux-256color` and `NO_COLOR` unset, in a
+   workspace whose path collapses under `HOME` so the welcome block prints
+   `~/app`.
+3. Type one prompt, then answer each card with `y`. Capture `tmux capture-pane
+   -e -p` at the welcome screen, at the write card, at the shell card, and after
+   the closing line.
+4. Lay each frame into the 1270×760 canvas: window card 760×474 at x 72, y 143,
+   copy column at x 872, background `#12131b`. Convert the SGR runs to spans
+   (`color` and `background`) so the palette is the app's own, then screenshot
+   the page in a headless browser at 1270×760.
+
+The thumbnail is a 240×240 wordmark tile on the same background and does not
+change between releases.
 
 ## Rules for this copy
 

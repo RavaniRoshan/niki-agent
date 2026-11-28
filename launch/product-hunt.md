@@ -30,18 +30,19 @@ never claim a feature that is still under "Known gaps".
 
 **Gallery order and captions:**
 
-1. `gallery/01-hero.png` — One native binary. No runtime, no account.
-2. `gallery/02-read-before-write.png` — It reads before it writes.
-3. `gallery/03-approval-gate.png` — It asks before it acts. That card is the gate.
-4. `gallery/04-proof.png` — Then it proves the change: cargo test, two tests green.
+1. `gallery/01-hero.png` — Ready before you type. One native binary, no runtime, no account.
+2. `gallery/02-read-before-write.png` — The card names the path: `edit_file`, resolved inside the workspace.
+3. `gallery/03-approval-gate.png` — It asks before it acts. The exact command is on the card.
+4. `gallery/04-proof.png` — Then it proves the change: the tests ran, and the turn closes with what it did.
 5. `gallery/thumbnail-240.png` — Thumbnail.
 
-The gallery is rendered from sessions recorded from the shipped binary against a
-loopback model, so the screenshots are the product, not a mock. These five files
-were rendered from the 2.3.0 recording; the 2.4.0 additions — the closing line
-under every turn, `read-only` in the state line, the first-turn trust card and
-the scripted footer — are not in them. Re-render from a 2.4.0 session before
-submitting, or keep the captions below, which describe what the slides do show.
+The gallery is captured from the shipped binary against a loopback model and
+composed into a 1270×760 card, so the screenshots are the product, not a mock.
+All four slides were re-captured from a 2.4.0 session: the closing line under
+the turn (`done · 3s · 1.5k out · 1 file changed · 3 tool calls`), the approval
+card at the write, the shell approval, and the test output are visible in them.
+What they do not show: the first-turn trust card, the scripted footer, and a
+`--read-only` session.
 
 ## Maker comment
 
@@ -146,9 +147,8 @@ Before submitting:
 - [ ] `niki --version` and the README badge match the newest tag.
 - [ ] `CHANGELOG.md` has an entry for that tag.
 - [ ] Both install one-liners were run into a fresh `HOME` on Linux.
-- [ ] The gallery images are the current UI. 2.4.0 painted a closing line under
-      every turn, added `read-only` to the state line and a trust card at the
-      first turn; re-render any slide that shows an older footer.
+- [x] The gallery images are the current UI: all four slides were re-captured
+      from a 2.4.0 session, closing line included.
 - [ ] The site and docs are deployed and the beta/changelog links resolve.
 - [ ] The repo About line and topics match the listing.
 - [ ] A test issue submitted through the beta form reaches the right label.
