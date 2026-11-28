@@ -89,8 +89,12 @@ flag in this build.
 
 - No sandbox and no sandbox flag. Approval decides what asks, not what an
   approved command can do.
-- There is no separate read-only mode: "what may run" and "what may write" are
-  one axis.
+- Reads and runs share one approval axis. `--read-only` refuses the writes the
+  file tools (`write_file`, `edit_file`) would make, in every mode including
+  YOLO. A shell command is a run decision, not a write decision: it follows
+  `--mode` and `--allow` as before, so a read-only session that also wants no
+  shell writes needs `--mode manual` with a narrow allow-list. An external tool
+  (MCP) declares its own access and is not covered by `--read-only`.
 - The workspace trust decision is asked once, in the app, when the workspace
   holds project content: "Trust this workspace" writes the same grant `niki
   trust` records, and declining writes nothing so the next launch asks again.

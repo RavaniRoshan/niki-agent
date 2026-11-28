@@ -17,7 +17,7 @@ use niki_agent::{
 };
 use niki_commands::SlashCommand;
 use niki_config::{Config, Protocol};
-use niki_policy::{AllowList, Decision, Mode, ProgramAllow, decide};
+use niki_policy::{AllowList, Decision, Mode, ProgramAllow, WriteAccess, decide};
 use niki_render::{DiffTheme, Glyphs};
 use niki_session::{SessionId, SessionStore, Summary};
 use niki_skills::SkillCatalog;
@@ -321,6 +321,13 @@ impl App {
     /// screen thread, so they work while a turn is waiting on the model.
     pub fn set_processes(&mut self, processes: Arc<Processes>) {
         self.processes = Some(processes);
+    }
+
+    /// Record that this session refuses every file-tool write.
+    ///
+    /// The status line names it, so the person can see the switch is on.
+    pub fn set_writes(&mut self, writes: WriteAccess) {
+        self.status.writes = writes;
     }
 
     /// Ask whether this workspace may load its own hooks, skills and

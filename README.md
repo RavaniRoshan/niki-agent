@@ -140,6 +140,13 @@ configuration widens it. A headless run has nobody to ask, so a gated action is
 reported back to the model as a refusal; pass `--mode auto` or `--mode yolo` when
 that is what you want.
 
+`--read-only` is the second axis: it refuses the writes `write_file` and
+`edit_file` would make, in every mode including YOLO, so an exploration session
+cannot edit the tree even if a mode would otherwise allow it. Reads still work,
+and a shell command still follows `--mode` and `--allow` — pair a read-only
+session with `--mode manual` and a narrow allow-list when a command must not
+write either.
+
 ## Providers
 
 Eleven providers are built in. Name the model and set the provider's key

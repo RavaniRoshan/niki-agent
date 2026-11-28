@@ -3,7 +3,9 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
-use niki_agent::{Agent, AgentConfig, AgentEvent, AllowList, ApprovalAction, CancelHandle, Mode};
+use niki_agent::{
+    Agent, AgentConfig, AgentEvent, AllowList, ApprovalAction, CancelHandle, Mode, WriteAccess,
+};
 use niki_hooks::Notify;
 use niki_provider::{ChatRequest, Provider, ProviderError, Role, StopReason, StreamEvent, Usage};
 use niki_tools::{AskAnswer, Registry, ScriptedAsker, Tool, ToolContext, ToolError, ToolOutput};
@@ -831,6 +833,69 @@ async fn auto_mode_writes_inside_the_workspace_without_asking() {
         std::fs::read_to_string(dir.path().join("auto.txt")).expect("written"),
         "hello"
     );
+}
+
+#[tokio::test]
+async fn a_read_only_session_refuses_a_write_even_in_yolo_mode() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("existing.txt"), "old").expect("fixture");
+    let provider = Scripted::new(vec![
+        tool_turn(
+            "call-1",
+            "write_file",
+            r#"{"file_path":"refused.txt","content":"nope"}"#,
+        ),
+        tool_turn(
+            "call-2",
+            "edit_file",
+            r#"{"file_path":"existing.txt","old_string":"old","new_string":"new"}"#,
+        ),
+        text_turn("understood"),
+    ]);
+    let (approver, seen) = approver(niki_agent::Approval::Always);
+    let mut agent = agent(provider, dir.path(), config())
+        .with_policy(Mode::Yolo, AllowList::parse(""))
+        .with_writes(WriteAccess::Deny)
+        .with_approver(approver);
+
+    agent.run("write it", &mut |_| {}).await.expect("run");
+
+    assert!(
+        seen.lock().expect("lock").is_empty(),
+        "read-only refuses without asking, because the answer is always no"
+    );
+    assert!(!dir.path().join("refused.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("existing.txt")).expect("unchanged"),
+        "old"
+    );
+    for index in [2, 4] {
+        let refusal = &agent.messages()[index].content;
+        assert!(refusal.contains("read-only"), "{refusal}");
+    }
+}
+
+#[tokio::test]
+async fn a_read_only_session_still_runs_an_allow_listed_command() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(vec![
+        tool_turn("call-1", "shell", r#"{"command":"echo hi"}"#),
+        text_turn("done"),
+    ]);
+    let (approver, seen) = approver(niki_agent::Approval::Deny);
+    let mut agent = agent(provider, dir.path(), config())
+        .with_policy(Mode::Manual, AllowList::parse("echo*"))
+        .with_writes(WriteAccess::Deny)
+        .with_approver(approver);
+
+    agent.run("say hi", &mut |_| {}).await.expect("run");
+
+    assert!(
+        seen.lock().expect("lock").is_empty(),
+        "a command is a run decision, so the allow-list still applies"
+    );
+    let output = &agent.messages()[2].content;
+    assert!(output.contains("hi"), "{output}");
 }
 
 #[tokio::test]

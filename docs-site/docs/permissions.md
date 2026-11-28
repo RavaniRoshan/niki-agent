@@ -26,6 +26,26 @@ bar names the active mode. `--mode manual|auto|yolo` selects the startup mode.
 Manual is the default. An unknown `--mode` value prints a warning and starts in
 Manual.
 
+## Read-only sessions
+
+`--read-only` refuses the writes the file tools would make, in every mode
+including YOLO. A refused write comes back to the model as a tool result that
+names the switch, so it can say what it would change instead of changing it.
+
+Reads are unaffected. A shell command still follows `--mode` and `--allow`,
+because a command is approved as a command line rather than as a write; pair
+`--read-only` with `--mode manual` and a narrow allow-list when a command must
+not write either. An external tool from an MCP server declares its own access
+and is not covered by `--read-only`.
+
+The status bar shows `read-only` beside the mode, so the switch is visible for
+the whole session.
+
+```bash
+niki --read-only -n "explain how the turn loop works"
+niki --read-only --mode manual --allow 'git*' -n "review the diff"
+```
+
 ## How a shell command is decided
 
 For one shell call, the policy answers in this order:

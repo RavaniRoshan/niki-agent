@@ -47,6 +47,40 @@ impl Mode {
     }
 }
 
+/// Whether the agent's file tools may change the workspace.
+///
+/// Independent of [`Mode`]: the mode decides what may *run*, this decides what
+/// may *write*. [`WriteAccess::Deny`] refuses every built-in write tool in
+/// every mode, which is what makes a read-only exploration session expressible.
+/// A shell command is a run decision — it is approved as a command line — so it
+/// follows [`Mode`] and the [`AllowList`] rather than this switch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WriteAccess {
+    /// Ask before a write, or allow a workspace write unattended in Auto, as the
+    /// mode says.
+    #[default]
+    Ask,
+    /// Refuse every write the file tools would make.
+    Deny,
+}
+
+impl WriteAccess {
+    /// The word the status line and the help text use for this access.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ask => "allow writes",
+            Self::Deny => "read-only",
+        }
+    }
+
+    /// Whether every write is refused.
+    #[must_use]
+    pub fn is_denied(self) -> bool {
+        self == Self::Deny
+    }
+}
+
 /// Patterns a shell command must match to run unchallenged.
 ///
 /// Parsed from comma- or newline-separated entries. An entry ending in `*` is a
@@ -676,6 +710,20 @@ mod tests {
         assert_eq!(decide(Mode::Manual, &empty, ""), Decision::Deny);
         assert_eq!(decide(Mode::Auto, &listed, "   "), Decision::Deny);
         assert_eq!(decide(Mode::Yolo, &everything, "\n"), Decision::Deny);
+    }
+}
+
+#[cfg(test)]
+mod write_access_tests {
+    use super::*;
+
+    #[test]
+    fn write_access_defaults_to_ask_and_read_only_is_explicit() {
+        assert_eq!(WriteAccess::default(), WriteAccess::Ask);
+        assert!(!WriteAccess::Ask.is_denied());
+        assert!(WriteAccess::Deny.is_denied());
+        assert_eq!(WriteAccess::Ask.label(), "allow writes");
+        assert_eq!(WriteAccess::Deny.label(), "read-only");
     }
 }
 

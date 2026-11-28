@@ -8,7 +8,7 @@ use niki_hooks::{
     HookRunner, Notify, Outcome, PostToolUse, PreToolUse, ToolCall as HookToolCall, TurnEnd,
     UserPrompt,
 };
-use niki_policy::{AllowList, Decision, Mode, ProgramAllow, decide};
+use niki_policy::{AllowList, Decision, Mode, ProgramAllow, WriteAccess, decide};
 use niki_provider::openai::ToolCallAssembler;
 use niki_provider::{
     ChatRequest, Message, Provider, Role, StopReason, StreamEvent, ToolCall, ToolSpec, Usage,
@@ -75,6 +75,8 @@ pub struct Agent {
     config: AgentConfig,
     mode: Mode,
     allow: AllowList,
+    /// Whether the file tools may write, independent of the mode.
+    writes: WriteAccess,
     /// Actions the person allowed for the rest of this session. Cleared by
     /// [`Agent::clear_session_approvals`], never written to configuration.
     session_allow: SessionAllow,
@@ -102,6 +104,7 @@ impl Agent {
             config,
             mode: Mode::default(),
             allow: AllowList::parse(""),
+            writes: WriteAccess::default(),
             session_allow: SessionAllow::default(),
             approver: None,
             hooks: None,
@@ -130,6 +133,18 @@ impl Agent {
     pub fn with_policy(mut self, mode: Mode, allow: AllowList) -> Self {
         self.mode = mode;
         self.allow = allow;
+        self
+    }
+
+    /// Decide separately whether the file tools may write.
+    ///
+    /// [`WriteAccess::Deny`] refuses `write_file` and `edit_file` in every
+    /// mode, so a read-only session stays read-only even under YOLO. Shell
+    /// commands follow the mode and the allow-list: a command is approved as a
+    /// line, and the person deciding it can see what it does.
+    #[must_use]
+    pub fn with_writes(mut self, writes: WriteAccess) -> Self {
+        self.writes = writes;
         self
     }
 
@@ -786,6 +801,13 @@ impl Agent {
                 return Err("error: shell needs a command string".to_owned());
             };
             return self.gate_command(command).await;
+        }
+
+        if self.writes.is_denied() && self.is_write_tool(name) {
+            return Err(format!(
+                "refused: `{name}` would write, and this session is read-only; \
+                 say what you would change instead of changing it"
+            ));
         }
 
         let gated = self

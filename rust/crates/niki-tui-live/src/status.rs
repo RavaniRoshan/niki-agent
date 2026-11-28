@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use niki_agent::{ContextReport, SessionUsage, Usage};
-use niki_policy::Mode;
+use niki_policy::{Mode, WriteAccess};
 
 /// What the running turn is doing, in the words the status bar shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +45,8 @@ pub struct Status {
     pub model: String,
     /// Approval mode in force.
     pub mode: Mode,
+    /// Whether the file tools may write at all.
+    pub writes: WriteAccess,
     /// What the turn is doing.
     pub turn: TurnState,
     /// Tokens reported so far, when the provider reports them.
@@ -68,6 +70,7 @@ impl Status {
         Self {
             model: model.into(),
             mode,
+            writes: WriteAccess::default(),
             turn: TurnState::Idle,
             tokens: Usage::default(),
             context: None,
@@ -116,6 +119,9 @@ impl Status {
     #[must_use]
     pub fn state_line(&self, separator: &str, spinner: Option<char>) -> String {
         let mut fields = vec![self.model.clone(), self.mode.label().to_owned()];
+        if self.writes.is_denied() {
+            fields.push(self.writes.label().to_owned());
+        }
         fields.extend(self.git_branch.clone());
         let mut state = self.turn.label().to_owned();
         if let Some(spinner) = spinner {
@@ -132,6 +138,9 @@ impl Status {
     #[must_use]
     pub fn context_line(&self, separator: &str) -> String {
         let mut fields = vec![self.model.clone(), self.mode.label().to_owned()];
+        if self.writes.is_denied() {
+            fields.push(self.writes.label().to_owned());
+        }
         fields.extend(self.git_branch.clone());
         fields.push(self.cwd.clone());
         fields.join(separator)
@@ -376,6 +385,20 @@ mod tests {
         assert_eq!(
             status.context_line(" · "),
             "mock:mock-model · manual · /work"
+        );
+    }
+
+    #[test]
+    fn a_read_only_session_says_so_after_the_mode() {
+        let mut status = status();
+        status.writes = WriteAccess::Deny;
+        assert_eq!(
+            status.context_line(" · "),
+            "mock:mock-model · manual · read-only · /work"
+        );
+        assert_eq!(
+            status.state_line(" · ", None),
+            "mock:mock-model · manual · read-only · idle · /work"
         );
     }
 

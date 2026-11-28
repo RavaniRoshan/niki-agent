@@ -36,6 +36,11 @@ The product is a single Rust binary, distributed as one archive per platform.
   turn is waiting on the model, because the registry is shared with the screen
   instead of sent through the turn. A background command's output is
   discarded, and the process ends when the app closes.
+- `--read-only` is the second axis of the policy: it refuses the writes
+  `write_file` and `edit_file` would make, in every mode including YOLO, so an
+  exploration session cannot edit the tree even where a mode would allow it.
+  The model is told why, the status bar names the switch, reads still work, and
+  a shell command still follows the mode and the allow-list.
 
 ## [2.3.0] - 2026-11-28
 

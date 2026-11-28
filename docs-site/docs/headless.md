@@ -19,9 +19,9 @@ with the model from `--model` or `[models].default`. The prompt always belongs t
 niki: unexpected argument "summarise the failures"; the prompt is passed with -n
 ```
 
-`--mode`, `--allow`, `--max-steps` (default 40), `--system` and `--model` shape
-the turn exactly as they do in the app. `--resume` and `--continue` append the
-new turn to a saved session; see [Sessions](/sessions).
+`--mode`, `--allow`, `--read-only`, `--max-steps` (default 40), `--system` and
+`--model` shape the turn exactly as they do in the app. `--resume` and
+`--continue` append the new turn to a saved session; see [Sessions](/sessions).
 
 ## What goes where
 
@@ -151,8 +151,8 @@ newest session for the workspace. [Sessions](/sessions) covers what each writes.
 `niki --acp` serves the editor protocol on stdin/stdout instead of opening the
 app. The editor starts that command as a child process, names the workspace in
 `session/new`, and speaks the protocol over the child's stdin and stdout.
-`--model`, `--config`, `--mode`, `--allow`, `--max-steps` and `--system` apply
-as they do to a headless run.
+`--model`, `--config`, `--mode`, `--allow`, `--read-only`, `--max-steps` and
+`--system` apply as they do to a headless run.
 
 ```bash
 niki --acp
