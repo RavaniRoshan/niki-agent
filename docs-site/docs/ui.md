@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 1aa647599d8d1de3c16eb4a8a88f40f4b83da45c004219eb768a415c8e7aa41a
+  source-sha256: f66ce8156a1139e5e4ff07e4d73bb7c02c241dc3d13988e95123789271e6e7cb
 -->
 # Niki Agent — the interface
 
@@ -197,13 +197,13 @@ applies the change, but has nowhere to write it.
 
 ## Deliberately not done
 
-Effects other terminal agents ship are left out on purpose. Each was considered
-and declined, not forgotten:
+Effects that look lively but cost legibility are left out on purpose. Each was
+considered and declined, not forgotten:
 
-- **A rotating verb heading** ("thinking", "cooking", "noodling" on a 3.5 s
-  cycle). The busy row says `Working` and does not change its word. A rotating
-  label is the first thing a screen reader announces on every wake, and the row
-  is a contract: `Working` means working.
+- **A rotating verb heading** (a different word every few seconds). The busy row
+  says `Working` and does not change its word. A rotating label is the first
+  thing a screen reader announces on every wake, and the row is a contract:
+  `Working` means working.
 - **A per-cell composer animation** (a drifting starfield or travelling
   highlight in the input area). It redraws the region the person is typing in,
   which is the one place in the app where motion actively costs legibility, and

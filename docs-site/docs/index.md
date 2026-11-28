@@ -92,7 +92,7 @@ and [Beta builds](/beta) lists the known gaps.
 | [Your first turn](/getting-started/first-turn) | Flags, exit codes, keys, themes, and headless mode. |
 | [Providers](/providers/) | Eleven built-ins and any OpenAI-compatible endpoint. |
 | [Permissions](/permissions) | Manual, Auto, YOLO, the allow-list, MCP approval, and hooks. |
-| [Keyboard reference](/keyboard) | Every binding the app acts on, and the five that are not wired yet. |
+| [Keyboard reference](/keyboard) | Every binding the app acts on. |
 | [Extensions](/extensions/) | Skills, hooks, and MCP servers. |
 | [Architecture](/architecture) | The crates and the turn loop. |
 | [Independence](/independence) | Binary, state, and environment guarantees. |
