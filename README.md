@@ -117,6 +117,11 @@ costs, `/diff` renders the working tree, and `/help` lists every command.
 working directory, under a 32 KiB budget that truncates by line and says so.
 `/init` writes a starter file only when one is missing.
 
+The footer can be yours: `[status_line]` names a program that receives the
+session as one JSON object on stdin and prints the footer lines back. It runs on
+each state change, never blocks a frame, and prints as plain text. See
+[Status line](https://niki-docs.vercel.app/status-line).
+
 Project hooks, skills, and instruction files run as you, so they load only after
 the workspace is trusted — `niki trust` records that from the shell, and a
 workspace holding project content is asked once in the app, starting on "Not
@@ -205,7 +210,7 @@ what is shipped and what is next. Every release is written up on the
 
 | | |
 | --- | --- |
-| [Documentation site](https://niki-docs.vercel.app) | Install, first turn, providers, keymap, permissions, security. |
+| [Documentation site](https://niki-docs.vercel.app) | Install, first turn, providers, keymap, permissions, status line, security. |
 | [`docs/niki/KEYMAP.md`](docs/niki/KEYMAP.md) | Every key binding. |
 | [`docs/niki/UI.md`](docs/niki/UI.md) | The screen, the glyphs, the motion schedule, and the `[ui]` settings. |
 | [`docs/niki/ARCHITECTURE.md`](docs/niki/ARCHITECTURE.md) | How the agent, the UI, and the tools fit together. |

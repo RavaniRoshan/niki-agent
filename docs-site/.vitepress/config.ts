@@ -84,6 +84,7 @@ export default defineConfig({
           { text: 'Sessions', link: '/sessions' },
           { text: 'Headless and scripted runs', link: '/headless' },
           { text: 'Keyboard reference', link: '/keyboard' },
+          { text: 'Status line', link: '/status-line' },
         ],
       },
       {

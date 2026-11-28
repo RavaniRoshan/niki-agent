@@ -542,12 +542,28 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Block::default().style(app.palette.panel_style()), area);
     let rows = Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).split(area);
 
+    // A `[status_line]` program owns the footer rows it prints: one line
+    // replaces the state line, two replace the hints as well. An empty answer
+    // leaves the built-in footer, so a broken script costs nothing.
+    let script = app.status_script_lines();
     let width = usize::from(area.width);
-    let state = Line::from(Span::styled(
-        ellipsize(&app.status_line(), width),
-        app.palette.panel_style(),
-    ));
+    let state = script
+        .first()
+        .map_or_else(|| app.status_line(), |line| ellipsize(line, width));
+    let state = Line::from(Span::styled(state, app.palette.panel_style()));
     frame.render_widget(Paragraph::new(state), rows[0]);
+
+    if let Some(line) = script.get(1) {
+        let width = usize::from(rows[1].width);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                ellipsize(line, width),
+                app.palette.muted_style(),
+            ))),
+            rows[1],
+        );
+        return;
+    }
 
     let width = usize::from(rows[1].width);
     let accounting = app.accounting_line().unwrap_or_default();

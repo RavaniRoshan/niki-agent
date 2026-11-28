@@ -187,7 +187,7 @@ fn run_doctor(options: Options) -> Result<i32> {
         .unwrap_or_else(|| config_home().join("config.toml"));
     let config_state = match std::fs::metadata(&config_path) {
         Ok(_) => match Config::load(&config_path) {
-            Ok(config) => doctor::ConfigState::Loaded(config),
+            Ok(config) => doctor::ConfigState::Loaded(Box::new(config)),
             Err(error) => doctor::ConfigState::Broken(format!("{error}")),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => doctor::ConfigState::Missing,
@@ -196,7 +196,7 @@ fn run_doctor(options: Options) -> Result<i32> {
         }
     };
     let config = match &config_state {
-        doctor::ConfigState::Loaded(config) => config.clone(),
+        doctor::ConfigState::Loaded(config) => (**config).clone(),
         doctor::ConfigState::Missing | doctor::ConfigState::Broken(_) => Config::default(),
     };
 
@@ -877,6 +877,10 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
     app.set_palette(palette_or_default(config.theme.as_deref()));
     app.set_models(ModelPicker::from_config(&config));
     app.set_config(config.clone(), config_path.clone());
+    app.set_status_line(
+        config.status_line.program.as_deref(),
+        &config.status_line.args,
+    );
     app.set_glyphs(GlyphMode::from_value(env_value("NIKI_ASCII").as_deref()));
     app.set_motion(Motion::resolve(
         config.motion.as_deref(),

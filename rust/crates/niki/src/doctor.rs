@@ -69,7 +69,7 @@ impl Line {
 #[derive(Debug)]
 pub enum ConfigState {
     /// The file exists and parsed.
-    Loaded(Config),
+    Loaded(Box<Config>),
     /// No file at the resolved path; the built-in defaults apply.
     Missing,
     /// The file exists but cannot be read or parsed.
@@ -436,9 +436,9 @@ mod tests {
     fn green() -> Inputs {
         Inputs {
             config_path: PathBuf::from("/home/tester/.niki/config.toml"),
-            config: ConfigState::Loaded(
+            config: ConfigState::Loaded(Box::new(
                 Config::from_str("[models]\ndefault = \"groq:llama-3.3-70b\"\n").expect("config"),
-            ),
+            )),
             model: Ok("groq:llama-3.3-70b".to_owned()),
             credential: Credential::Set {
                 provider: "groq".to_owned(),

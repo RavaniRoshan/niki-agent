@@ -205,6 +205,21 @@ pub struct Notify {
     pub args: Vec<String>,
 }
 
+/// One `[status_line]` block: the program whose output becomes the footer.
+///
+/// The program receives one JSON object on stdin, describing the session, and
+/// writes the lines the footer shows on stdout. A block without `program` — or
+/// with an empty one — draws the built-in status line. `args` are passed to the
+/// program as separate arguments, never through a shell.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct StatusLine {
+    /// Executable to run.
+    pub program: Option<String>,
+    /// Arguments passed to the executable, verbatim.
+    pub args: Vec<String>,
+}
+
 /// The parts of `config.toml` this port consumes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Config {
@@ -222,6 +237,8 @@ pub struct Config {
     pub mcp_servers: BTreeMap<String, McpServer>,
     /// `[notify]`, the turn-end program.
     pub notify: Notify,
+    /// `[status_line]`, the program that draws the footer.
+    pub status_line: StatusLine,
     /// Provider API keys read from `credentials.toml`, keyed by provider name.
     ///
     /// Filled by [`Config::load`] from the file beside the configuration; an
@@ -403,6 +420,7 @@ struct RawConfig {
     ui: RawUi,
     mcp_servers: BTreeMap<String, toml::Value>,
     notify: Notify,
+    status_line: StatusLine,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -632,6 +650,7 @@ impl RawConfig {
             },
             mcp_servers,
             notify: self.notify,
+            status_line: self.status_line,
             credentials: BTreeMap::new(),
         })
     }
@@ -842,6 +861,30 @@ args = ["--title", "Niki"]
         let absent = Config::from_str("")?;
         assert_eq!(absent.notify, Notify::default());
         assert_eq!(absent.notify.program, None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_status_line_block_parses_and_args_are_optional() -> Result<(), ConfigError> {
+        let config = Config::from_str(
+            r#"
+[status_line]
+program = "/usr/local/bin/niki-footer"
+args = ["--short"]
+"#,
+        )?;
+        assert_eq!(
+            config.status_line.program.as_deref(),
+            Some("/usr/local/bin/niki-footer")
+        );
+        assert_eq!(config.status_line.args, vec!["--short"]);
+
+        let without_args = Config::from_str("[status_line]\nprogram = \"footer\"\n")?;
+        assert!(without_args.status_line.args.is_empty());
+
+        let absent = Config::from_str("")?;
+        assert_eq!(absent.status_line, StatusLine::default());
+        assert_eq!(absent.status_line.program, None);
         Ok(())
     }
 
