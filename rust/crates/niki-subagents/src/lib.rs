@@ -9,6 +9,10 @@
 
 #![forbid(unsafe_code)]
 
+mod graph;
+
+pub use graph::{GRAPH_TOOL_NAME, MAX_CONCURRENT, MAX_NODES, Node, parse_nodes, waves};
+
 use std::env;
 use std::sync::Arc;
 
