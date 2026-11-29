@@ -1510,3 +1510,40 @@ fn a_bang_line_runs_locally_and_the_model_is_never_asked() {
     assert_eq!(app.status.turn, TurnState::Idle);
     assert!(worker.try_recv().is_none(), "the worker added nothing else");
 }
+
+#[test]
+fn a_burst_of_text_crosses_the_bounded_event_channel_intact() {
+    // Far more deltas than the screen's buffer holds: the worker has to block
+    // until the test drains, and nothing may be dropped or reordered.
+    let workspace = tempfile::tempdir().expect("workspace");
+    const DELTAS: usize = 5_000;
+    let expected: String = (0..DELTAS).map(|n| format!("{n},")).collect();
+    let mut turn: Vec<StreamEvent> = (0..DELTAS)
+        .map(|n| StreamEvent::TextDelta(format!("{n},")))
+        .collect();
+    turn.push(StreamEvent::Done(StopReason::EndTurn));
+    let turns = Arc::new(Mutex::new(VecDeque::from(vec![turn])));
+    let build_turns = Arc::clone(&turns);
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let mut worker = WorkerHandle::spawn("mock:mock-model", move |parts| {
+        Ok(Agent::new(
+            Box::new(Scripted {
+                turns: Arc::clone(&build_turns),
+            }),
+            ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel))
+    });
+    let mut app = app(workspace.path());
+
+    send(&mut app, &mut worker, "count");
+    pump(&mut app, &mut worker);
+
+    let rows = app.transcript.rows();
+    assert_eq!(rows[1].text, expected, "every delta arrives, in order");
+}

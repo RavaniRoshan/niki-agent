@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread;
 use std::time::Duration;
 
@@ -113,6 +113,54 @@ impl std::fmt::Debug for WorkerEvent {
                 )
                 .field("fallback", fallback)
                 .finish(),
+        }
+    }
+}
+
+/// How many events may wait for the screen before the worker blocks.
+///
+/// A turn streams faster than a terminal paints. The bound keeps a burst from
+/// growing memory without limit; the worker waits on `send`, which costs it a
+/// frame because the screen wakes at least every
+/// [`motion::LOADING_INTERVAL`](crate::motion::LOADING_INTERVAL) during a turn.
+pub(crate) const EVENT_BUFFER: usize = 1_024;
+
+/// Merges adjacent model text so a fast stream paints once per frame.
+///
+/// Text is held until a non-text event or the end of a drain. Pushing returns
+/// the held run before the event that ended it, so the order the agent
+/// produced survives the merge.
+#[derive(Default)]
+pub(crate) struct TextBatcher {
+    text: String,
+}
+
+impl TextBatcher {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Take one event: the text run to apply first, then the event itself.
+    pub(crate) fn push(&mut self, event: WorkerEvent) -> (Option<AgentEvent>, Option<WorkerEvent>) {
+        match event {
+            WorkerEvent::Agent(AgentEvent::Text(delta)) => {
+                self.text.push_str(&delta);
+                (None, None)
+            }
+            other => (self.take(), Some(other)),
+        }
+    }
+
+    /// The text still held after the last event of a drain.
+    pub(crate) fn flush(&mut self) -> Option<AgentEvent> {
+        self.take()
+    }
+
+    fn take(&mut self) -> Option<AgentEvent> {
+        if self.text.is_empty() {
+            None
+        } else {
+            Some(AgentEvent::Text(std::mem::take(&mut self.text)))
         }
     }
 }
@@ -233,7 +281,7 @@ impl WorkerHandle {
         F: FnMut(SessionParts) -> Result<Agent, String> + Send + 'static,
     {
         let (request_tx, request_rx) = mpsc::channel();
-        let (event_tx, event_rx) = mpsc::channel();
+        let (event_tx, event_rx) = mpsc::sync_channel(EVENT_BUFFER);
         let cancel = CancelHandle::new();
         let thread_cancel = cancel.clone();
         let model_label = model.to_owned();
@@ -543,7 +591,7 @@ fn run_shell(runtime: &tokio::runtime::Runtime, cwd: &Path, command: &str) -> (S
 }
 
 /// Report the agent's context and usage without printing it.
-fn send_context(events: &Sender<WorkerEvent>, agent: Option<&Agent>) {
+fn send_context(events: &SyncSender<WorkerEvent>, agent: Option<&Agent>) {
     let (report, usage) = agent.map_or_else(
         || (ContextReport::default(), SessionUsage::default()),
         |agent| (agent.context_report(), agent.session_usage()),
@@ -557,7 +605,7 @@ fn send_context(events: &Sender<WorkerEvent>, agent: Option<&Agent>) {
 
 /// The approver the agent calls: it hands the request to the screen and waits
 /// for the answer. A screen that has gone away denies, which is the safe answer.
-fn approver_for(events: &Sender<WorkerEvent>) -> Approver {
+fn approver_for(events: &SyncSender<WorkerEvent>) -> Approver {
     let events = events.clone();
     Box::new(move |request| {
         let (reply, answer) = oneshot::channel();
@@ -581,7 +629,7 @@ fn denied() -> BoxFuture<'static, Approval> {
 /// The tool calls this synchronously inside the turn, so the block is on the
 /// worker thread only; the screen's event loop keeps drawing.
 struct ScreenAsker {
-    events: Sender<WorkerEvent>,
+    events: SyncSender<WorkerEvent>,
 }
 
 impl Asker for ScreenAsker {
@@ -597,5 +645,52 @@ impl Asker for ScreenAsker {
                 "the question was dismissed; ask in prose instead".to_owned(),
             ))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(value: &str) -> WorkerEvent {
+        WorkerEvent::Agent(AgentEvent::Text(value.to_owned()))
+    }
+
+    #[test]
+    fn adjacent_text_merges_and_keeps_its_place() {
+        let mut batch = TextBatcher::new();
+        assert!(batch.push(text("he")).0.is_none());
+        assert!(batch.push(text("llo")).0.is_none());
+        let (before, after) = batch.push(WorkerEvent::Recap(Ok("done".to_owned())));
+        match before {
+            Some(AgentEvent::Text(run)) => assert_eq!(run, "hello"),
+            other => panic!("expected the merged run first, got {other:?}"),
+        }
+        assert!(
+            matches!(after, Some(WorkerEvent::Recap(_))),
+            "the event that ended the run must follow it"
+        );
+        assert!(batch.flush().is_none(), "nothing may be left behind");
+    }
+
+    #[test]
+    fn trailing_text_waits_for_the_flush() {
+        let mut batch = TextBatcher::new();
+        assert!(batch.push(text("a")).0.is_none());
+        assert!(batch.push(text("b")).0.is_none());
+        match batch.flush() {
+            Some(AgentEvent::Text(run)) => assert_eq!(run, "ab"),
+            other => panic!("expected the merged run, got {other:?}"),
+        }
+        assert!(batch.flush().is_none(), "a second flush must find nothing");
+    }
+
+    #[test]
+    fn a_non_text_event_alone_flushes_nothing() {
+        let mut batch = TextBatcher::new();
+        let (before, after) = batch.push(WorkerEvent::Recap(Err("no".to_owned())));
+        assert!(before.is_none());
+        assert!(after.is_some());
+        assert!(batch.flush().is_none());
     }
 }

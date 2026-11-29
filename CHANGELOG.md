@@ -8,6 +8,14 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ## [Unreleased]
 
+### Changed
+
+- A fast answer paints once per frame instead of once per token. Text deltas
+  are merged between repaints, and the worker's event channel is bounded, so a
+  burst of output waits for the screen rather than growing memory without
+  limit. Ordering is unchanged: the merge only joins text that arrived
+  back to back.
+
 ### Added
 
 - A run of tool calls folds to its newest three rows with one muted line naming
