@@ -24,6 +24,7 @@ These apply when no dialog is open.
 | `Ctrl+N` | Start a fresh session in place: clears the transcript and the queue, and asks for approvals again. |
 | `Ctrl+R` | Open the session browser, the same list `/threads` draws. |
 | `Ctrl+T` | Open the whole conversation in a scrollable overlay: `Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End`, `Esc` closes. |
+| `Ctrl+V` | Attach the image on the clipboard to the next prompt. |
 | `Ctrl+Y` | Copy the newest answer to the terminal clipboard (OSC 52). `NIKI_NO_CLIPBOARD=1` turns it off. |
 | `F1` | Open the key list. `?` does the same from an empty composer. |
 | `Ctrl+Z` | Undo the last run of edits in the draft. A word typed in one go, or a run of backspaces, comes back in one press. |
@@ -52,7 +53,7 @@ chord keeps working, so an override is another way in, not a replacement.
 ```
 
 The action names are `cancel`, `quit`, `new`, `sessions`, `transcript`,
-`copy`, `tools`, `editor`, `help` and `mode`. A chord is written the way the
+`copy`, `image`, `tools`, `editor`, `help` and `mode`. A chord is written the way the
 help overlay spells it: `f1` to `f12`, a single character, or a combination of
 `ctrl`, `shift` and `alt` joined by `+`. Quote a chord that contains `+`: TOML
 reads an unquoted `ctrl+r` as a syntax error.
@@ -81,6 +82,7 @@ keys: "f2": unknown action `teleport`
 | `Backspace` / `Delete` | Delete before or after the cursor. |
 | `Esc` | Close the command list if it is open; otherwise clear the draft first; a further press stops the running turn. A second `Esc` within two seconds of the first, with an empty composer, restores the last prompt. |
 | `Ctrl+Y` | Copy the newest answer. |
+| `Ctrl+V` | Attach the image on the clipboard. The chip `[image #1: shot.png]` joins the draft; `Backspace` over it drops it. |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo or redo the draft. Sending or clearing the draft ends the undo history. |
 
 An unsent draft belongs to the session it was typed in: `/new`, `/resume`
@@ -114,6 +116,15 @@ Accepted prompts are appended to `$NIKI_HOME/history.jsonl` (falling back to
 `$HOME/.niki`), one JSON string per line; slash commands and blank prompts are
 not recorded, and a line that no longer parses is skipped. `Up` in an empty
 composer walks the file backwards, `Down` returns toward the draft.
+
+An image reaches the prompt three ways: `Ctrl+V` reads the clipboard, a paste
+whose whole text is one or more image paths (a dragged file arrives this way on
+most terminals) attaches the file, and `/image <path>` attaches it by name. The
+composer shows `[image #1: shot.png]` where the image sits in the text and the
+row above the composer spells out the type and size. `Backspace` over a chip
+drops it, and `Esc` forgetting the draft forgets its images too. A prompt with
+images is not queued behind a running turn, because the images belong to that
+one send.
 
 ## Approval prompt
 
@@ -253,6 +264,7 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/fork` | Copy a saved session — this one by default — and open the copy, so an experiment does not write over the conversation it came from. |
 | `/help` | This list. `/keys` is an alias. |
 | `/init` | Write a starter `AGENTS.md` when the workspace has none. |
+| `/image` | Attach an image by path; with no argument, list the images already attached. `/img` is an alias. |
 | `/manual` | Switch to Manual approval mode without restarting. |
 | `/model` | Choose a model, or name one with `/model provider:model`. |
 | `/new` | Start a fresh session; the same reset `/clear` performs, under the name people reach for. |

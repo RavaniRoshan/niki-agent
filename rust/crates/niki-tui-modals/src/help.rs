@@ -34,6 +34,7 @@ pub fn describe(action: Action) -> &'static str {
         Action::SessionBrowser => "Open the session browser",
         Action::Transcript => "Open the whole conversation",
         Action::CopyAnswer => "Copy the newest answer",
+        Action::AttachImage => "Attach the image on the clipboard",
     }
 }
 

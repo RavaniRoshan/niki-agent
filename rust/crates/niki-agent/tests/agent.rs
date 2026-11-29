@@ -1217,3 +1217,46 @@ impl Provider for Failing {
         .boxed()
     }
 }
+
+/// A 2×1 PNG for the attachment tests.
+fn png_2x1() -> niki_provider::Image {
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&2u32.to_be_bytes());
+    bytes.extend_from_slice(&1u32.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+    niki_provider::Image::from_bytes("shot.png", bytes).expect("png")
+}
+
+#[tokio::test]
+async fn a_turn_with_an_image_sends_one_user_message_carrying_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(vec![text_turn("seen")]);
+    let mut agent = agent(provider.clone(), dir.path(), config());
+
+    agent
+        .run_with_images("look", vec![png_2x1()], &mut |_| {})
+        .await
+        .expect("run");
+
+    let request = provider.requests().remove(0);
+    assert_eq!(request.messages[0].images.len(), 1);
+    assert_eq!(request.messages[0].content, "look");
+    assert_eq!(
+        request.messages[0].images[0].media_type.as_str(),
+        "image/png"
+    );
+}
+
+#[tokio::test]
+async fn a_turn_without_images_sends_none() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(vec![text_turn("seen")]);
+    let mut agent = agent(provider.clone(), dir.path(), config());
+
+    agent.run("look", &mut |_| {}).await.expect("run");
+
+    let request = provider.requests().remove(0);
+    assert!(request.messages[0].images.is_empty());
+}

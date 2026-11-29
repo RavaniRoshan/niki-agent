@@ -49,6 +49,27 @@ async fn read_file_honours_offset_and_limit() {
 }
 
 #[tokio::test]
+async fn read_file_hands_an_image_back_instead_of_garbage_text() {
+    let dir = TempDir::new().expect("temp dir");
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&2u32.to_be_bytes());
+    bytes.extend_from_slice(&1u32.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+    fs::write(dir.path().join("shot.png"), bytes).expect("write");
+    let ctx = context(&dir);
+    let registry = Registry::new();
+
+    let output = ok(&registry, &ctx, "read_file", json!({"path": "shot.png"})).await;
+
+    assert_eq!(output.images.len(), 1, "the model can see it");
+    assert_eq!((output.images[0].width, output.images[0].height), (2, 1));
+    assert!(output.text.contains("shot.png"), "{}", output.text);
+    assert!(!output.text.contains('\u{fffd}'), "no binary garbage");
+}
+
+#[tokio::test]
 async fn read_file_marks_a_truncated_large_file() {
     let dir = TempDir::new().expect("temp dir");
     let mut contents = String::new();

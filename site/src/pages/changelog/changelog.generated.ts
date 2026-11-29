@@ -15,6 +15,22 @@ export interface ChangelogRelease {
 
 export const CHANGELOG: ChangelogRelease[] = [
   {
+    "version": "Unreleased",
+    "date": null,
+    "unreleased": true,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "A prompt can carry images. `Ctrl+V` reads the clipboard, a paste of one or more image paths attaches them (a dragged file arrives this way on most terminals), `/image <path>` attaches by name, and `niki -n \"…\" --image a.png` does it headlessly; `--image` repeats. The composer shows a chip where each image sits and a reserved row above it names the type and size, and `Esc` drops both with the draft. PNG, JPEG, GIF and WebP are accepted, up to 20 per prompt and 5 MB each, with the type read from the bytes rather than the file name.",
+          "The tools can hand an image back. `read_file` on one of the four types returns the bytes with a one-line summary instead of decoding it as text, so a vision model can look at a screenshot or a rendered chart it just produced. Editor clients over ACP can send image blocks in a prompt.",
+          "A finished image turn is stored beside the session: the bytes are written once under the session's `media` directory and the row keeps their digest, so `/resume` draws the images again and a media file that has since been deleted shows as a named gap rather than breaking the replay.",
+          "An OpenAI-compatible tool result carries image parts, and a text-only model's refusal becomes one sentence naming the model and the fix (`… does not accept image input; remove the attachment or switch models`) instead of the vendor's JSON, with the rest of the turn intact."
+        ]
+      }
+    ]
+  },
+  {
     "version": "2.8.0",
     "date": "2026-11-29",
     "unreleased": false,

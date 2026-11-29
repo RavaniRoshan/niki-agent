@@ -6,6 +6,7 @@
 //! out when unset, matching the reference server's `exclude_none` dump.
 
 use niki_policy::Mode;
+use niki_provider::Image;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -21,6 +22,8 @@ pub(crate) enum ContentBlock {
     Image {
         #[serde(rename = "mimeType")]
         mime_type: String,
+        /// The image bytes, base64-encoded, as the ACP prompt carries them.
+        data: String,
     },
     Audio {
         #[serde(rename = "mimeType")]
@@ -60,8 +63,14 @@ pub(crate) enum EmbeddedResource {
 /// Text blocks and resource metadata become text; the reference server hands
 /// images to the model as `image_url` parts, which this client's message model
 /// cannot carry, so they are refused rather than silently dropped.
-pub(crate) fn prompt_text(blocks: &[ContentBlock]) -> Result<String, RpcError> {
+/// Read the prompt's text and images.
+///
+/// Image blocks are decoded here: the ACP wire carries base64, the agent model
+/// carries bytes. A block that is not base64 is an error naming the block,
+/// because a dropped image would send a prompt that cannot be answered.
+pub(crate) fn prompt_blocks(blocks: &[ContentBlock]) -> Result<(String, Vec<Image>), RpcError> {
     let mut parts = Vec::with_capacity(blocks.len());
+    let mut images = Vec::new();
     for block in blocks {
         match block {
             ContentBlock::Text { text } => parts.push(text.clone()),
@@ -88,14 +97,14 @@ pub(crate) fn prompt_text(blocks: &[ContentBlock]) -> Result<String, RpcError> {
                 "[Embedded resource: data:{};base64,{blob}]",
                 mime_type.as_deref().unwrap_or("application/octet-stream")
             )),
-            ContentBlock::Image { mime_type } => {
-                return Err(RpcError::invalid_params_field(
-                    "prompt",
-                    format!(
-                        "image content ({mime_type}) is not supported; \
-                         this server advertises text prompts only"
-                    ),
-                ));
+            ContentBlock::Image { mime_type, data } => {
+                let image = Image::from_base64("image", data).map_err(|error| {
+                    RpcError::invalid_params_field(
+                        "prompt",
+                        format!("image content ({mime_type}) could not be read: {error}"),
+                    )
+                })?;
+                images.push(image);
             }
             ContentBlock::Audio { mime_type } => {
                 return Err(RpcError::invalid_params_field(
@@ -105,7 +114,7 @@ pub(crate) fn prompt_text(blocks: &[ContentBlock]) -> Result<String, RpcError> {
             }
         }
     }
-    Ok(parts.join("\n"))
+    Ok((parts.join("\n"), images))
 }
 
 fn resource_placeholder(
@@ -397,25 +406,49 @@ mod tests {
                 "resource": { "uri": "file:///a", "text": "contents", "mimeType": "text/plain" },
             })),
         ];
-        let text = prompt_text(&blocks).expect("text");
+        let text = prompt_blocks(&blocks).expect("text").0;
         assert_eq!(
             text,
             "look at this\n[Resource: main.rs\nURI: file:///work/src/main.rs\nDescription: entry point\nMIME type: text/rust]\n[Embedded text/plain resource: contents]"
         );
     }
 
+    /// A 2×1 PNG header, encoded the way an editor sends it.
+    fn png_base64() -> String {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&2u32.to_be_bytes());
+        bytes.extend_from_slice(&1u32.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        Image::from_bytes("image", bytes).expect("a png").base64()
+    }
+
     #[test]
-    fn an_image_block_is_refused_with_the_reason() {
+    fn an_acp_image_block_is_decoded_not_refused() {
         let block = parse_block(json!({
             "type": "image",
-            "data": "AAAA",
+            "data": png_base64(),
             "mimeType": "image/png",
         }));
-        let error = prompt_text(&[block]).expect_err("refused");
+        let (text, images) = prompt_blocks(&[block]).expect("decoded");
+        assert!(text.is_empty());
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].media_type.as_str(), "image/png");
+        assert_eq!((images[0].width, images[0].height), (2, 1));
+    }
+
+    #[test]
+    fn a_bad_base64_image_is_an_error_naming_the_block() {
+        let block = parse_block(json!({
+            "type": "image",
+            "data": "!!",
+            "mimeType": "image/png",
+        }));
+        let error = prompt_blocks(&[block]).expect_err("refused");
         let value = error.to_value();
         let reason = value["data"]["prompt"].as_str().expect("reason");
         assert!(reason.contains("image content (image/png)"), "{reason}");
-        assert!(reason.contains("text prompts only"), "{reason}");
     }
 
     #[test]

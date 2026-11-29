@@ -19,12 +19,14 @@ use serde_json::Value;
 
 pub mod anthropic;
 pub mod error;
+pub mod image;
 pub mod openai;
 pub mod retry;
 pub mod sse;
 
 pub use anthropic::AnthropicProvider;
 pub use error::ProviderError;
+pub use image::{Image, ImageError, MAX_IMAGE_BYTES, MAX_IMAGES, MediaType};
 pub use openai::OpenAiProvider;
 pub use retry::RetryPolicy;
 
@@ -67,6 +69,11 @@ pub struct Message {
     pub role: Role,
     /// Text content; empty for an assistant message that only calls tools.
     pub content: String,
+    /// Images the model should see with this message.
+    ///
+    /// Empty for every message that carries text only, which is what keeps a
+    /// text-only request wire-identical to what it was before images existed.
+    pub images: Vec<Image>,
     /// Tool calls this message carries. Only assistant messages use it.
     pub tool_calls: Vec<ToolCall>,
     /// The call this message answers. Only tool messages use it.
@@ -80,8 +87,18 @@ impl Message {
         Self {
             role: Role::User,
             content: content.into(),
+            images: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: None,
+        }
+    }
+
+    /// A user message with images attached.
+    #[must_use]
+    pub fn user_with_images(content: impl Into<String>, images: Vec<Image>) -> Self {
+        Self {
+            images,
+            ..Self::user(content)
         }
     }
 
@@ -91,6 +108,7 @@ impl Message {
         Self {
             role: Role::Assistant,
             content: content.into(),
+            images: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: None,
         }
@@ -102,9 +120,35 @@ impl Message {
         Self {
             role: Role::Tool,
             content: content.into(),
+            images: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: Some(call.id.clone()),
         }
+    }
+
+    /// A tool result answering `call`, with images the tool produced.
+    #[must_use]
+    pub fn tool_result_with_images(
+        call: &ToolCall,
+        content: impl Into<String>,
+        images: Vec<Image>,
+    ) -> Self {
+        Self {
+            images,
+            ..Self::tool_result(call, content)
+        }
+    }
+
+    /// Estimated prompt tokens this message adds, text plus images.
+    #[must_use]
+    pub fn token_cost(&self) -> usize {
+        let chars = self.content.chars().count()
+            + self
+                .tool_calls
+                .iter()
+                .map(|call| call.name.chars().count() + call.arguments.chars().count())
+                .sum::<usize>();
+        chars.div_ceil(4) + self.images.iter().map(Image::token_cost).sum::<usize>()
     }
 }
 

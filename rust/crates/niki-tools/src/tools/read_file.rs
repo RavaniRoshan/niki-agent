@@ -1,6 +1,8 @@
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
 
+use niki_provider::{Image, ImageError, MediaType};
 use serde_json::{Value, json};
 
 use crate::output::{MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES};
@@ -15,7 +17,8 @@ impl Tool for ReadFile {
     }
 
     fn description(&self) -> &str {
-        "Read a text file from the workspace. Use offset and limit to page a large file."
+        "Read a text file from the workspace, or look at an image it names. \
+         Use offset and limit to page a large text file."
     }
 
     fn schema(&self) -> Value {
@@ -49,6 +52,11 @@ impl Tool for ReadFile {
             args::optional_u32(&args, "limit")?.and_then(|limit| usize::try_from(limit).ok());
 
         let resolved = ctx.resolve(path)?;
+        // A screenshot is not text. Sniff the header before a binary file is
+        // read line by line and turned into replacement characters.
+        if let Some(media_type) = sniff(&resolved) {
+            return Ok(image_output(&resolved, media_type));
+        }
         let file = File::open(&resolved).map_err(|source| io_error(&resolved, source))?;
         let mut reader = BufReader::new(file);
 
@@ -80,5 +88,40 @@ impl Tool for ReadFile {
         }
 
         Ok(ToolOutput::new(text))
+    }
+}
+
+/// The image type a file's first bytes declare, when they declare one.
+fn sniff(path: &Path) -> Option<MediaType> {
+    let mut file = File::open(path).ok()?;
+    let mut head = [0u8; 16];
+    let read = file.read(&mut head).ok()?;
+    MediaType::from_magic(&head[..read])
+}
+
+/// Read an image file and hand it back with one line naming it.
+fn image_output(path: &Path, media_type: MediaType) -> ToolOutput {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    let data = match std::fs::read(path) {
+        Ok(data) => data,
+        Err(error) => return ToolOutput::new(format!("{name}: {error}")),
+    };
+    match Image::from_bytes(name.clone(), data) {
+        Ok(image) => ToolOutput::with_images(
+            format!(
+                "{name}  {}×{} {}  (image attached for you to look at)",
+                image.width,
+                image.height,
+                media_type.extension()
+            ),
+            vec![image],
+        ),
+        Err(ImageError::TooLarge(_, bytes)) => {
+            ToolOutput::new(format!("{name}: {bytes} bytes is over the 5 MB image cap"))
+        }
+        Err(error) => ToolOutput::new(format!("{name}: {error}")),
     }
 }

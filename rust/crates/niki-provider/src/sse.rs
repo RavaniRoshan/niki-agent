@@ -106,6 +106,7 @@ pub(crate) fn client(provider: &str) -> Result<reqwest::Client, ProviderError> {
 /// [`ProviderError::Transport`] when every attempt failed to connect.
 pub(crate) async fn send_with_retries<F>(
     provider: &str,
+    model: &str,
     policy: RetryPolicy,
     mut make: F,
 ) -> Result<Response, ProviderError>
@@ -134,11 +135,7 @@ where
                     .and_then(retry::retry_after_ms);
                 let body = response.text().await.unwrap_or_default();
                 Err(Failure::new(
-                    ProviderError::Http {
-                        provider: provider.to_owned(),
-                        status,
-                        body: body.chars().take(400).collect(),
-                    },
+                    ProviderError::for_response(provider, model, status, &body),
                     retry_after,
                 ))
             }

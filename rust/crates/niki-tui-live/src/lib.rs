@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod app;
+pub mod attach;
 pub mod clipboard;
 mod completion;
 mod composer;

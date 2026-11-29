@@ -64,6 +64,7 @@ what a long session actually costs you: attention, trust, and startup time.
 | **Quiet by default** | An idle session draws a welcome block and one composer rule, not a box. Tool output collapses to a row you can open. |
 | **Delegation with a budget** | The `task` tool gives one child agent a fresh history, a fixed step budget, and no way to spawn further children. |
 | **Reaches the web, with consent** | `web_search` and `web_fetch` are built-in; the first call goes through the same approval card as a shell command, so nothing leaves the machine unasked. |
+| **Takes images, not just text** | `Ctrl+V` takes a clipboard screenshot, a pasted path or a dragged file attaches it, `/image` names one, and `niki -n "…" --image shot.png` does it headlessly. PNG, JPEG, GIF and WebP go to the model as its native image block; `read_file` on an image hands it back the same way, so the model can look at what it just rendered. |
 | **Scriptable when you need it** | `niki -n` answers once on stdout; `--output-format jsonl` streams a turn as events for your own tooling. |
 
 ## Install

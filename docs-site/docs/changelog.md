@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: bd2151451b51670ed31d006bd60f82c4a73e83c9ee25b6175c24f2e02c2bdec0
+  source-sha256: 6bcb11554c5d4b078568b0d605308bd25c92eee8af66463699cfba928aa7f27f
 -->
 # Changelog
 
@@ -10,6 +10,34 @@ All notable changes to Niki Agent are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 The product is a single Rust binary, distributed as one archive per platform.
+
+## [Unreleased]
+
+### Added
+
+- A prompt can carry images. `Ctrl+V` reads the clipboard, a paste of one or
+  more image paths attaches them (a dragged file arrives this way on most
+  terminals), `/image <path>` attaches by name, and `niki -n "…" --image a.png`
+  does it headlessly; `--image` repeats. The composer shows a chip where each
+  image sits and a reserved row above it names the type and size, and `Esc`
+  drops both with the draft. PNG, JPEG, GIF and WebP are accepted, up to 20 per
+  prompt and 5 MB each, with the type read from the bytes rather than the file
+  name.
+
+- The tools can hand an image back. `read_file` on one of the four types returns
+  the bytes with a one-line summary instead of decoding it as text, so a vision
+  model can look at a screenshot or a rendered chart it just produced. Editor
+  clients over ACP can send image blocks in a prompt.
+
+- A finished image turn is stored beside the session: the bytes are written once
+  under the session's `media` directory and the row keeps their digest, so
+  `/resume` draws the images again and a media file that has since been deleted
+  shows as a named gap rather than breaking the replay.
+
+- An OpenAI-compatible tool result carries image parts, and a text-only model's
+  refusal becomes one sentence naming the model and the fix
+  (`… does not accept image input; remove the attachment or switch models`)
+  instead of the vendor's JSON, with the rest of the turn intact.
 
 ## [2.8.0] - 2026-11-29
 

@@ -1065,3 +1065,48 @@ fn debug_reports_the_frames_the_loop_measured() {
     );
     assert!(screen.contains("transcript rows:"), "{screen}");
 }
+
+#[test]
+fn the_attachment_line_sits_above_the_composer_and_names_the_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("shot.png");
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&2u32.to_be_bytes());
+    bytes.extend_from_slice(&1u32.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+    std::fs::write(&path, &bytes).expect("write a png");
+
+    let mut app = app();
+    app.handle_paste(path.to_str().expect("utf8 path"));
+    let screen = text(&render(&mut app, 80, 24));
+    assert!(
+        screen.contains(&format!("image: shot.png  2×1 png  {} B", bytes.len())),
+        "the attachment line: {screen}"
+    );
+    // The composer still shows its chip where the caret sits.
+    assert!(screen.contains("[image #1: shot.png]"), "{screen}");
+}
+
+#[test]
+fn the_attachment_line_collapses_when_the_draft_is_cleared() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("shot.png");
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&2u32.to_be_bytes());
+    bytes.extend_from_slice(&1u32.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+    std::fs::write(&path, &bytes).expect("write a png");
+
+    let mut app = app();
+    app.handle_paste(path.to_str().expect("utf8 path"));
+    stroke(&mut app, KeyCode::Esc);
+    let screen = text(&render(&mut app, 80, 24));
+    assert!(
+        !screen.contains("image: shot.png"),
+        "no stale row: {screen}"
+    );
+}

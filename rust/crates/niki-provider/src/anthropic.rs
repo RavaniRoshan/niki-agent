@@ -94,11 +94,35 @@ impl AnthropicProvider {
 }
 
 fn encode_message(message: &Message) -> Value {
+    let images: Vec<Value> = message
+        .images
+        .iter()
+        .map(|image| {
+            json!({
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": image.media_type.as_str(),
+                    "data": image.base64(),
+                },
+            })
+        })
+        .collect();
     let blocks: Vec<Value> = match message.role {
         Role::Tool => vec![json!({
             "type": "tool_result",
             "tool_use_id": message.tool_call_id.clone().unwrap_or_default(),
-            "content": message.content,
+            // A tool result carries text and any image the tool produced.
+            "content": if images.is_empty() {
+                Value::String(message.content.clone())
+            } else {
+                let mut blocks = Vec::with_capacity(images.len() + 1);
+                if !message.content.is_empty() {
+                    blocks.push(json!({"type": "text", "text": message.content}));
+                }
+                blocks.extend(images);
+                Value::Array(blocks)
+            },
         })],
         Role::Assistant => {
             let mut blocks = Vec::with_capacity(message.tool_calls.len() + 1);
@@ -116,7 +140,20 @@ fn encode_message(message: &Message) -> Value {
             }));
             blocks
         }
-        Role::User => vec![json!({"type": "text", "text": message.content})],
+        Role::User => {
+            // A text-only message keeps the single-block shape it has always
+            // had, including an empty one; images add blocks beside it.
+            if message.images.is_empty() {
+                vec![json!({"type": "text", "text": message.content})]
+            } else {
+                let mut blocks = Vec::with_capacity(message.images.len() + 1);
+                if !message.content.is_empty() {
+                    blocks.push(json!({"type": "text", "text": message.content}));
+                }
+                blocks.extend(images);
+                blocks
+            }
+        }
     };
     let role = if message.role == Role::Assistant {
         "assistant"
@@ -141,9 +178,10 @@ impl Provider for AnthropicProvider {
         let key = self.api_key.clone();
         let name = self.name.clone();
         let retry = self.retry;
+        let model = request.model.clone();
 
         let response = async move {
-            sse::send_with_retries(name.as_str(), retry, move || {
+            sse::send_with_retries(name.as_str(), &model, retry, move || {
                 Ok(client
                     .post(&url)
                     .header("x-api-key", &key)

@@ -8,7 +8,10 @@ repository.workspace = true
 description = "SQLite session store for transcripts, resume, and checkpoints"
 
 [dependencies]
+niki-provider = { path = "../niki-provider" }
 rusqlite.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
 thiserror.workspace = true
 
 [dev-dependencies]

@@ -1,7 +1,7 @@
 //! Drawing the screen.
 //!
-//! One layout, four regions: the transcript viewport, the composer rule and its
-//! text, the command list, and the two-line footer. Nothing here reads a
+//! One layout: the transcript viewport, the attachment line, the composer rule
+//! and its text, the command list, and the two-line footer. Nothing here reads a
 //! terminal or an event; [`draw`] takes the same [`App`] a test can build, which
 //! is what lets the whole view be checked against a `TestBackend` buffer.
 
@@ -59,18 +59,20 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let areas = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(u16::from(working.is_some())),
+        Constraint::Length(app.attachment_height()),
         Constraint::Length(app.composer_height()),
         Constraint::Length(app.completion_height()),
         Constraint::Length(2),
     ])
     .split(area);
-    let [body, live, composer, completion, footer] =
-        [areas[0], areas[1], areas[2], areas[3], areas[4]];
+    let [body, live, attachments, composer, completion, footer] =
+        [areas[0], areas[1], areas[2], areas[3], areas[4], areas[5]];
 
     draw_transcript_if_any(frame, app, body);
     if let Some(line) = working {
         draw_working(frame, app, live, &line);
     }
+    draw_attachments(frame, app, attachments);
     let cursor = draw_composer(frame, app, composer);
     draw_completion(frame, app, completion);
     draw_footer(frame, app, footer);
@@ -121,6 +123,32 @@ fn draw_working(frame: &mut Frame, app: &App, area: Rect, line: &str) {
         spans.push(Span::styled(clip(&clock, width).0, palette.muted_style()));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The attachment line: what the next prompt will carry, one row above the
+/// composer rule.
+///
+/// It sits in a reserved row so attaching or dropping an image never moves the
+/// composer under the cursor; the row collapses to zero when nothing is
+/// attached.
+fn draw_attachments(frame: &mut Frame, app: &App, area: Rect) {
+    if area.is_empty() {
+        return;
+    }
+    let Some(line) = app.attachment_line() else {
+        return;
+    };
+    let width = usize::from(area.width);
+    let text = clip(&line, width).0;
+    let marker = "image: ";
+    let row = Line::from(vec![
+        Span::styled(clip(marker, width).0, app.palette.accent_style()),
+        Span::styled(
+            clip(&text, width.saturating_sub(marker.len())).0,
+            app.palette.muted_style(),
+        ),
+    ]);
+    frame.render_widget(Paragraph::new(row), area);
 }
 
 fn draw_transcript_if_any(frame: &mut Frame, app: &mut App, area: Rect) {

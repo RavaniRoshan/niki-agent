@@ -123,23 +123,13 @@ pub struct Compaction {
 /// Estimate the prompt tokens `messages` occupies.
 ///
 /// The text of every message, plus the names and arguments of its tool calls,
-/// is counted in characters and divided by four, rounded up. It is an
-/// estimate: a real tokeniser splits on sub-word boundaries, and the wire
+/// is counted in characters and divided by four, rounded up. An image adds the
+/// area rule the providers publish, which [`Message::token_cost`] owns. It is
+/// an estimate: a real tokeniser splits on sub-word boundaries, and the wire
 /// format adds per-message overhead this does not model.
 #[must_use]
 pub fn estimate_tokens(messages: &[Message]) -> usize {
-    let chars: usize = messages
-        .iter()
-        .map(|message| {
-            message.content.chars().count()
-                + message
-                    .tool_calls
-                    .iter()
-                    .map(|call| call.name.chars().count() + call.arguments.chars().count())
-                    .sum::<usize>()
-        })
-        .sum();
-    estimate_text_tokens_of(chars)
+    messages.iter().map(Message::token_cost).sum()
 }
 
 /// Estimate the tokens in one string, with the same rule as [`estimate_tokens`].

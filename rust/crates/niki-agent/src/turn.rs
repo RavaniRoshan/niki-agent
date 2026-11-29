@@ -11,7 +11,7 @@ use niki_hooks::{
 use niki_policy::{AllowList, Decision, Mode, ProgramAllow, WriteAccess, decide};
 use niki_provider::openai::ToolCallAssembler;
 use niki_provider::{
-    ChatRequest, Message, Provider, Role, StopReason, StreamEvent, ToolCall, ToolSpec, Usage,
+    ChatRequest, Image, Message, Provider, Role, StopReason, StreamEvent, ToolCall, ToolSpec, Usage,
 };
 use niki_tools::{Asker, Registry, ToolContext};
 use serde_json::{Map, Value};
@@ -357,13 +357,34 @@ impl Agent {
     where
         F: FnMut(&AgentEvent),
     {
+        self.run_with_images(prompt, Vec::new(), on_event).await
+    }
+
+    /// Run one turn with images the prompt refers to.
+    ///
+    /// The images ride on the same user message as the text, so the model reads
+    /// them together. Hooks see the text only, which is what a `UserPromptSubmit`
+    /// hook is written against.
+    ///
+    /// # Errors
+    ///
+    /// The same failures as [`Agent::run`].
+    pub async fn run_with_images<F>(
+        &mut self,
+        prompt: impl Into<String>,
+        images: Vec<Image>,
+        on_event: &mut F,
+    ) -> Result<RunOutcome, AgentError>
+    where
+        F: FnMut(&AgentEvent),
+    {
         let prompt = prompt.into();
         let _ = self.drain_steering();
         let prompt_outcome = self.run_prompt_hooks(&prompt, on_event);
-        self.messages.push(Message::user(prompt_with_context(
-            prompt,
-            &prompt_outcome.context,
-        )));
+        self.messages.push(Message::user_with_images(
+            prompt_with_context(prompt, &prompt_outcome.context),
+            images,
+        ));
         if let Some(reason) = prompt_outcome.blocked {
             return Err(AgentError::HookBlocked { reason });
         }
@@ -449,6 +470,7 @@ impl Agent {
             self.messages.push(Message {
                 role: Role::Assistant,
                 content: turn_text.clone(),
+                images: Vec::new(),
                 tool_calls: calls.clone(),
                 tool_call_id: None,
             });
@@ -481,7 +503,9 @@ impl Agent {
                     output: run.output.clone(),
                     is_error: run.is_error,
                 });
-                self.messages.push(Message::tool_result(&call, run.output));
+                self.messages.push(Message::tool_result_with_images(
+                    &call, run.output, run.images,
+                ));
                 tool_calls += 1;
             }
         }
@@ -696,6 +720,7 @@ impl Agent {
                 output: format!("error: there is no tool named {:?}", call.name),
                 is_error: true,
                 notices,
+                images: Vec::new(),
             };
         }
         let args = match parse_arguments(&call.arguments) {
@@ -705,6 +730,7 @@ impl Agent {
                     output: message,
                     is_error: true,
                     notices,
+                    images: Vec::new(),
                 };
             }
         };
@@ -730,12 +756,14 @@ impl Agent {
                     output,
                     is_error: true,
                     notices,
+                    images: Vec::new(),
                 };
             }
             context.extend(outcome.context);
         }
 
         let started = Instant::now();
+        let mut images = Vec::new();
         let (mut output, is_error) = match self.gate(&call.name, &args).await {
             Err(refusal) => (refusal, true),
             Ok(()) => {
@@ -746,10 +774,14 @@ impl Agent {
                         output: format!("error: there is no tool named {:?}", call.name),
                         is_error: true,
                         notices,
+                        images: Vec::new(),
                     };
                 };
                 match handle.run(args.clone(), &self.ctx).await {
-                    Ok(output) => (output.text, false),
+                    Ok(output) => {
+                        images = output.images;
+                        (output.text, false)
+                    }
                     Err(error) => (format!("error: {error}"), true),
                 }
             }
@@ -778,6 +810,7 @@ impl Agent {
             output,
             is_error,
             notices,
+            images,
         }
     }
 
@@ -936,6 +969,7 @@ struct ToolRun {
     output: String,
     is_error: bool,
     notices: Vec<String>,
+    images: Vec<niki_provider::Image>,
 }
 
 /// Rules chosen with "allow for this session".

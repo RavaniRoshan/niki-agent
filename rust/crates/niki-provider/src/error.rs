@@ -40,9 +40,42 @@ pub enum ProviderError {
         /// Environment variable the provider block names.
         var: String,
     },
+    /// The model answered that it cannot read images.
+    ///
+    /// A 400 that mentions images is this and not a generic failure: the
+    /// request was well-formed, and the fix is on the person's side.
+    #[error(
+        "{provider} model {model} does not accept image input; remove the attachment or switch models"
+    )]
+    ImagesRejected {
+        /// Provider name.
+        provider: String,
+        /// Model identifier the request named.
+        model: String,
+    },
 }
 
 impl ProviderError {
+    /// The error a non-success response becomes.
+    ///
+    /// A body that names images beside a refusal is [`Self::ImagesRejected`],
+    /// so the person reads what to do instead of the vendor's JSON. Every other
+    /// status keeps [`Self::Http`], which names the provider and the status.
+    #[must_use]
+    pub fn for_response(provider: &str, model: &str, status: u16, body: &str) -> Self {
+        if mentions_images(body) {
+            return Self::ImagesRejected {
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+            };
+        }
+        Self::Http {
+            provider: provider.to_owned(),
+            status,
+            body: body.chars().take(400).collect(),
+        }
+    }
+
     /// Whether the failure is worth another attempt.
     ///
     /// Retrying only helps when nothing was accepted: a 408, 409, 425, 429 or a
@@ -53,4 +86,17 @@ impl ProviderError {
     pub fn is_retryable_status(status: u16) -> bool {
         crate::retry::is_retryable_status(status)
     }
+}
+
+/// Whether a response body refuses image input.
+fn mentions_images(body: &str) -> bool {
+    let body = body.to_ascii_lowercase();
+    let names_media =
+        body.contains("image") || body.contains("vision") || body.contains("multimodal");
+    let refuses = body.contains("not support")
+        || body.contains("unsupported")
+        || body.contains("not accept")
+        || body.contains("invalid content")
+        || body.contains("no support");
+    names_media && refuses
 }
