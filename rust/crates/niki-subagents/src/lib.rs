@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 use std::env;
+use std::sync::Arc;
 
 use niki_agent::{Agent, CancelHandle, RunOutcome, StopReason};
 use niki_tools::{Registry, Tool, ToolContext, ToolError, ToolOutput};
@@ -24,10 +25,14 @@ pub const DEFAULT_STEP_BUDGET: u32 = 20;
 /// Environment variable that overrides [`DEFAULT_STEP_BUDGET`].
 pub const STEP_BUDGET_ENV: &str = "NIKI_SUBAGENT_MAX_STEPS";
 
-type ToolSource = Box<dyn Fn() -> Registry + Send + Sync>;
-type ChildFactory = Box<dyn Fn(Registry, u32) -> Result<Agent, String> + Send + Sync>;
+type ToolSource = Arc<dyn Fn() -> Registry + Send + Sync>;
+type ChildFactory = Arc<dyn Fn(Registry, u32) -> Result<Agent, String> + Send + Sync>;
 
 /// The `task` tool: one child agent per call, one prompt, the answer back.
+///
+/// Cloning is cheap and shares the tool source, the child factory and the
+/// cancel handle, which is what lets one call run several children.
+#[derive(Clone)]
 pub struct SubagentTool {
     tools: ToolSource,
     factory: ChildFactory,
@@ -48,8 +53,8 @@ impl SubagentTool {
         F: Fn(Registry, u32) -> Result<Agent, String> + Send + Sync + 'static,
     {
         Self {
-            tools: Box::new(tools),
-            factory: Box::new(factory),
+            tools: Arc::new(tools),
+            factory: Arc::new(factory),
             cancel: CancelHandle::new(),
             step_budget: step_budget_from(env::var(STEP_BUDGET_ENV).ok().as_deref()),
         }
@@ -67,6 +72,26 @@ impl SubagentTool {
     pub fn with_step_budget(mut self, steps: u32) -> Self {
         self.step_budget = steps;
         self
+    }
+
+    /// Build a child from the session's tools, dropping every name in `names`.
+    ///
+    /// The child starts with an empty history and shares the parent's cancel
+    /// handle, exactly as a `task` child does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the factory's message when the child cannot be built.
+    pub fn child_without(&self, names: &[&str]) -> Result<Agent, String> {
+        let mut tools = (self.tools)();
+        for name in names {
+            tools.remove(name);
+        }
+        (self.factory)(tools, self.step_budget).map(|agent| {
+            agent
+                .with_history(Vec::new())
+                .with_cancel(self.cancel.clone())
+        })
     }
 }
 
@@ -108,12 +133,9 @@ impl Tool for SubagentTool {
         let description = required(&args, "description")?.trim().to_owned();
         let prompt = required(&args, "prompt")?;
 
-        let mut tools = (self.tools)();
-        tools.remove(TOOL_NAME);
-        let mut agent = (self.factory)(tools, self.step_budget)
-            .map_err(ToolError::Subagent)?
-            .with_history(Vec::new())
-            .with_cancel(self.cancel.clone());
+        let mut agent = self
+            .child_without(&[TOOL_NAME])
+            .map_err(ToolError::Subagent)?;
 
         let outcome = agent
             .run(prompt, &mut |_| {})

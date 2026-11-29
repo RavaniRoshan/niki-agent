@@ -228,3 +228,48 @@ async fn a_missing_description_is_an_argument_error() {
         matches!(error, ToolError::InvalidArguments(ref message) if message.contains("description"))
     );
 }
+
+/// A stand-in tool the child is told to drop by name.
+struct FakeShell;
+
+impl Tool for FakeShell {
+    fn name(&self) -> &str {
+        "shell"
+    }
+
+    fn description(&self) -> &str {
+        "runs a command"
+    }
+
+    fn schema(&self) -> Value {
+        json!({"type": "object"})
+    }
+
+    async fn run(&self, _args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::new("ran"))
+    }
+}
+
+#[tokio::test]
+async fn a_child_built_without_a_name_does_not_advertise_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let child = Scripted::new(vec![text_turn("done")]);
+    let observed = child.clone();
+    let tool = tool(dir.path(), child, || {
+        let mut registry = Registry::new();
+        registry.register(FakeShell);
+        registry
+    });
+
+    let mut agent = tool.child_without(&["shell"]).expect("a child");
+    let _ = agent.run("say hi", &mut |_| {}).await.expect("run");
+
+    let requests = observed.requests();
+    let names: Vec<&str> = requests[0]
+        .tools
+        .iter()
+        .map(|spec| spec.name.as_str())
+        .collect();
+    assert!(!names.contains(&"shell"), "{names:?}");
+    assert!(names.contains(&"read_file"), "{names:?}");
+}
