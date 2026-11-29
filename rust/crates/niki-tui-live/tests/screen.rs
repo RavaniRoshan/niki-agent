@@ -407,7 +407,13 @@ fn the_keymap_overlay_lists_the_shared_bindings() {
     let _ = app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
     let buffer = render(&mut app, 90, 30);
     let screen = text(&buffer);
-    for needle in ["Keys", "Compose", "Session", "Transcript", "ctrl+c", "Quit"] {
+    for needle in [
+        "Keys",
+        "Composer",
+        "Commands",
+        "ctrl+c",
+        "Stop the running turn",
+    ] {
         assert!(screen.contains(needle), "{needle} missing from\n{screen}");
     }
 }
@@ -907,19 +913,19 @@ fn a_busy_turn_gets_a_clocked_row_above_the_composer() {
 }
 
 #[test]
-fn the_help_overlay_opens_in_three_columns_on_a_wide_screen() {
+fn the_help_overlay_lists_keys_then_commands_on_a_wide_screen() {
     let mut app = app();
     let _ = app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
     let buffer = render(&mut app, 120, 40);
     let screen = text(&buffer);
-    let header = (0..buffer.area.height)
-        .map(|y| row(&buffer, y))
-        .find(|line| line.contains("Compose"))
-        .unwrap_or_default();
-    for needle in ["Compose", "Session", "Transcript"] {
-        assert!(header.contains(needle), "{needle} not in header {header:?}");
+    for needle in [
+        "Composer",
+        "Commands",
+        "Start a new session",
+        "Stop the running turn",
+    ] {
+        assert!(screen.contains(needle), "{needle} missing from\n{screen}");
     }
-    assert!(screen.contains("Commands"), "{screen}");
 }
 
 /// Run one turn to its end, the way the worker does.

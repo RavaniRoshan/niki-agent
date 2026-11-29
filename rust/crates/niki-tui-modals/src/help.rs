@@ -1,5 +1,5 @@
 use crossterm::event::{KeyCode, KeyEvent};
-use niki_tui::{Action, BINDINGS, chord_label};
+use niki_tui::{Action, BINDINGS, Binding, chord_label};
 
 use crate::Outcome;
 
@@ -30,65 +30,27 @@ pub fn describe(action: Action) -> &'static str {
         Action::ApprovalYes => "Allow the command that is waiting",
         Action::ApprovalNo => "Refuse the command that is waiting",
         Action::Cancel => "Stop the running turn",
-        Action::NewSession => "Start a fresh session",
-        Action::SessionBrowser => "Browse and resume earlier sessions",
-        Action::Transcript => "Open the whole conversation in a scrollable overlay",
-        Action::CopyAnswer => "Copy the newest answer to the terminal clipboard",
+        Action::NewSession => "Start a new session",
+        Action::SessionBrowser => "Open the session browser",
+        Action::Transcript => "Open the whole conversation",
+        Action::CopyAnswer => "Copy the newest answer",
     }
 }
 
-/// One column of the key map: a title and the chords worth learning by name.
-///
-/// Short labels on purpose. This is a map, not documentation: the long-form
-/// description of each binding lives in [`describe`] and in the command list.
-pub struct ShortcutGroup {
-    /// The column heading.
-    pub title: &'static str,
-    /// The chords and a label short enough for three columns.
-    pub entries: &'static [(&'static str, &'static str)],
-}
-
-/// The three columns the `?` overlay opens with.
-pub const GROUPS: [ShortcutGroup; 3] = [
-    ShortcutGroup {
-        title: "Compose",
-        entries: &[
-            ("/", "Commands"),
-            ("tab", "Complete a command"),
-            ("enter", "Send or queue"),
-            ("alt+enter", "New line; steers"),
-            ("escape escape", "Restore last prompt"),
-            ("ctrl+z", "Undo the draft"),
-            ("ctrl+e", "Show every tool call"),
-            ("ctrl+g", "Edit in $EDITOR"),
-            ("ctrl+y", "Copy answer"),
-        ],
-    },
-    ShortcutGroup {
-        title: "Session",
-        entries: &[
-            ("shift+tab", "Cycle mode"),
-            ("ctrl+n", "New session"),
-            ("ctrl+r", "Sessions"),
-            ("?", "This list"),
-            ("ctrl+c", "Stop, then quit"),
-            ("ctrl+d", "Quit"),
-        ],
-    },
-    ShortcutGroup {
-        title: "Transcript",
-        entries: &[
-            ("ctrl+t", "Open transcript"),
-            ("pgup pgdn", "Scroll a page"),
-            ("up down", "Move in composer"),
-        ],
-    },
-];
-
 /// The keymap, and the lines it is drawn as.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelpOverlay {
     offset: usize,
+    rows: Vec<(String, &'static str)>,
+}
+
+impl Default for HelpOverlay {
+    fn default() -> Self {
+        Self {
+            offset: 0,
+            rows: Self::entries(),
+        }
+    }
 }
 
 impl HelpOverlay {
@@ -98,10 +60,22 @@ impl HelpOverlay {
         Self::default()
     }
 
-    /// The three columns the overlay opens with.
+    /// An overlay listing the chords in force.
     #[must_use]
-    pub fn groups() -> &'static [ShortcutGroup] {
-        &GROUPS
+    pub fn with_bindings(bindings: &[Binding]) -> Self {
+        Self {
+            offset: 0,
+            rows: bindings
+                .iter()
+                .map(|binding| (chord_label(binding), describe(binding.action)))
+                .collect(),
+        }
+    }
+
+    /// The chords and descriptions in force, in keymap order.
+    #[must_use]
+    pub fn rows(&self) -> &[(String, &'static str)] {
+        &self.rows
     }
 
     /// Every binding as `chord` and description, in keymap order.
@@ -130,6 +104,7 @@ impl HelpOverlay {
     #[must_use]
     pub fn composer_entries() -> &'static [(&'static str, &'static str)] {
         const ENTRIES: &[(&str, &str)] = &[
+            ("/", "Start a slash command"),
             ("tab", "Complete the highlighted slash command"),
             (
                 "up, down",
@@ -147,6 +122,7 @@ impl HelpOverlay {
                 "escape escape",
                 "Clear the draft; on an empty composer, restore the last prompt",
             ),
+            ("pgup, pgdn", "Scroll the transcript a page"),
             ("ctrl+y", "Copy the newest answer to the terminal clipboard"),
             (
                 "ctrl+z, ctrl+shift+z",
@@ -191,9 +167,32 @@ impl HelpOverlay {
 mod tests {
     use super::*;
     use crossterm::event::KeyModifiers;
+    use niki_tui::Keymap;
+    use std::collections::BTreeMap;
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn every_help_row_resolves_to_the_action_it_describes() {
+        let map =
+            Keymap::with_overrides(&BTreeMap::from([("f2".to_owned(), "sessions".to_owned())]))
+                .expect("override");
+        let overlay = HelpOverlay::with_bindings(map.bindings());
+        assert!(
+            overlay
+                .rows()
+                .iter()
+                .any(|(chord, text)| chord == "f2" && text.contains("session")),
+            "{:?}",
+            overlay.rows()
+        );
+        for (chord, text) in overlay.rows() {
+            let (code, modifiers) = niki_tui::parse_chord(chord).expect(chord);
+            let action = map.action_for(KeyEvent::new(code, modifiers));
+            assert!(action.is_some(), "{chord} resolves for {text}");
+        }
     }
 
     #[test]

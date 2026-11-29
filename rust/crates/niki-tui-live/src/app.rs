@@ -1142,7 +1142,9 @@ impl App {
 
     /// Open the keymap overlay.
     pub fn open_help(&mut self) {
-        self.modal = Some(Modal::Help(HelpOverlay::new()));
+        self.modal = Some(Modal::Help(HelpOverlay::with_bindings(
+            self.keymap().bindings(),
+        )));
     }
 
     /// Open the status card, or close it when it is already open.
