@@ -29,6 +29,11 @@ pub fn describe(action: Action) -> &'static str {
         Action::ScrollEnd => "Move the cursor to the end of its line",
         Action::ApprovalYes => "Allow the command that is waiting",
         Action::ApprovalNo => "Refuse the command that is waiting",
+        Action::Cancel => "Stop the running turn",
+        Action::NewSession => "Start a fresh session",
+        Action::SessionBrowser => "Browse and resume earlier sessions",
+        Action::Transcript => "Open the whole conversation in a scrollable overlay",
+        Action::CopyAnswer => "Copy the newest answer to the terminal clipboard",
     }
 }
 
