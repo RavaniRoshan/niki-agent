@@ -53,6 +53,8 @@ pub enum SlashCommand {
     Export(Option<String>),
     /// Name the current session, or show its title.
     Rename(Option<String>),
+    /// Attach an image by path, or list the ones already attached.
+    Image(Option<String>),
     /// List background shell work a turn started.
     Ps,
     /// End one background process by the id `/ps` shows.
@@ -184,6 +186,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         name: "/help",
         summary: "This list",
         aliases: &["/keys"],
+    },
+    CommandInfo {
+        name: "/image",
+        summary: "Attach an image by path, or list the attached ones",
+        aliases: &[],
     },
     CommandInfo {
         name: "/init",
@@ -432,6 +439,7 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/threads" => SlashCommand::Threads,
         "/export" => SlashCommand::Export(remainder(text)),
         "/rename" => SlashCommand::Rename(remainder(text)),
+        "/image" | "/img" => SlashCommand::Image(remainder(text)),
         "/tokens" => SlashCommand::Cost,
         "/tools" => SlashCommand::Tools,
         "/update" => SlashCommand::Update,
@@ -490,6 +498,7 @@ mod tests {
             (SlashCommand::Quit, "/quit"),
             (SlashCommand::Recap, "/recap"),
             (SlashCommand::Rename(None), "/rename"),
+            (SlashCommand::Image(None), "/image"),
             (SlashCommand::Resume(None), "/resume"),
             (SlashCommand::Theme(None), "/theme"),
             (SlashCommand::Threads, "/threads"),
@@ -535,7 +544,7 @@ mod tests {
     #[test]
     fn the_command_list_and_the_parser_agree() {
         let listed: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(listed.len(), 37);
+        assert_eq!(listed.len(), 38);
         for (index, info) in COMMANDS.iter().enumerate() {
             assert!(parse(info.name).is_ok(), "{} does not parse", info.name);
             assert!(!info.summary.is_empty(), "{} has no summary", info.name);

@@ -26,11 +26,14 @@ ollama:test-model · manual · idle · ~/project
 / commands · ? keys · ctrl+t transcript · ctrl+d quit
 ```text
 
-Five regions, top to bottom:
+Six regions, top to bottom; the busy row and the attachment row each cost a row
+only when they have something to say:
 
 - **Transcript.** Answer text, tool calls and results, diffs, notices, and the
   prompt queue. It scrolls with `PageUp`/`PageDown` and the wheel.
 - **Busy row.** One line, drawn only while a turn runs; see below.
+- **Attachment row.** One line, drawn only when the next prompt carries images;
+  it names each one's size and type. See below.
 - **Composer.** One hairline rule, then the draft. The `›` marks where input
   begins; the cursor sits after it. While the draft is the start of a prompt
   sent earlier, the rest of that prompt is drawn muted after the cursor and
@@ -86,7 +89,8 @@ directory off the screen.
 
 ## The busy row
 
-While a turn runs, one line sits directly above the composer:
+While a turn runs, one line sits directly above the composer — or above the
+attachment row when images are attached:
 
 ```text
 • Working (12s · esc to interrupt)
@@ -100,6 +104,21 @@ approval and cancellation without any of those paths having to remember it.
 The row is the answer to "is it stuck?". Without it, second two and second two
 hundred look identical. It never appears while the app waits for an approval:
 the approval card is the thing to read then.
+
+## The attachment row
+
+Images attached to the next prompt take one reserved row between the busy row
+and the composer:
+
+```text
+image: shot.png  842×640 png  61 kB  ·  chart.webp  1200×800 webp  4 kB
+```text
+
+The `image:` label is in the accent colour; the rest is the same muted tone as
+the footer. The row's height is reserved whether or not anything is attached,
+so sending a prompt does not move the composer down; with nothing attached it
+is zero rows. A chip in the draft — `[image #1: shot.png]` — is where that image
+sits in the text, and `Backspace` over the chip drops it from both.
 
 ## The key overlay
 

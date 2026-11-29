@@ -1,3 +1,5 @@
+use niki_provider::Image;
+
 /// Hard cap on the text a tool returns to the model.
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 
@@ -11,6 +13,8 @@ pub struct ToolOutput {
     pub text: String,
     /// Whether the text was cut by a cap.
     pub truncated: bool,
+    /// Images the model can see, for a tool that read one.
+    pub images: Vec<Image>,
 }
 
 impl ToolOutput {
@@ -19,7 +23,19 @@ impl ToolOutput {
     #[must_use]
     pub fn new(text: impl Into<String>) -> Self {
         let (text, truncated) = cap(text.into());
-        Self { text, truncated }
+        Self {
+            text,
+            truncated,
+            images: Vec::new(),
+        }
+    }
+
+    /// Build an output that carries images beside its summary line.
+    #[must_use]
+    pub fn with_images(text: impl Into<String>, images: Vec<Image>) -> Self {
+        let mut output = Self::new(text);
+        output.images = images;
+        output
     }
 }
 

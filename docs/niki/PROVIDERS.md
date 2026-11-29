@@ -77,6 +77,33 @@ models = ["llama-3.3-70b-versatile", "moonshotai/kimi-k2-instruct"]
 A built-in provider has no model list of its own, so it runs from `--model` or
 the default but does not appear in the picker unless a block adds `models`.
 
+## Images
+
+A prompt can carry images: `Ctrl+V` takes the clipboard, a paste of file paths
+attaches them, `/image <path>` attaches by name, and `niki -n "…" --image a.png`
+does the same headlessly. The tools can also hand an image back — `read_file`
+on a `.png` returns the bytes instead of garbage text — so a vision model can
+look at a screenshot it just took.
+
+- **Four types:** PNG, JPEG, GIF and WebP. The type is read from the bytes, not
+  the extension, so a misnamed file is still sent correctly and anything else is
+  refused before the request is made.
+- **Up to 20 images per prompt, 5 MB each.** A larger file is refused with the
+  size it had; an image past the count is refused with the limit.
+- **Wire format.** The OpenAI adapter sends a `data:` URL in an `image_url`
+  part; the Anthropic adapter sends a `base64` `image` source block. A prompt
+  with no images is byte-for-byte what it was before, so a text-only model sees
+  no difference.
+- **A text-only model.** The vendor's 400 becomes one sentence naming the model
+  and the fix, instead of the vendor's JSON:
+  `groq model llama-3.3-70b-versatile does not accept image input; remove the
+  attachment or switch models`. The turn is not lost; the rest of the
+  conversation still runs.
+
+Whether a given model reads images is the provider's fact, not this client's:
+the request is always well-formed, and the refusal above is what a text-only
+model returns.
+
 ## Any OpenAI-compatible endpoint
 
 A gateway that speaks the chat-completions API is a configuration block, not a

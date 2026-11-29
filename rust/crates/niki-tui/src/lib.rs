@@ -42,6 +42,8 @@ pub enum Action {
     Transcript,
     /// Copy the newest answer (`ctrl+y`).
     CopyAnswer,
+    /// Attach an image from the clipboard (`ctrl+v`).
+    AttachImage,
 }
 
 impl Action {
@@ -60,6 +62,7 @@ impl Action {
             Self::OpenEditor => "editor",
             Self::Help => "help",
             Self::ToggleAutoApprove => "mode",
+            Self::AttachImage => "image",
             _ => "",
         }
     }
@@ -82,6 +85,7 @@ impl Action {
             "editor" => Self::OpenEditor,
             "help" => Self::Help,
             "mode" => Self::ToggleAutoApprove,
+            "image" => Self::AttachImage,
             _ => return None,
         })
     }
@@ -181,6 +185,7 @@ const LIVE_KEYS: &[(&str, Action)] = &[
     ("ctrl+y", Action::CopyAnswer),
     ("ctrl+e", Action::ToggleToolOutput),
     ("ctrl+g", Action::OpenEditor),
+    ("ctrl+v", Action::AttachImage),
     ("f1", Action::Help),
     ("shift+tab", Action::ToggleAutoApprove),
 ];
@@ -439,7 +444,7 @@ impl AppState {
             }
             Action::ScrollHome => self.scroll = 0,
             Action::ScrollEnd => {}
-            Action::ApprovalYes | Action::ApprovalNo => {}
+            Action::ApprovalYes | Action::ApprovalNo | Action::AttachImage => {}
         }
         false
     }
@@ -616,6 +621,7 @@ mod tests {
             ("ctrl+r", Action::SessionBrowser),
             ("ctrl+t", Action::Transcript),
             ("ctrl+y", Action::CopyAnswer),
+            ("ctrl+v", Action::AttachImage),
             ("ctrl+e", Action::ToggleToolOutput),
             ("ctrl+g", Action::OpenEditor),
             ("f1", Action::Help),
@@ -623,7 +629,7 @@ mod tests {
         ] {
             assert_eq!(keys(&map, label), Some(action), "{label}");
         }
-        assert_eq!(map.bindings().len(), 10);
+        assert_eq!(map.bindings().len(), 11);
     }
 
     #[test]
@@ -683,6 +689,7 @@ mod tests {
             Action::OpenEditor,
             Action::Help,
             Action::ToggleAutoApprove,
+            Action::AttachImage,
         ] {
             assert_eq!(Action::from_str(action.as_str()), Some(action));
         }

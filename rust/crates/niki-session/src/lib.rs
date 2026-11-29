@@ -10,7 +10,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use niki_provider::Image;
 use rusqlite::{Connection, OptionalExtension, ToSql, params};
+use sha2::{Digest, Sha256};
 
 pub mod export;
 
@@ -27,6 +29,7 @@ CREATE TABLE IF NOT EXISTS messages (
     session_id TEXT NOT NULL REFERENCES sessions(id),
     role TEXT NOT NULL,
     content TEXT NOT NULL,
+    images TEXT,
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_session ON messages(session_id, id);
@@ -63,7 +66,42 @@ pub struct Message {
     pub session_id: SessionId,
     pub role: String,
     pub content: String,
+    /// The images the message carried, by digest. Empty for a text row.
+    pub images: Vec<SavedImage>,
     pub created_at: i64,
+}
+
+/// One image a message carried, stored once in the media directory.
+///
+/// The row keeps this record rather than the bytes: two identical screenshots
+/// share one file, and the database stays small. The file's name is the digest,
+/// so a resumed session reads the same bytes back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedImage {
+    /// The name the person's file had, for the chip.
+    pub name: String,
+    /// MIME type as both wire formats spell it.
+    pub media_type: String,
+    /// Pixel width, read from the header.
+    pub width: u32,
+    /// Pixel height, read from the header.
+    pub height: u32,
+    /// Lowercase hex SHA-256 of the bytes; also the file's stem.
+    pub digest: String,
+}
+
+impl SavedImage {
+    /// The file name under the media directory.
+    #[must_use]
+    pub fn file_name(&self) -> String {
+        let extension = match self.media_type.as_str() {
+            "image/jpeg" => "jpg",
+            "image/gif" => "gif",
+            "image/webp" => "webp",
+            _ => "png",
+        };
+        format!("{}.{extension}", self.digest)
+    }
 }
 
 /// A session as the `--resume` list shows it.
@@ -91,6 +129,9 @@ pub struct Summary {
 #[derive(Debug)]
 pub struct SessionStore {
     connection: Connection,
+    /// The file the store lives in, so the media directory can sit beside it.
+    /// `None` for an in-memory database, which has no neighbour.
+    path: Option<PathBuf>,
 }
 
 /// The columns every [`Summary`] query reads, in the order its mapper expects.
@@ -143,7 +184,9 @@ impl SessionStore {
         connection.execute_batch(SCHEMA)?;
         add_missing_title(&connection)?;
         add_missing_archived(&connection)?;
-        Ok(Self { connection })
+        add_missing_images(&connection)?;
+        let path = (path.as_os_str() != ":memory:").then(|| path.to_path_buf());
+        Ok(Self { connection, path })
     }
 
     /// Create a session rooted at `cwd` and return its id.
@@ -395,13 +438,102 @@ impl SessionStore {
         role: &str,
         content: &str,
     ) -> Result<i64, SessionError> {
+        self.append_with_images(session, role, content, &[])
+    }
+
+    /// Append one message that carries images and return its id.
+    ///
+    /// Each image is written once under its digest; a duplicate costs no second
+    /// file, and the row records the digest rather than the bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::UnknownSession`] for an id this store did not
+    /// create, and [`SessionError::Sqlite`] or [`SessionError::Media`] when the
+    /// write fails.
+    pub fn append_with_images(
+        &self,
+        session: &SessionId,
+        role: &str,
+        content: &str,
+        images: &[Image],
+    ) -> Result<i64, SessionError> {
         self.ensure_session(session)?;
+        let mut saved = Vec::with_capacity(images.len());
+        for image in images {
+            saved.push(self.put_media(image)?);
+        }
+        let record = images_json(&saved);
         self.connection.execute(
-            "INSERT INTO messages (session_id, role, content, created_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![session.as_str(), role, content, now()?],
+            "INSERT INTO messages (session_id, role, content, images, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![session.as_str(), role, content, record, now()?],
         )?;
         Ok(self.connection.last_insert_rowid())
+    }
+
+    /// The directory images are kept in, beside the database file.
+    #[must_use]
+    pub fn media_dir(&self) -> Option<PathBuf> {
+        self.path
+            .as_ref()
+            .and_then(|path| path.parent())
+            .map(|parent| parent.join("media"))
+    }
+
+    /// Write one image under its digest, returning the record a row keeps.
+    ///
+    /// `create_new` makes a second identical image a no-op rather than a
+    /// rewrite, so the file is never torn.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Media`] when the directory or the file cannot be
+    /// written.
+    pub fn put_media(&self, image: &Image) -> Result<SavedImage, SessionError> {
+        let digest = sha256(&image.data);
+        let saved = SavedImage {
+            name: image.name.clone(),
+            media_type: image.media_type.as_str().to_owned(),
+            width: image.width,
+            height: image.height,
+            digest,
+        };
+        let Some(dir) = self.media_dir() else {
+            return Ok(saved);
+        };
+        std::fs::create_dir_all(&dir).map_err(|source| SessionError::Media {
+            path: dir.clone(),
+            source,
+        })?;
+        let path = dir.join(saved.file_name());
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                use std::io::Write;
+                file.write_all(&image.data)
+                    .map_err(|source| SessionError::Media {
+                        path: path.clone(),
+                        source,
+                    })?;
+            }
+            // Already stored under this digest: identical bytes, same file.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(source) => {
+                return Err(SessionError::Media { path, source });
+            }
+        }
+        Ok(saved)
+    }
+
+    /// Read one stored image back, when its file is still there.
+    #[must_use]
+    pub fn image(dir: &Path, saved: &SavedImage) -> Option<Image> {
+        let data = std::fs::read(dir.join(saved.file_name())).ok()?;
+        Image::from_bytes(saved.name.clone(), data).ok()
     }
 
     /// Every message of a session, oldest first.
@@ -471,18 +603,20 @@ impl SessionStore {
         watermark: Option<i64>,
     ) -> Result<Vec<Message>, SessionError> {
         let mut statement = self.connection.prepare(
-            "SELECT id, session_id, role, content, created_at
+            "SELECT id, session_id, role, content, images, created_at
              FROM messages
              WHERE session_id = ?1 AND (?2 IS NULL OR id <= ?2)
              ORDER BY id ASC",
         )?;
         let rows = statement.query_map(params![session.as_str(), watermark], |row| {
+            let images: Option<String> = row.get(4)?;
             Ok(Message {
                 id: row.get(0)?,
                 session_id: SessionId(row.get(1)?),
                 role: row.get(2)?,
                 content: row.get(3)?,
-                created_at: row.get(4)?,
+                images: images.as_deref().map(parse_images).unwrap_or_default(),
+                created_at: row.get(5)?,
             })
         })?;
         let mut messages = Vec::new();
@@ -571,6 +705,75 @@ fn add_missing_archived(connection: &Connection) -> Result<(), SessionError> {
     Ok(())
 }
 
+/// Add the `images` column to a database created before it was declared.
+///
+/// A store opened over an older file keeps every row; its messages simply carry
+/// no images, which reads back as an empty list.
+fn add_missing_images(connection: &Connection) -> Result<(), SessionError> {
+    let present: bool = connection.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM pragma_table_info('messages') WHERE name = 'images'
+         )",
+        [],
+        |row| row.get(0),
+    )?;
+    if !present {
+        connection.execute("ALTER TABLE messages ADD COLUMN images TEXT", [])?;
+    }
+    Ok(())
+}
+
+/// The digest of an image, as the file stem a row points at.
+fn sha256(data: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let digest = Sha256::digest(data);
+    let mut text = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
+}
+
+/// The `images` column value for a row, or `None` when it carried none.
+fn images_json(images: &[SavedImage]) -> Option<String> {
+    if images.is_empty() {
+        return None;
+    }
+    let values: Vec<serde_json::Value> = images
+        .iter()
+        .map(|image| {
+            serde_json::json!({
+                "name": image.name,
+                "media_type": image.media_type,
+                "width": image.width,
+                "height": image.height,
+                "digest": image.digest,
+            })
+        })
+        .collect();
+    Some(serde_json::Value::Array(values).to_string())
+}
+
+/// Read the `images` column back into saved records, dropping anything malformed.
+fn parse_images(text: &str) -> Vec<SavedImage> {
+    let Ok(serde_json::Value::Array(values)) = serde_json::from_str(text) else {
+        return Vec::new();
+    };
+    values
+        .iter()
+        .filter_map(|value| {
+            Some(SavedImage {
+                name: value.get("name")?.as_str()?.to_owned(),
+                media_type: value.get("media_type")?.as_str()?.to_owned(),
+                width: u32::try_from(value.get("width")?.as_u64()?).ok()?,
+                height: u32::try_from(value.get("height")?.as_u64()?).ok()?,
+                digest: value.get("digest")?.as_str()?.to_owned(),
+            })
+        })
+        .collect()
+}
+
 #[cfg(unix)]
 fn restrict_permissions(path: &Path) -> Result<(), SessionError> {
     use std::os::unix::fs::PermissionsExt;
@@ -611,6 +814,12 @@ pub enum SessionError {
     NonUtf8Path,
     #[error("cannot restrict the permissions of {path}: {source}")]
     Permissions {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("cannot write {path}: {source}")]
+    Media {
         path: PathBuf,
         #[source]
         source: io::Error,
@@ -851,5 +1060,74 @@ mod tests {
                 .archived
         );
         assert_eq!(contents(&reopened, &listed[0].id).len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn png(width: u32, height: u32) -> Image {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        Image::from_bytes("shot.png", bytes).expect("a png header")
+    }
+
+    #[test]
+    fn an_image_is_stored_once_and_the_row_keeps_its_digest() {
+        let temp = TempDir::new().expect("temp");
+        let store = SessionStore::open(temp.path().join("sessions.db")).expect("store");
+        let session = store.create(temp.path()).expect("create");
+        store
+            .append_with_images(&session, "user", "look", &[png(2, 1)])
+            .expect("append");
+
+        let rows = store.load(&session).expect("load");
+        assert_eq!(rows[0].images.len(), 1);
+        assert_eq!(rows[0].images[0].width, 2);
+        assert_eq!(rows[0].images[0].media_type, "image/png");
+
+        let dir = store.media_dir().expect("media dir");
+        assert_eq!(std::fs::read_dir(&dir).expect("read").count(), 1);
+
+        // The same bytes again: a second row, but not a second file.
+        store
+            .append_with_images(&session, "user", "again", &[png(2, 1)])
+            .expect("append");
+        assert_eq!(std::fs::read_dir(&dir).expect("read").count(), 1);
+
+        let saved = &rows[0].images[0];
+        assert!(SessionStore::image(&dir, saved).is_some());
+    }
+
+    #[test]
+    fn a_missing_media_file_survives_as_a_named_gap() {
+        let temp = TempDir::new().expect("temp");
+        let store = SessionStore::open(temp.path().join("sessions.db")).expect("store");
+        let session = store.create(temp.path()).expect("create");
+        store
+            .append_with_images(&session, "user", "look", &[png(2, 1)])
+            .expect("append");
+        let dir = store.media_dir().expect("media dir");
+        std::fs::remove_dir_all(&dir).expect("remove media");
+
+        let rows = store.load(&session).expect("load");
+        assert_eq!(rows[0].images.len(), 1, "the row still names it");
+        assert!(SessionStore::image(&dir, &rows[0].images[0]).is_none());
+    }
+
+    #[test]
+    fn a_text_row_records_no_images() {
+        let temp = TempDir::new().expect("temp");
+        let store = SessionStore::open(temp.path().join("sessions.db")).expect("store");
+        let session = store.create(temp.path()).expect("create");
+        store.append(&session, "user", "hello").expect("append");
+        let rows = store.load(&session).expect("load");
+        assert!(rows[0].images.is_empty());
     }
 }

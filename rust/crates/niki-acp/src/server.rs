@@ -16,6 +16,7 @@ use futures_util::future::BoxFuture;
 use niki_agent::{
     Agent, Approval, ApprovalRequest, Approver, CancelHandle, Mode, RunOutcome, StopReason,
 };
+use niki_provider::Image;
 use niki_session::{Message, SessionStore};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -310,7 +311,7 @@ impl Server {
 
     async fn prompt(&self, params: Value) -> Result<Value, RpcError> {
         let params = parse::<PromptParams>(params)?;
-        let text = protocol::prompt_text(&params.prompt)?;
+        let (text, images) = protocol::prompt_blocks(&params.prompt)?;
         let session = self
             .session(&params.session_id)
             .await
@@ -320,12 +321,17 @@ impl Server {
                 "a prompt is already running for this session",
             ));
         }
-        let outcome = self.run_prompt(&session, &text).await;
+        let outcome = self.run_prompt(&session, &text, images).await;
         session.control.running.store(false, Ordering::SeqCst);
         outcome
     }
 
-    async fn run_prompt(&self, session: &SessionHandle, text: &str) -> Result<Value, RpcError> {
+    async fn run_prompt(
+        &self,
+        session: &SessionHandle,
+        text: &str,
+        images: Vec<Image>,
+    ) -> Result<Value, RpcError> {
         let mut inner = session.inner.lock().await;
         if inner.agent.is_none() {
             let seed = SessionSeed {
@@ -349,7 +355,9 @@ impl Server {
         session.control.cancel.reset();
         self.append(session, "user", text);
         let mut emitter = Emitter::new(session, self.connection.clone(), self.store.clone());
-        let outcome = agent.run(text, &mut |event| emitter.on_event(event)).await;
+        let outcome = agent
+            .run_with_images(text, images, &mut |event| emitter.on_event(event))
+            .await;
         emitter.finish();
         match outcome {
             Ok(outcome) => Ok(json!({ "stopReason": stop_reason(&outcome) })),

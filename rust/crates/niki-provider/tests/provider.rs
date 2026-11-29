@@ -455,3 +455,165 @@ async fn sse_decoder_handles_frames_split_across_chunks() {
         })
     );
 }
+
+// ---- images -------------------------------------------------------------
+
+/// A 2×1 PNG: the signature and the IHDR chunk the parser reads.
+fn png_2x1() -> niki_provider::Image {
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&2u32.to_be_bytes());
+    bytes.extend_from_slice(&1u32.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+    niki_provider::Image::from_bytes("shot.png", bytes).expect("png")
+}
+
+/// The JSON body of the one request `request` holds.
+fn body_of(request: &str) -> serde_json::Value {
+    let (_, body) = request
+        .split_once("\r\n\r\n\n")
+        .expect("a blank line separates head and body");
+    serde_json::from_str(body.trim()).expect("json body")
+}
+
+fn openai_body_for(messages: Vec<Message>) -> serde_json::Value {
+    let server = MockServer::start(vec![MockResponse::sse(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+    )]);
+    let provider = OpenAiProvider::new("mock", server.url(), "k", RetryPolicy::default_policy())
+        .expect("provider");
+    let mut request = request();
+    request.messages = messages;
+    let _ = futures_executor_block_on(provider.stream(request));
+    let requests = server.requests();
+    body_of(&requests[0])
+}
+
+fn anthropic_body_for(messages: Vec<Message>) -> serde_json::Value {
+    let server = MockServer::start(vec![MockResponse::sse(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+    )]);
+    let provider = AnthropicProvider::new("mock", server.url(), "k", RetryPolicy::default_policy())
+        .expect("provider");
+    let mut request = request();
+    request.messages = messages;
+    let _ = futures_executor_block_on(provider.stream(request));
+    let requests = server.requests();
+    body_of(&requests[0])
+}
+
+/// Drain a provider stream on a throwaway runtime, so the mock's socket closes.
+fn futures_executor_block_on(
+    stream: impl futures_util::Stream<Item = Result<StreamEvent, ProviderError>> + Send + 'static,
+) -> Vec<Result<StreamEvent, ProviderError>> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(stream.collect())
+}
+
+#[test]
+fn a_text_only_message_keeps_its_plain_string_content() {
+    let body = openai_body_for(vec![Message::user("hi")]);
+    assert_eq!(body["messages"][1]["content"], serde_json::json!("hi"));
+    assert!(
+        body["messages"].as_array().expect("messages").len() == 2,
+        "system plus one user message"
+    );
+}
+
+#[test]
+fn anthropic_sends_an_image_block_beside_the_text() {
+    let body = anthropic_body_for(vec![Message::user_with_images(
+        "what is this",
+        vec![png_2x1()],
+    )]);
+    let blocks = body["messages"][0]["content"].as_array().expect("blocks");
+    assert_eq!(
+        blocks[0],
+        serde_json::json!({"type": "text", "text": "what is this"})
+    );
+    assert_eq!(blocks[1]["type"], "image");
+    assert_eq!(blocks[1]["source"]["type"], "base64");
+    assert_eq!(blocks[1]["source"]["media_type"], "image/png");
+    assert_eq!(blocks[1]["source"]["data"], png_2x1().base64());
+}
+
+#[test]
+fn openai_sends_an_image_url_part_and_no_string_content() {
+    let body = openai_body_for(vec![Message::user_with_images(
+        "what is this",
+        vec![png_2x1()],
+    )]);
+    let parts = body["messages"][1]["content"].as_array().expect("parts");
+    assert_eq!(
+        parts[0],
+        serde_json::json!({"type": "text", "text": "what is this"})
+    );
+    assert_eq!(parts[1]["type"], "image_url");
+    assert!(
+        parts[1]["image_url"]["url"]
+            .as_str()
+            .expect("url")
+            .starts_with("data:image/png;base64,")
+    );
+}
+
+#[test]
+fn an_openai_tool_image_follows_as_a_user_message() {
+    let call = niki_provider::ToolCall {
+        id: "call-1".to_owned(),
+        name: "read_file".to_owned(),
+        arguments: "{}".to_owned(),
+    };
+    let body = openai_body_for(vec![Message::tool_result_with_images(
+        &call,
+        "shot.png",
+        vec![png_2x1()],
+    )]);
+    assert_eq!(body["messages"][1]["role"], "tool");
+    assert_eq!(body["messages"][2]["role"], "user");
+    assert_eq!(body["messages"][2]["content"][1]["type"], "image_url");
+}
+
+#[test]
+fn anthropic_puts_a_tool_image_inside_the_result_block() {
+    let call = niki_provider::ToolCall {
+        id: "call-1".to_owned(),
+        name: "read_file".to_owned(),
+        arguments: "{}".to_owned(),
+    };
+    let body = anthropic_body_for(vec![Message::tool_result_with_images(
+        &call,
+        "shot.png",
+        vec![png_2x1()],
+    )]);
+    let content = &body["messages"][0]["content"][0];
+    assert_eq!(content["type"], "tool_result");
+    assert_eq!(content["content"][1]["type"], "image");
+}
+
+#[tokio::test]
+async fn a_response_that_refuses_images_becomes_one_sentence_naming_the_model() {
+    let server = MockServer::start(vec![MockResponse::status(
+        400,
+        "{\"error\":\"this model does not support image input\"}",
+    )]);
+    let provider = OpenAiProvider::new("mock", server.url(), "k", RetryPolicy::default_policy())
+        .expect("provider");
+    let mut request = request();
+    request.model = "small-model".to_owned();
+    request.messages = vec![Message::user_with_images("look", vec![png_2x1()])];
+
+    let events: Vec<_> = provider.stream(request).collect().await;
+
+    let error = events
+        .iter()
+        .find_map(|event| event.as_ref().err())
+        .expect("one error");
+    let text = error.to_string();
+    assert!(text.contains("does not accept image input"), "{text}");
+    assert!(text.contains("small-model"), "{text}");
+}

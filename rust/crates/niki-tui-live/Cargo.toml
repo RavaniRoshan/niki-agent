@@ -16,6 +16,7 @@ niki-commands = { path = "../niki-commands" }
 niki-config = { path = "../niki-config" }
 niki-fuzzy = { path = "../niki-fuzzy" }
 niki-policy = { path = "../niki-policy" }
+niki-provider = { path = "../niki-provider" }
 niki-render = { path = "../niki-render" }
 niki-session = { path = "../niki-session" }
 niki-skills = { path = "../niki-skills" }
@@ -29,5 +30,4 @@ serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-niki-provider = { path = "../niki-provider" }
 tempfile.workspace = true

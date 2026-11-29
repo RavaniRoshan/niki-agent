@@ -18,6 +18,7 @@ use niki_agent::{
     ContextReport, Provider, RunOutcome, SessionUsage, Steering,
 };
 use niki_policy::Mode;
+use niki_provider::Image;
 use niki_tools::{AskAnswer, AskError, AskRequest, Asker, Processes, Shell, Tool, ToolContext};
 use serde_json::json;
 use tokio::sync::oneshot;
@@ -196,7 +197,7 @@ impl std::fmt::Debug for WorkerHandle {
 }
 
 enum Request {
-    Prompt(String),
+    Prompt { text: String, images: Vec<Image> },
     Rewind,
     Shell { command: String, cwd: PathBuf },
     Model(String),
@@ -354,7 +355,10 @@ impl WorkerHandle {
                             agent.clear_session_approvals();
                         }
                     }
-                    Request::Prompt(prompt) => {
+                    Request::Prompt {
+                        text: prompt,
+                        images,
+                    } => {
                         if agent.is_none() {
                             match build(SessionParts {
                                 model: model.clone(),
@@ -383,7 +387,8 @@ impl WorkerHandle {
                         let mut forward = |event: &AgentEvent| {
                             let _ = event_tx.send(WorkerEvent::Agent(event.clone()));
                         };
-                        let result = runtime.block_on(running.run(prompt, &mut forward));
+                        let result =
+                            runtime.block_on(running.run_with_images(prompt, images, &mut forward));
                         send_context(&event_tx, agent.as_ref());
                         let _ = event_tx.send(WorkerEvent::Finished(
                             result.map_err(|error| error.to_string()),
@@ -477,7 +482,17 @@ impl WorkerHandle {
 
     /// Ask for a turn. Returns false when the worker is gone.
     pub fn submit(&mut self, prompt: impl Into<String>) -> bool {
-        self.requests.send(Request::Prompt(prompt.into())).is_ok()
+        self.submit_with_images(prompt, Vec::new())
+    }
+
+    /// Ask for a turn with images the model can see.
+    pub fn submit_with_images(&mut self, prompt: impl Into<String>, images: Vec<Image>) -> bool {
+        self.requests
+            .send(Request::Prompt {
+                text: prompt.into(),
+                images,
+            })
+            .is_ok()
     }
 
     /// Hand a line to the turn that is running.

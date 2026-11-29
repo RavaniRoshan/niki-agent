@@ -25,7 +25,8 @@ use niki_config::{Config, McpTransport, Protocol, config_home};
 use niki_hooks::{Event, HookRunner, Hooks, Loaded, Notify};
 use niki_mcp::ToolBridge;
 use niki_provider::{
-    AnthropicProvider, Message, OpenAiProvider, Provider, RetryPolicy, StopReason,
+    AnthropicProvider, Image, MAX_IMAGES, Message, OpenAiProvider, Provider, RetryPolicy,
+    StopReason,
 };
 use niki_render::DiffTheme;
 use niki_session::{SessionId, SessionStore};
@@ -74,6 +75,7 @@ OPTIONS:
     --read-only           Refuse the file tools' writes in every mode; shell
                           still follows --mode and --allow
     --max-steps <N>       Model turns allowed (default: 40)
+    --image <PATH>        Attach an image to the -n prompt; repeat for more
     --system <TEXT>       Override the system prompt
     --quiet               Do not report tool calls on stderr
     --output-format <text|json|jsonl>
@@ -159,6 +161,11 @@ fn run(args: Vec<String>) -> Result<i32> {
             "niki: --acp and -n cannot be combined; --acp serves an editor on stdin/stdout \
              and -n runs one prompt"
         );
+        return Ok(2);
+    }
+
+    if !options.images.is_empty() && options.prompt.is_none() {
+        eprintln!("niki: --image attaches to a prompt; pass -n <TEXT> with it");
         return Ok(2);
     }
 
@@ -506,6 +513,30 @@ fn session_count(home: &Path) -> Result<usize, String> {
     }
 }
 
+/// Read every `--image` path into an image the model can see.
+///
+/// The type and the size come from the bytes, so a misnamed file still encodes
+/// as what it is.
+fn load_images(paths: &[PathBuf]) -> Result<Vec<Image>> {
+    if paths.len() > MAX_IMAGES {
+        bail!(
+            "--image takes at most {MAX_IMAGES} files, got {}",
+            paths.len()
+        );
+    }
+    let mut images = Vec::with_capacity(paths.len());
+    for path in paths {
+        let data = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let image = Image::from_bytes(name, data).map_err(|error| anyhow::anyhow!("{error}"))?;
+        images.push(image);
+    }
+    Ok(images)
+}
+
 /// One turn, answering on stdout. This is the W1 entry point and stays as it
 /// was: a script that ran `niki -n …` before still does.
 fn headless(options: Options, config: &Config, config_path: &Path, prompt: String) -> Result<i32> {
@@ -547,6 +578,7 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
         eprintln!("niki: {}", sanitize_terminal(&untrusted_notice(&ctx.root)));
     }
 
+    let images = load_images(&options.images)?;
     let mode = mode(options.mode.as_deref());
     let allow = AllowList::parse(options.allow.as_deref().unwrap_or(""));
     let writes = write_access(options.read_only);
@@ -618,7 +650,7 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
             stream.start(&mut out);
         }
         let result = agent
-            .run(prompt, &mut |event| {
+            .run_with_images(prompt, images, &mut |event| {
                 match event {
                     AgentEvent::Text(delta) if json => buffered.push_str(delta),
                     AgentEvent::ToolStart { name, arguments } => {
@@ -1314,6 +1346,7 @@ struct Options {
     allow: Option<String>,
     read_only: bool,
     max_steps: Option<u32>,
+    images: Vec<PathBuf>,
     system: Option<String>,
     quiet: bool,
     output: OutputFormat,
@@ -1367,6 +1400,9 @@ fn parse_options(args: Vec<String>) -> Result<Parsed> {
                         .with_context(|| format!("--max-steps needs a number, got {raw:?}"))?,
                 );
             }
+            "--image" => options
+                .images
+                .push(PathBuf::from(value(&argument, iter.next())?)),
             "--system" => options.system = Some(value(&argument, iter.next())?),
             "--output-format" | "--output" => {
                 let raw = value(&argument, iter.next())?;
@@ -2074,6 +2110,24 @@ mod tests {
         };
         assert!(options.acp);
         assert!(options.prompt.is_none());
+    }
+
+    #[test]
+    fn image_flag_repeats_and_needs_a_value() {
+        let Ok(Parsed::Run(options)) = parse_options(vec![
+            "-n".to_owned(),
+            "hi".to_owned(),
+            "--image".to_owned(),
+            "a.png".to_owned(),
+            "--image".to_owned(),
+            "b.png".to_owned(),
+        ]) else {
+            panic!("the arguments parse");
+        };
+        assert_eq!(options.images.len(), 2);
+        assert!(
+            parse_options(vec!["-n".to_owned(), "hi".to_owned(), "--image".to_owned()]).is_err()
+        );
     }
 
     #[test]

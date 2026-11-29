@@ -11,6 +11,7 @@ description = "Agent Client Protocol server over stdio for the Niki agent"
 futures-util.workspace = true
 niki-agent = { path = "../niki-agent" }
 niki-policy = { path = "../niki-policy" }
+niki-provider = { path = "../niki-provider" }
 niki-session = { path = "../niki-session" }
 serde.workspace = true
 serde_json.workspace = true
@@ -19,7 +20,6 @@ tokio = { workspace = true, features = ["io-std", "io-util"] }
 
 [dev-dependencies]
 futures-util.workspace = true
-niki-provider = { path = "../niki-provider" }
 niki-tools = { path = "../niki-tools" }
 serde_json.workspace = true
 tempfile.workspace = true

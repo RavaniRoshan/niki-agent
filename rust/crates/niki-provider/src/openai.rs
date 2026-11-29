@@ -76,7 +76,15 @@ impl OpenAiProvider {
         if !request.system.is_empty() {
             messages.push(json!({"role": "system", "content": request.system}));
         }
-        messages.extend(request.messages.iter().map(encode_message));
+        messages.extend(request.messages.iter().flat_map(|message| {
+            let encoded = encode_message(message);
+            // A tool message cannot hold parts, so its images follow as a user
+            // turn; every other message carries its own.
+            match encode_tool_images(message) {
+                Some(images) => vec![encoded, images],
+                None => vec![encoded],
+            }
+        }));
         let tools: Vec<Value> = request
             .tools
             .iter()
@@ -118,8 +126,48 @@ fn encode_message(message: &Message) -> Value {
                 "function": {"name": call.name, "arguments": call.arguments},
             })).collect::<Vec<_>>(),
         }),
-        role => json!({"role": role.to_string(), "content": message.content}),
+        role if message.images.is_empty() => {
+            json!({"role": role.to_string(), "content": message.content})
+        }
+        role => {
+            let mut parts = Vec::with_capacity(message.images.len() + 1);
+            if !message.content.is_empty() {
+                parts.push(json!({"type": "text", "text": message.content}));
+            }
+            parts.extend(message.images.iter().map(|image| {
+                json!({
+                    "type": "image_url",
+                    "image_url": {"url": image.data_url()},
+                })
+            }));
+            json!({"role": role.to_string(), "content": parts})
+        }
     }
+}
+
+/// The user message that carries a tool result's images.
+///
+/// The tool message itself cannot hold parts, so the images follow it as a
+/// user turn that names the call they answer.
+fn encode_tool_images(message: &Message) -> Option<Value> {
+    if message.role != Role::Tool || message.images.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(message.images.len() + 1);
+    parts.push(json!({
+        "type": "text",
+        "text": format!(
+            "Image output of the tool call {}",
+            message.tool_call_id.clone().unwrap_or_default()
+        ),
+    }));
+    parts.extend(
+        message
+            .images
+            .iter()
+            .map(|image| json!({"type": "image_url", "image_url": {"url": image.data_url()}})),
+    );
+    Some(json!({"role": "user", "content": parts}))
 }
 
 impl Provider for OpenAiProvider {
@@ -137,9 +185,10 @@ impl Provider for OpenAiProvider {
         let key = self.api_key.clone();
         let name = self.name.clone();
         let retry = self.retry;
+        let model = request.model.clone();
 
         let response = async move {
-            sse::send_with_retries(name.as_str(), retry, move || {
+            sse::send_with_retries(name.as_str(), &model, retry, move || {
                 Ok(client
                     .post(&url)
                     .bearer_auth(&key)

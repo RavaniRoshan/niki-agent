@@ -18,8 +18,9 @@ use niki_agent::{
 use niki_commands::SlashCommand;
 use niki_config::{Config, Protocol};
 use niki_policy::{AllowList, Decision, Mode, ProgramAllow, WriteAccess, decide};
+use niki_provider::Image;
 use niki_render::{DiffTheme, Glyphs};
-use niki_session::{SessionId, SessionStore, Summary};
+use niki_session::{SavedImage, SessionId, SessionStore, Summary};
 use niki_skills::SkillCatalog;
 use niki_tools::{AskRequest, Processes, StopOutcome};
 use niki_tui::{Action, Keymap};
@@ -30,6 +31,7 @@ use niki_tui_modals::{
 };
 use niki_tui_themes::{Effects, GlyphMode, Motion, NIKI, PALETTES, Palette, next_palette, palette};
 
+use crate::attach;
 use crate::completion::Completion;
 use crate::composer::Composer;
 use crate::diagnostics::FrameStats;
@@ -95,6 +97,13 @@ pub struct SessionInfo {
 pub enum Command {
     /// Run this prompt as a turn.
     Submit(String),
+    /// Run this prompt with images attached.
+    SubmitImages {
+        /// What the person typed, chips and all.
+        text: String,
+        /// The images the chips still name.
+        images: Vec<Image>,
+    },
     /// Hand this line to the turn that is running.
     Steer(String),
     /// Run this `!` line locally, without the model.
@@ -223,6 +232,13 @@ pub struct App {
     tools_expanded: bool,
     /// Pastes too long for the composer, in the order their chips were placed.
     pastes: Vec<String>,
+    /// Images attached to the draft, in the order their chips were placed.
+    images: Vec<Attached>,
+    /// The number the next attachment takes. It never repeats, so deleting a
+    /// chip leaves a gap rather than renumbering a surviving one.
+    attach_serial: usize,
+    /// The images the turn in flight was given, kept until the row is stored.
+    turn_images: Vec<Image>,
     /// Whether `Ctrl+Y` may write the clipboard escape.
     clipboard: bool,
     spinner: usize,
@@ -237,6 +253,14 @@ pub struct App {
     status_script_signature: Option<String>,
     /// Terminal size the footer program is told about in `COLUMNS`/`LINES`.
     viewport: (u16, u16),
+}
+
+/// One image attached to the draft, under the number its chip shows.
+struct Attached {
+    /// The number in `[image #N: name]`; unique for the session.
+    number: usize,
+    /// The bytes and the size read from them.
+    image: Image,
 }
 
 impl App {
@@ -287,6 +311,9 @@ impl App {
             drafts: std::collections::BTreeMap::new(),
             tools_expanded: false,
             pastes: Vec::new(),
+            images: Vec::new(),
+            attach_serial: 0,
+            turn_images: Vec::new(),
             clipboard: !clipboard_disabled(),
             spinner: 0,
             frames: FrameStats::new(),
@@ -631,6 +658,16 @@ impl App {
         if self.modal.is_some() || self.transcript_overlay.is_some() {
             return;
         }
+        // A dragged file arrives as its path in a paste. When every line names
+        // an image, attach them; anything else stays text.
+        if let Some(images) = image_paths(text) {
+            for image in images {
+                self.attach(image);
+            }
+            self.history.reset();
+            self.refresh_completion();
+            return;
+        }
         if text.chars().count() > PASTE_LIMIT_CHARS || text.lines().count() > PASTE_LIMIT_LINES {
             self.pastes.push(text.to_owned());
             let chip = paste_chip(self.pastes.len(), text);
@@ -640,6 +677,81 @@ impl App {
         }
         self.history.reset();
         self.refresh_completion();
+    }
+
+    /// Attach one image and put its chip where the caret is.
+    fn attach(&mut self, image: Image) {
+        if self.images.len() >= attach::MAX_IMAGES {
+            self.transcript.push_notice(format!(
+                "a prompt carries at most {} images",
+                attach::MAX_IMAGES
+            ));
+            return;
+        }
+        self.attach_serial += 1;
+        let number = self.attach_serial;
+        let chip = image_chip(number, &image.name);
+        self.composer.insert_str(&chip);
+        self.history.reset();
+        self.refresh_completion();
+        self.images.push(Attached { number, image });
+    }
+
+    /// Read the clipboard and attach what it holds, or say what to do instead.
+    fn paste_image(&mut self) {
+        match attach::clipboard_image() {
+            Ok(bytes) => match Image::from_bytes("clipboard", bytes) {
+                Ok(image) => self.attach(image),
+                Err(error) => self.transcript.push_notice(error.to_string()),
+            },
+            Err(error) => self.transcript.push_notice(error.to_string()),
+        }
+    }
+
+    /// The images whose chip still sits in the draft, handed over and forgotten.
+    ///
+    /// A chip edited away drops its image, so what is sent is what the person
+    /// can read. A chip that survives stays in the text as a label beside the
+    /// bytes it names.
+    fn take_images(&mut self, text: &str) -> Vec<Image> {
+        let attached = std::mem::take(&mut self.images);
+        let mut kept = Vec::new();
+        for entry in attached {
+            if text.contains(&image_chip(entry.number, &entry.image.name)) {
+                kept.push(entry.image);
+            }
+        }
+        kept
+    }
+
+    /// One line describing every attachment, or `None` when there are none.
+    #[must_use]
+    pub fn attachment_line(&self) -> Option<String> {
+        if self.images.is_empty() {
+            return None;
+        }
+        let parts: Vec<String> = self
+            .images
+            .iter()
+            .map(|entry| {
+                let image = &entry.image;
+                format!(
+                    "{}  {}×{} {}  {}",
+                    image.name,
+                    image.width,
+                    image.height,
+                    image.media_type.extension(),
+                    human_bytes(image.byte_size())
+                )
+            })
+            .collect();
+        Some(parts.join("  ·  "))
+    }
+
+    /// Rows the attachment line needs above the composer.
+    #[must_use]
+    pub fn attachment_height(&self) -> u16 {
+        u16::from(!self.images.is_empty())
     }
 
     /// Switch the marker registry.
@@ -1069,6 +1181,10 @@ impl App {
                 let mode = self.status.mode.cycle();
                 self.status.mode = mode;
                 Some(Command::Mode(mode))
+            }
+            Action::AttachImage => {
+                self.paste_image();
+                None
             }
             _ => None,
         }
@@ -1538,7 +1654,7 @@ impl App {
         self.persist_turn();
         if self.status.turn == TurnState::Idle {
             if let Some(prompt) = self.queued.pop_front() {
-                return Some(self.begin_turn(prompt));
+                return Some(self.begin_turn(prompt, Vec::new()));
             }
         }
         None
@@ -1596,6 +1712,7 @@ impl App {
         if !self.composer.is_empty() {
             self.composer.clear();
             self.pastes.clear();
+            self.images.clear();
             self.history.reset();
             self.last_escape = None;
             return None;
@@ -1681,10 +1798,24 @@ impl App {
             return self.slash(&text);
         }
         if self.status.turn.is_busy() {
+            if self.has_attached(&text) {
+                self.transcript.push_notice(
+                    "an attached image waits for the running turn; press enter again when it ends",
+                );
+                return None;
+            }
             return self.queue(text);
         }
         self.history.record(&text);
-        Some(self.begin_turn(text))
+        let images = self.take_images(&text);
+        Some(self.begin_turn(text, images))
+    }
+
+    /// Whether any attached image still has its chip in the draft.
+    fn has_attached(&self, text: &str) -> bool {
+        self.images
+            .iter()
+            .any(|entry| text.contains(&image_chip(entry.number, &entry.image.name)))
     }
 
     /// Put collapsed pastes back into the draft, in the order their chips sit.
@@ -1824,8 +1955,9 @@ impl App {
     }
 
     /// Record a prompt as the turn in flight and hand it to the host.
-    fn begin_turn(&mut self, text: String) -> Command {
+    fn begin_turn(&mut self, text: String, images: Vec<Image>) -> Command {
         self.composer.clear();
+        self.images.clear();
         self.last_escape = None;
         self.turn_start = Some(self.transcript.rows().len());
         self.turn_files.clear();
@@ -1834,7 +1966,12 @@ impl App {
         self.scroll.reset();
         self.status.turn = TurnState::Working;
         self.spinner = 0;
-        Command::Submit(text)
+        self.turn_images = images.clone();
+        if images.is_empty() {
+            Command::Submit(text)
+        } else {
+            Command::SubmitImages { text, images }
+        }
     }
 
     /// The rest of an earlier prompt, when the draft is the start of one.
@@ -1965,6 +2102,7 @@ impl App {
         let key = self.draft_key();
         let text = self.drafts.get(&key).cloned().unwrap_or_default();
         self.pastes.clear();
+        self.images.clear();
         self.set_draft(&text);
         self.history.reset();
     }
@@ -2199,6 +2337,22 @@ impl App {
                 self.transcript.push_notice(line);
                 None
             }
+            SlashCommand::Image(argument) => {
+                match argument {
+                    Some(path) => match attach::from_path(Path::new(&path)) {
+                        Ok(image) => self.attach(image),
+                        Err(error) => self.transcript.push_notice(error.to_string()),
+                    },
+                    None => {
+                        let line = self.attachment_line().unwrap_or_else(|| {
+                            "no images attached; try /image <path>, paste one, or drag a file in"
+                                .to_owned()
+                        });
+                        self.transcript.push_notice(line);
+                    }
+                }
+                None
+            }
             SlashCommand::Mcp => {
                 self.list_mcp();
                 None
@@ -2323,6 +2477,8 @@ impl App {
         }
         self.transcript.clear();
         self.pastes.clear();
+        self.images.clear();
+        self.attach_serial = 0;
         self.scroll.reset();
         self.turn_start = None;
         self.queued.clear();
@@ -2465,7 +2621,7 @@ impl App {
             Ok(messages) => {
                 self.transcript.clear();
                 for message in &messages {
-                    self.replay(&message.role, &message.content);
+                    self.replay(&message.role, &message.content, &message.images);
                 }
                 let count = messages.len();
                 self.transcript.push_notice(format!(
@@ -2593,6 +2749,8 @@ impl App {
             Ok(()) if current => {
                 self.transcript.clear();
                 self.pastes.clear();
+                self.images.clear();
+                self.attach_serial = 0;
                 self.scroll.reset();
                 self.turn_start = None;
                 self.queued.clear();
@@ -2928,13 +3086,23 @@ impl App {
         };
         let mut failure = None;
         let mut saved = false;
+        let images = std::mem::take(&mut self.turn_images);
+        let mut attached = false;
         {
             let rows = self.transcript.rows();
             for row in rows.iter().skip(start) {
                 let Some((role, content)) = persisted(row) else {
                     continue;
                 };
-                match store.append(session, role, &content) {
+                // The prompt row carries the images; every other row of the
+                // turn is text.
+                let payload: &[Image] = if role == "user" && !attached {
+                    attached = true;
+                    &images
+                } else {
+                    &[]
+                };
+                match store.append_with_images(session, role, &content, payload) {
                     Ok(_) => saved = true,
                     Err(error) => {
                         failure = Some(error.to_string());
@@ -2953,9 +3121,22 @@ impl App {
     }
 
     /// Rebuild one stored message into the view.
-    fn replay(&mut self, role: &str, content: &str) {
+    ///
+    /// A prompt whose images were stored says so when their files have since
+    /// gone: the chip stays in the text, but the bytes cannot be shown again and
+    /// the row should not pretend otherwise.
+    fn replay(&mut self, role: &str, content: &str, images: &[SavedImage]) {
         match role {
-            "user" => self.transcript.push_user(content),
+            "user" => {
+                self.transcript.push_user(content);
+                let missing = self.missing_media(images);
+                if missing > 0 {
+                    self.transcript.push_notice(format!(
+                        "{missing} attached image{} no longer on disk; reopen the prompt from its file",
+                        if missing == 1 { " is" } else { "s are" }
+                    ));
+                }
+            }
             "assistant" => {
                 self.transcript.push_assistant(content);
                 self.transcript.end_stream();
@@ -2975,6 +3156,20 @@ impl App {
             "error" => self.transcript.push_error(content),
             other => self.transcript.push_notice(format!("{other}: {content}")),
         }
+    }
+
+    /// How many of a row's images are no longer readable from the media store.
+    fn missing_media(&self, images: &[SavedImage]) -> usize {
+        if images.is_empty() {
+            return 0;
+        }
+        let Some(dir) = self.sessions.as_ref().and_then(SessionStore::media_dir) else {
+            return 0;
+        };
+        images
+            .iter()
+            .filter(|image| SessionStore::image(&dir, image).is_none())
+            .count()
     }
 }
 
@@ -3028,6 +3223,42 @@ fn shell_arguments(command: &str) -> String {
 fn paste_chip(number: usize, text: &str) -> String {
     let lines = text.lines().count().max(1);
     format!("[pasted #{number}, {}]", plural(lines, "line"))
+}
+
+/// The chip that stands in for an attached image in the composer.
+fn image_chip(number: usize, name: &str) -> String {
+    format!("[image #{number}: {name}]")
+}
+
+/// Every line of a paste as an image, when every line names one.
+///
+/// A single path with spaces, a quoted path, a `file://` URL and a stack of
+/// dropped files all pass; anything that is not an image file fails whole, so a
+/// paste of ordinary text is never half-attached.
+fn image_paths(text: &str) -> Option<Vec<Image>> {
+    let mut images = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            return None;
+        }
+        images.push(attach::from_path(Path::new(line)).ok()?);
+    }
+    (!images.is_empty()).then_some(images)
+}
+
+/// A byte count in the unit a person reads it in.
+fn human_bytes(bytes: usize) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    let amount = bytes as f64;
+    if amount >= MB {
+        format!("{:.1} MB", amount / MB)
+    } else if amount >= KB {
+        format!("{:.0} kB", amount / KB)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 fn plural(count: usize, noun: &str) -> String {
@@ -5037,6 +5268,44 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_image_turn_stores_the_bytes_beside_the_row() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = app();
+        app.attach_sessions(store(&temp));
+        let id = app.sessions.as_ref().expect("store").list().expect("list")[0]
+            .id
+            .clone();
+        let path = image_file(&temp, "shot.png");
+
+        app.handle_paste(path.to_str().expect("utf8 path"));
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            Some(Command::SubmitImages { .. })
+        ));
+        app.apply(AgentEvent::Text("I see it.".to_owned()));
+        assert_eq!(app.finish(Ok(outcome())), None);
+
+        let messages = app
+            .sessions
+            .as_ref()
+            .expect("store")
+            .load(&id)
+            .expect("load");
+        assert_eq!(messages[0].images.len(), 1, "the prompt row keeps it");
+        assert_eq!(messages[0].content, "[image #1: shot.png]");
+        let dir = app
+            .sessions
+            .as_ref()
+            .expect("store")
+            .media_dir()
+            .expect("media dir");
+        assert!(
+            SessionStore::image(&dir, &messages[0].images[0]).is_some(),
+            "the bytes are readable back"
+        );
+    }
+
+    #[test]
     fn a_typing_run_undoes_with_one_key_and_redo_brings_it_back() {
         let mut app = app();
         type_text(&mut app, "fix the");
@@ -5107,6 +5376,134 @@ mod tests {
         type_text(&mut app, &format!("/resume {first}"));
         assert_eq!(press(&mut app, KeyCode::Enter), None);
         assert!(app.composer.is_empty(), "whitespace is not a draft");
+    }
+
+    /// A 2×1 PNG: signature and IHDR. [`Image`] reads the header only.
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&width.to_be_bytes());
+        bytes.extend_from_slice(&height.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        bytes
+    }
+
+    fn image_file(dir: &tempfile::TempDir, name: &str) -> PathBuf {
+        let path = dir.path().join(name);
+        std::fs::write(&path, png(2, 1)).expect("write a png");
+        path
+    }
+
+    #[test]
+    fn a_paste_that_is_one_image_path_becomes_an_attachment() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = image_file(&dir, "shot.png");
+        let mut app = app();
+        app.handle_paste(path.to_str().expect("utf8 path"));
+        assert_eq!(app.composer.text(), "[image #1: shot.png]");
+        match press(&mut app, KeyCode::Enter) {
+            Some(Command::SubmitImages { text, images }) => {
+                assert_eq!(text, "[image #1: shot.png]");
+                assert_eq!(images.len(), 1);
+                assert_eq!((images[0].width, images[0].height), (2, 1));
+            }
+            other => panic!("expected an image turn, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_paste_of_two_image_paths_attaches_both() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = image_file(&dir, "a.png");
+        let second = image_file(&dir, "b.png");
+        let mut app = app();
+        app.handle_paste(&format!("{}\n{}", first.display(), second.display()));
+        assert_eq!(app.composer.text(), "[image #1: a.png][image #2: b.png]");
+        match press(&mut app, KeyCode::Enter) {
+            Some(Command::SubmitImages { images, .. }) => assert_eq!(images.len(), 2),
+            other => panic!("expected two images, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_paste_of_a_text_path_stays_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("notes.txt");
+        std::fs::write(&path, b"hello").expect("write");
+        let mut app = app();
+        app.handle_paste(path.to_str().expect("utf8 path"));
+        assert_eq!(app.composer.text(), path.to_str().expect("utf8 path"));
+        assert!(app.images.is_empty());
+    }
+
+    #[test]
+    fn a_paste_mixing_an_image_and_a_sentence_stays_text() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = image_file(&dir, "shot.png");
+        let mut app = app();
+        app.handle_paste(&format!("look at {}\nand this too", path.display()));
+        assert!(app.images.is_empty());
+        assert!(app.composer.text().starts_with("look at "));
+    }
+
+    #[test]
+    fn deleting_half_of_a_chip_drops_its_image() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = image_file(&dir, "shot.png");
+        let mut app = app();
+        app.handle_paste(path.to_str().expect("utf8 path"));
+        app.set_draft("[image #1: sh");
+        match press(&mut app, KeyCode::Enter) {
+            Some(Command::Submit(text)) => assert_eq!(text, "[image #1: sh"),
+            other => panic!("expected text only, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_image_line_names_each_attachment() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = image_file(&dir, "shot.png");
+        let mut app = app();
+        app.handle_paste(path.to_str().expect("utf8 path"));
+        assert_eq!(
+            app.attachment_line(),
+            Some(format!("shot.png  2×1 png  {} B", png(2, 1).len()))
+        );
+    }
+
+    #[test]
+    fn the_image_command_attaches_and_then_lists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = image_file(&dir, "hero.png");
+        let mut app = app();
+        type_text(&mut app, &format!("/image {}", path.display()));
+        stroke(&mut app, KeyCode::Enter);
+        assert_eq!(app.composer.text(), "[image #1: hero.png]");
+        app.set_draft("");
+        type_text(&mut app, "/image");
+        stroke(&mut app, KeyCode::Enter);
+        let notice = app
+            .transcript
+            .rows()
+            .last()
+            .expect("a notice row")
+            .text
+            .clone();
+        assert!(notice.contains("hero.png  "), "{notice}");
+    }
+
+    #[test]
+    fn clearing_the_draft_forgets_its_images() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = image_file(&dir, "shot.png");
+        let mut app = app();
+        app.handle_paste(path.to_str().expect("utf8 path"));
+        assert!(app.attachment_line().is_some());
+        stroke(&mut app, KeyCode::Esc);
+        assert!(app.composer.is_empty());
+        assert!(app.images.is_empty());
+        assert_eq!(app.attachment_height(), 0);
     }
 
     #[test]

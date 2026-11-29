@@ -204,8 +204,14 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
                 WorkerEvent::Finished(result) => {
                     reply = None;
                     question_reply = None;
-                    if let Some(Command::Submit(prompt)) = app.finish(result) {
-                        worker.submit(prompt);
+                    match app.finish(result) {
+                        Some(Command::Submit(prompt)) => {
+                            worker.submit(prompt);
+                        }
+                        Some(Command::SubmitImages { text, images }) => {
+                            worker.submit_with_images(text, images);
+                        }
+                        _ => {}
                     }
                 }
                 WorkerEvent::Audit(audit) => {
@@ -268,6 +274,9 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
             Event::Key(key) if key.kind != KeyEventKind::Release => match app.handle_key(key) {
                 Some(Command::Submit(prompt)) => {
                     worker.submit(prompt);
+                }
+                Some(Command::SubmitImages { text, images }) => {
+                    worker.submit_with_images(text, images);
                 }
                 Some(Command::Steer(text)) => {
                     worker.steer(text);

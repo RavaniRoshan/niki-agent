@@ -3,7 +3,7 @@
 
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
-use niki_agent::{Agent, AgentConfig, audit_context};
+use niki_agent::{Agent, AgentConfig, audit_context, estimate_tokens};
 use niki_provider::{ChatRequest, Message, Provider, ProviderError, StreamEvent};
 use niki_tools::{Registry, Tool, ToolContext, ToolError, ToolOutput};
 use serde_json::{Value, json};
@@ -154,4 +154,31 @@ fn the_agent_audits_the_registry_it_dispatches_through() {
     assert_eq!(agent.context_audit().tool_count, 12);
     assert_eq!(agent.context_audit().system_tokens, 2);
     assert_eq!(agent.context_audit().message_tokens, 0);
+}
+
+/// A 2×1 PNG, which costs the 85-token floor.
+fn png_2x1() -> niki_provider::Image {
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&2u32.to_be_bytes());
+    bytes.extend_from_slice(&1u32.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+    niki_provider::Image::from_bytes("shot.png", bytes).expect("png")
+}
+
+#[test]
+fn an_image_costs_the_area_rule_on_top_of_the_text() {
+    let text_only = estimate_tokens(&[Message::user("abcd")]);
+    let with_image = estimate_tokens(&[Message::user_with_images("abcd", vec![png_2x1()])]);
+    assert_eq!(with_image - text_only, 85);
+}
+
+#[test]
+fn a_text_only_message_costs_what_it_always_did() {
+    assert_eq!(
+        estimate_tokens(&[Message::user("abcd")]),
+        1,
+        "four characters, one token"
+    );
 }
