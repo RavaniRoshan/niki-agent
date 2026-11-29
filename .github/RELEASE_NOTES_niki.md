@@ -41,6 +41,24 @@ No key is needed to look around — `niki` boots to a working composer.
 
 The full guides are at **<https://niki-docs.vercel.app>**.
 
+## What changed in 2.9.0
+
+**A prompt can carry an image.** Paste a screenshot with `Ctrl+V`, drag a file
+in, paste its path, or name it with `/image <path>`; from a script,
+`niki -n "…" --image shot.png` does the same thing. The composer shows where
+each image sits, and a line above it names the type and size before you send.
+
+**The tools can look at what they made.** `read_file` on an image returns the
+image itself instead of decoding the bytes as text, so the model can inspect a
+screenshot or a rendered chart it just wrote and fix what it sees.
+
+PNG, JPEG, GIF and WebP are accepted, up to 20 per prompt at 5 MB each. The
+type is read from the bytes, so a misnamed file is still sent correctly. A model
+that cannot read images says so in one line — naming the model and the fix —
+and the conversation continues; nothing is lost. Editors that speak the Agent
+Client Protocol can send an image block in a prompt, and a resumed session
+draws its earlier images again from the session's own media directory.
+
 ## What changed in 2.8.0
 
 **Niki updates itself.** `niki update` reads the newest release, checks this
