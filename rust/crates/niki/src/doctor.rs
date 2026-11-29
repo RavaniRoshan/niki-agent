@@ -299,9 +299,10 @@ fn version_line() -> Line {
 fn config_line(inputs: &Inputs) -> Line {
     let path = inputs.config_path.display();
     match &inputs.config {
-        ConfigState::Loaded(_) => {
-            Line::new(Level::Ok, "config", format!("{path} exists and parses"))
-        }
+        ConfigState::Loaded(config) => match niki_tui::Keymap::with_overrides(&config.keys) {
+            Ok(_) => Line::new(Level::Ok, "config", format!("{path} exists and parses")),
+            Err(error) => Line::new(Level::Fail, "config", error.to_string()),
+        },
         ConfigState::Missing => Line::new(
             Level::Warn,
             "config",

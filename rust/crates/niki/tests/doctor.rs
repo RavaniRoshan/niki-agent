@@ -1,6 +1,7 @@
 //! `niki doctor` end to end: no terminal, a temp `NIKI_HOME`, and exit codes
 //! that tell a usable install from a broken one.
 
+use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -127,6 +128,35 @@ fn a_missing_config_warns_and_a_builtin_provider_still_installs() {
     assert!(
         text.contains("ok   credential: anthropic: ANTHROPIC_API_KEY is set"),
         "{text}"
+    );
+}
+
+#[test]
+fn a_bad_keys_table_fails_the_config_check() {
+    let home = tempfile::tempdir().expect("home");
+    let workspace = tempfile::tempdir().expect("workspace");
+    write_config(home.path());
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(home.path().join("config.toml"))
+        .expect("open")
+        .write_all(b"\n[keys]\nf2 = \"teleport\"\n")
+        .expect("append");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_niki"))
+        .arg("doctor")
+        .arg("--root")
+        .arg(workspace.path())
+        .env("NIKI_HOME", home.path())
+        .env("NIKI_DOCTOR_KEY", "doctor-secret-value")
+        .output()
+        .expect("run niki doctor");
+
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    assert!(
+        stdout(&output).contains("unknown action `teleport`"),
+        "{}",
+        stdout(&output)
     );
 }
 

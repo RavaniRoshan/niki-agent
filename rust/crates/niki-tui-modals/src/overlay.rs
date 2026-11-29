@@ -5,7 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
 use crate::approval::{ApprovalModal, ellipsize};
-use crate::help::{HelpOverlay, ShortcutGroup};
+use crate::help::HelpOverlay;
 use crate::model::ModelPicker;
 use crate::question::{QuestionModal, QuestionRow};
 use crate::settings::SettingsModal;
@@ -442,7 +442,21 @@ pub(crate) fn help(
 ) {
     let width = usize::from(area.width.min(HELP_WIDTH).saturating_sub(2));
     let mut lines: Vec<Line> = vec![Line::default()];
-    lines.extend(column_lines(HelpOverlay::groups(), width, palette));
+    for (chord, text) in modal.rows() {
+        lines.push(binding_line(chord, text, width, palette, glyphs));
+    }
+    let composer: Vec<(&str, &str)> = HelpOverlay::composer_entries()
+        .iter()
+        .copied()
+        .filter(|(chord, _)| !modal.rows().iter().any(|(live, _)| live == chord))
+        .collect();
+    if !composer.is_empty() {
+        lines.push(Line::default());
+        lines.push(Line::from(Span::styled("Composer", palette.accent_style())));
+        for (chord, text) in composer {
+            lines.push(binding_line(chord, text, width, palette, glyphs));
+        }
+    }
     lines.push(Line::default());
     lines.push(Line::from(Span::styled("Commands", palette.accent_style())));
     for (name, summary) in HelpOverlay::command_entries() {
@@ -464,96 +478,29 @@ pub(crate) fn help(
     );
 }
 
-/// The columns a gap of four cells separates.
-const COLUMN_GAP: usize = 4;
-
-/// The groups as columns: three when they fit, then two, then one.
-///
-/// The narrow fallbacks matter more than they look. At 80 columns a terminal is
-/// wide enough for three, at 60 only two, and over ssh on a phone one — and in
-/// every case the reader should see whole chords rather than a truncated one.
-fn column_lines(groups: &[ShortcutGroup], width: usize, palette: &Palette) -> Vec<Line<'static>> {
-    let columns: Vec<(Vec<Line<'static>>, usize)> = groups
-        .iter()
-        .map(|group| {
-            let key_width = group
-                .entries
-                .iter()
-                .map(|(key, _)| niki_render::display_width(key))
-                .max()
-                .unwrap_or(0);
-            let action_width = group
-                .entries
-                .iter()
-                .map(|(_, action)| niki_render::display_width(action))
-                .max()
-                .unwrap_or(0);
-            let mut lines = vec![Line::from(Span::styled(
-                group.title,
-                palette.accent_style(),
-            ))];
-            for (key, action) in group.entries {
-                let padding = key_width.saturating_sub(niki_render::display_width(key)) + 2;
-                lines.push(Line::from(vec![
-                    Span::styled((*key).to_owned(), palette.body_style()),
-                    Span::raw(" ".repeat(padding)),
-                    Span::styled(*action, palette.muted_style()),
-                ]));
-            }
-            (lines, key_width + 2 + action_width)
-        })
-        .collect();
-
-    let fitted: Vec<(Vec<Line<'static>>, usize)> = columns;
-    let total: usize = fitted.iter().map(|(_, width)| *width).sum();
-    if fitted.len() == 3 && total + COLUMN_GAP * 2 <= width {
-        return side_by_side(&fitted);
-    }
-    if fitted.len() == 3 && width >= 40 {
-        let right_width = fitted[1].1.max(fitted[2].1);
-        if fitted[0].1 + COLUMN_GAP + right_width <= width {
-            let mut right = fitted[1].0.clone();
-            right.push(Line::default());
-            right.extend(fitted[2].0.clone());
-            return side_by_side(&[(fitted[0].0.clone(), fitted[0].1), (right, right_width)]);
-        }
-    }
-    let mut stacked = Vec::new();
-    for (index, (lines, _)) in fitted.iter().enumerate() {
-        if index > 0 {
-            stacked.push(Line::default());
-        }
-        stacked.extend(lines.clone());
-    }
-    stacked
-}
-
-fn side_by_side(columns: &[(Vec<Line<'static>>, usize)]) -> Vec<Line<'static>> {
-    let height = columns
-        .iter()
-        .map(|(lines, _)| lines.len())
-        .max()
-        .unwrap_or(0);
-    (0..height)
-        .map(|row| {
-            let mut line = Line::default();
-            for (column, (lines, width)) in columns.iter().enumerate() {
-                let entry = lines.get(row).cloned().unwrap_or_default();
-                let used: usize = entry
-                    .spans
-                    .iter()
-                    .map(|span| niki_render::display_width(&span.content))
-                    .sum();
-                line.extend(entry.spans);
-                if column + 1 < columns.len() {
-                    line.push_span(ratatui::text::Span::raw(
-                        " ".repeat(width.saturating_sub(used) + COLUMN_GAP),
-                    ));
-                }
-            }
-            line
-        })
-        .collect()
+/// One `chord  description` row, the chord column padded to a fixed width.
+fn binding_line(
+    chord: &str,
+    text: &str,
+    width: usize,
+    palette: &Palette,
+    glyphs: GlyphMode,
+) -> Line<'static> {
+    const CHORD_COLUMN: usize = 18;
+    let chord_width = niki_render::display_width(chord);
+    let padding = chord_width.max(CHORD_COLUMN) - chord_width;
+    let room = width.saturating_sub(chord_width + padding);
+    let clipped = ellipsize(text, room);
+    let clipped = if glyphs == GlyphMode::Ascii {
+        clipped.replace('\u{2026}', "...")
+    } else {
+        clipped
+    };
+    Line::from(vec![
+        Span::styled(chord.to_owned(), palette.accent_style()),
+        Span::raw(" ".repeat(padding)),
+        Span::styled(clipped, palette.body_style()),
+    ])
 }
 
 pub(crate) fn settings(
@@ -888,23 +835,15 @@ mod tests {
         terminal.backend().buffer().clone()
     }
 
-    fn headings(buffer: &Buffer) -> String {
-        (0..buffer.area.height)
-            .map(|y| row(buffer, y))
-            .find(|line| line.contains("Compose"))
-            .unwrap_or_default()
-    }
-
     #[test]
-    fn the_key_map_folds_from_three_columns_to_one() {
-        for (width, expected) in [(120u16, 3usize), (70, 2), (40, 1)] {
-            let buffer = render_help(width, 40);
-            let header = headings(&buffer);
-            let found = ["Compose", "Session", "Transcript"]
-                .iter()
-                .filter(|needle| header.contains(*needle))
-                .count();
-            assert_eq!(found, expected, "at {width} columns: {header:?}");
+    fn the_key_map_lists_each_chord_with_its_description() {
+        for width in [120u16, 70, 40] {
+            let buffer = render_help(width, 60);
+            let screen = text(&buffer);
+            assert!(screen.contains("Composer"), "at {width}: {screen}");
+            assert!(screen.contains("Commands"), "at {width}: {screen}");
+            assert!(screen.contains("ctrl+d"), "at {width}: {screen}");
+            assert!(screen.contains("Leave the app"), "at {width}: {screen}");
         }
     }
 

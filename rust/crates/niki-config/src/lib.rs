@@ -239,6 +239,11 @@ pub struct Config {
     pub notify: Notify,
     /// `[status_line]`, the program that draws the footer.
     pub status_line: StatusLine,
+    /// `[keys]`, chord to action overrides, stored exactly as written.
+    ///
+    /// Validation lives in `niki_tui::Keymap`; the config crate keeps no
+    /// keyboard types.
+    pub keys: BTreeMap<String, String>,
     /// Provider API keys read from `credentials.toml`, keyed by provider name.
     ///
     /// Filled by [`Config::load`] from the file beside the configuration; an
@@ -421,6 +426,7 @@ struct RawConfig {
     mcp_servers: BTreeMap<String, toml::Value>,
     notify: Notify,
     status_line: StatusLine,
+    keys: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -651,6 +657,7 @@ impl RawConfig {
             mcp_servers,
             notify: self.notify,
             status_line: self.status_line,
+            keys: self.keys,
             credentials: BTreeMap::new(),
         })
     }
@@ -685,6 +692,19 @@ models = ["kimi-k3", "kimi-k2.7-code", "kimi-k2.6"]
             protocol: protocol.map(str::to_owned),
             ..Provider::default()
         }
+    }
+
+    #[test]
+    fn the_keys_table_keeps_its_chords_and_actions() {
+        let config =
+            Config::from_str("[keys]\n\"f2\" = \"sessions\"\n\"ctrl+r\" = \"transcript\"\n")
+                .expect("config");
+        assert_eq!(config.keys.get("f2").map(String::as_str), Some("sessions"));
+        assert_eq!(
+            config.keys.get("ctrl+r").map(String::as_str),
+            Some("transcript")
+        );
+        assert!(Config::default().keys.is_empty());
     }
 
     #[test]

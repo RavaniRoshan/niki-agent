@@ -22,6 +22,7 @@ use niki_render::{DiffTheme, Glyphs};
 use niki_session::{SessionId, SessionStore, Summary};
 use niki_skills::SkillCatalog;
 use niki_tools::{AskRequest, Processes, StopOutcome};
+use niki_tui::{Action, Keymap};
 use niki_tui_modals::{
     ApprovalModal, ConnectModal, ConnectRequest, HelpOverlay, Modal, ModelPicker, Outcome,
     QuestionModal, QuestionReply, Setting, SettingsModal, SettingsState, StatusCard, StatusField,
@@ -156,6 +157,8 @@ pub struct App {
     pub modal: Option<Modal>,
     /// The whole conversation on one screen, opened by `Ctrl+T`.
     pub transcript_overlay: Option<TranscriptOverlay>,
+    /// The chord table the window dispatches through; `[keys]` overrides it.
+    keymap: Keymap,
     /// The models the configuration offers, for `/model`.
     pub models: ModelPicker,
     /// The configuration the session started from, for `/connect`.
@@ -251,6 +254,7 @@ impl App {
             question: None,
             modal: None,
             transcript_overlay: None,
+            keymap: Keymap::standard(),
             models: ModelPicker::default(),
             config: None,
             config_path: None,
@@ -294,6 +298,17 @@ impl App {
     /// Switch palette, which is what `/theme` does.
     pub fn set_palette(&mut self, palette: &'static Palette) {
         self.palette = palette;
+    }
+
+    /// Replace the chord table, as the `[keys]` configuration does.
+    pub fn set_keymap(&mut self, map: Keymap) {
+        self.keymap = map;
+    }
+
+    /// The chord table in use.
+    #[must_use]
+    pub fn keymap(&self) -> &Keymap {
+        &self.keymap
     }
 
     /// Offer these models to the model picker.
@@ -898,16 +913,17 @@ impl App {
     /// command list and the prompt history take the arrows while each is open.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<Command> {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        match key.code {
-            KeyCode::Char('c') if control => {
-                self.cancel();
-                return Some(Command::Cancel);
+        // The cancel and quit chords are fixed: matched here, before any modal
+        // or overlay, so a `[keys]` entry can neither move them nor hide them.
+        if control {
+            let action = match key.code {
+                KeyCode::Char('c') => Some(Action::Cancel),
+                KeyCode::Char('d') => Some(Action::Quit),
+                _ => None,
+            };
+            if let Some(action) = action {
+                return self.perform_action(action);
             }
-            KeyCode::Char('d') if control => {
-                self.queued.clear();
-                return Some(Command::Quit);
-            }
-            _ => {}
         }
         if self.modal.is_some() {
             return self.modal_key(key);
@@ -922,113 +938,138 @@ impl App {
             }
             return None;
         }
-        let command = match key.code {
-            KeyCode::Enter => self.enter(key.modifiers),
-            KeyCode::Esc => self.escape(),
-            KeyCode::Tab if !key.modifiers.contains(KeyModifiers::SHIFT) => self.complete(),
-            KeyCode::Backspace => {
-                self.composer.backspace();
-                self.history.reset();
+        let command = if let Some(action) = self.keymap.action_for(key) {
+            self.perform_action(action)
+        } else {
+            match key.code {
+                KeyCode::Enter => self.enter(key.modifiers),
+                KeyCode::Esc => self.escape(),
+                KeyCode::Tab if !key.modifiers.contains(KeyModifiers::SHIFT) => self.complete(),
+                KeyCode::Backspace => {
+                    self.composer.backspace();
+                    self.history.reset();
+                    None
+                }
+                KeyCode::Delete => {
+                    self.composer.delete();
+                    self.history.reset();
+                    None
+                }
+                KeyCode::Left => {
+                    self.composer.left();
+                    self.history.reset();
+                    None
+                }
+                KeyCode::Right => {
+                    self.composer.right();
+                    self.history.reset();
+                    None
+                }
+                KeyCode::Up => {
+                    self.up();
+                    None
+                }
+                KeyCode::Down => {
+                    self.down();
+                    None
+                }
+                KeyCode::Home => {
+                    self.composer.home();
+                    self.history.reset();
+                    None
+                }
+                KeyCode::End => {
+                    self.composer.end();
+                    self.history.reset();
+                    None
+                }
+                KeyCode::PageUp => {
+                    self.scroll.up(self.page.saturating_sub(1).max(1));
+                    None
+                }
+                KeyCode::PageDown => {
+                    self.scroll.down(self.page.saturating_sub(1).max(1));
+                    None
+                }
+                KeyCode::Char(character) if control && character.eq_ignore_ascii_case(&'z') => {
+                    let redo = character == 'Z' || key.modifiers.contains(KeyModifiers::SHIFT);
+                    let changed = if redo {
+                        self.composer.redo()
+                    } else {
+                        self.composer.undo()
+                    };
+                    self.history.reset();
+                    if !changed {
+                        self.transcript.push_notice(if redo {
+                            "nothing to redo"
+                        } else {
+                            "nothing to undo"
+                        });
+                    }
+                    None
+                }
+                KeyCode::Char('z') if key.modifiers.contains(KeyModifiers::ALT) => {
+                    if !self.composer.redo() {
+                        self.transcript.push_notice("nothing to redo");
+                    }
+                    self.history.reset();
+                    None
+                }
+                KeyCode::Char('?') if self.composer.is_empty() => {
+                    self.open_help();
+                    None
+                }
+                KeyCode::Char(character)
+                    if !control && !key.modifiers.contains(KeyModifiers::ALT) =>
+                {
+                    self.composer.insert_char(character);
+                    self.history.reset();
+                    None
+                }
+                _ => None,
+            }
+        };
+        self.refresh_completion();
+        command
+    }
+
+    /// Run one action from the key table, returning what the host must do.
+    fn perform_action(&mut self, action: Action) -> Option<Command> {
+        match action {
+            Action::Cancel => {
+                self.cancel();
+                Some(Command::Cancel)
+            }
+            Action::Quit => {
+                self.queued.clear();
+                Some(Command::Quit)
+            }
+            Action::NewSession => self.clear_session("/new"),
+            Action::SessionBrowser => {
+                self.open_threads();
                 None
             }
-            KeyCode::Delete => {
-                self.composer.delete();
-                self.history.reset();
+            Action::Transcript => {
+                self.open_transcript();
                 None
             }
-            KeyCode::Left => {
-                self.composer.left();
-                self.history.reset();
+            Action::CopyAnswer => self.copy(),
+            Action::ToggleToolOutput => {
+                self.toggle_tools();
                 None
             }
-            KeyCode::Right => {
-                self.composer.right();
-                self.history.reset();
+            Action::OpenEditor => Some(Command::EditPrompt),
+            Action::Help => {
+                self.open_help();
                 None
             }
-            KeyCode::Up => {
-                self.up();
-                None
-            }
-            KeyCode::Down => {
-                self.down();
-                None
-            }
-            KeyCode::Home => {
-                self.composer.home();
-                self.history.reset();
-                None
-            }
-            KeyCode::End => {
-                self.composer.end();
-                self.history.reset();
-                None
-            }
-            KeyCode::PageUp => {
-                self.scroll.up(self.page.saturating_sub(1).max(1));
-                None
-            }
-            KeyCode::PageDown => {
-                self.scroll.down(self.page.saturating_sub(1).max(1));
-                None
-            }
-            KeyCode::BackTab => {
+            Action::ToggleAutoApprove => {
                 let mode = self.status.mode.cycle();
                 self.status.mode = mode;
                 Some(Command::Mode(mode))
             }
-            KeyCode::Char(character) if control && character.eq_ignore_ascii_case(&'z') => {
-                let redo = character == 'Z' || key.modifiers.contains(KeyModifiers::SHIFT);
-                let changed = if redo {
-                    self.composer.redo()
-                } else {
-                    self.composer.undo()
-                };
-                self.history.reset();
-                if !changed {
-                    self.transcript.push_notice(if redo {
-                        "nothing to redo"
-                    } else {
-                        "nothing to undo"
-                    });
-                }
-                None
-            }
-            KeyCode::Char('z') if key.modifiers.contains(KeyModifiers::ALT) => {
-                if !self.composer.redo() {
-                    self.transcript.push_notice("nothing to redo");
-                }
-                self.history.reset();
-                None
-            }
-            KeyCode::Char('y') if control => self.copy(),
-            KeyCode::Char('e') if control => {
-                self.toggle_tools();
-                None
-            }
-            KeyCode::Char('g') if control => Some(Command::EditPrompt),
-            KeyCode::Char('t') if control => {
-                self.open_transcript();
-                None
-            }
-            KeyCode::Char('n') if control => self.clear_session("/new"),
-            KeyCode::Char('r') if control => {
-                self.open_threads();
-                None
-            }
-            KeyCode::Char('?') if self.composer.is_empty() => {
-                self.open_help();
-                None
-            }
-            KeyCode::Char(character) if !control && !key.modifiers.contains(KeyModifiers::ALT) => {
-                self.composer.insert_char(character);
-                self.history.reset();
-                None
-            }
             _ => None,
-        };
-        self.refresh_completion();
-        command
+        }
     }
 
     /// Switch palette by name, or to the next one when no name is given.
@@ -1101,7 +1142,9 @@ impl App {
 
     /// Open the keymap overlay.
     pub fn open_help(&mut self) {
-        self.modal = Some(Modal::Help(HelpOverlay::new()));
+        self.modal = Some(Modal::Help(HelpOverlay::with_bindings(
+            self.keymap().bindings(),
+        )));
     }
 
     /// Open the status card, or close it when it is already open.
@@ -3002,6 +3045,8 @@ fn diff_theme(palette: &Palette) -> DiffTheme {
 mod tests {
     use super::*;
     use niki_tools::{AskOption, AskRequest};
+    use niki_tui::Keymap;
+    use std::collections::BTreeMap;
 
     fn app() -> App {
         App::new(SessionInfo {
@@ -3283,6 +3328,49 @@ mod tests {
         assert_eq!(press(&mut app, KeyCode::Esc), Some(Command::Cancel));
         app.status.turn = TurnState::Idle;
         assert_eq!(press(&mut app, KeyCode::Esc), None);
+    }
+
+    #[test]
+    fn a_remapped_chord_runs_its_action() {
+        let mut app = app();
+        app.set_keymap(
+            Keymap::with_overrides(&BTreeMap::from([("f2".to_owned(), "new".to_owned())]))
+                .expect("override"),
+        );
+        app.transcript.push_user("before".to_owned());
+        stroke(&mut app, KeyCode::F(2));
+        let screen = app
+            .transcript
+            .rows()
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !screen.contains("before"),
+            "the old view was cleared: {screen}"
+        );
+        assert!(screen.contains("started a fresh session"), "{screen}");
+    }
+
+    #[test]
+    fn a_modal_keeps_the_keys_a_remap_would_take() {
+        let mut app = app();
+        app.open_help();
+        app.set_keymap(
+            Keymap::with_overrides(&BTreeMap::from([("f2".to_owned(), "quit".to_owned())]))
+                .expect("override"),
+        );
+        assert_eq!(press(&mut app, KeyCode::F(2)), None);
+        assert!(app.modal.is_some(), "the help modal still owns the screen");
+    }
+
+    #[test]
+    fn the_composer_still_gets_characters_and_tab() {
+        let mut app = app();
+        type_text(&mut app, "ab");
+        assert_eq!(app.composer.text(), "ab");
+        assert_eq!(press(&mut app, KeyCode::Tab), None);
     }
 
     #[test]
