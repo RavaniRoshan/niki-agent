@@ -16,10 +16,10 @@ An approval card in front of anything that changes your machine.
 </div>
 
 <div align="center">
-  <img src="intro.gif" width="1000" alt="A Niki Agent session: it reads src/lib.rs, asks before rewriting it so backoff caps at three attempts, runs cargo test, reports that both tests pass, then opens the key map">
+  <img src="intro.gif" width="1000" alt="A Niki Agent turn in the terminal: the prompt asks for an underline on the active nav link and then the header tests; Niki reads src/components/header.tsx, stops at an approval card for the edit because the path sits outside the workspace, makes the change, runs the header tests, reports 3 passed in 1.8s, and closes with one line — done, 4s, 1 file changed, 3 tool calls">
 </div>
 
-<p align="center"><sub>Recorded from the shipped binary against a loopback model, with no key and no network. The card in the middle is the approval gate.</sub></p>
+<p align="center"><sub>The whole turn, played back: read before write, the approval card, the edit, the tests, one closing line. The screen is Niki's own interface; the beats are scripted so a single loop carries the story. The card in the middle is the approval gate.</sub></p>
 
 ## What it is
 
