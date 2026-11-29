@@ -22,6 +22,7 @@ export const CHANGELOG: ChangelogRelease[] = [
       {
         "title": "Added",
         "items": [
+          "A run of tool calls folds to its newest three rows with one muted line naming how many are folded and the key that opens the whole conversation. A turn that runs a dozen commands no longer buries its own answer; `Ctrl+E` shows every row again, and nothing is removed either way.",
           "The command list learns. Every command you run is counted under its canonical name (an alias counts for the command it reaches), and among matches of the same quality the ones you actually use come first. The bonus is capped below the gap between two match tiers, so `/doc` still puts `/docs` above `/context-doctor` however often you run the second. Counts live in `~/.niki/usage.json`, capped at 128 names, and an unreadable file costs the stored counts only.",
           "The spinner waits 150 ms before its first frame, so an answer that arrives quickly does not flash a glyph. The busy row and its state word still appear on the first frame; only the animation is held back."
         ]

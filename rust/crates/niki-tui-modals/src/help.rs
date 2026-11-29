@@ -54,6 +54,7 @@ pub const GROUPS: [ShortcutGroup; 3] = [
             ("alt+enter", "New line; steers"),
             ("escape escape", "Restore last prompt"),
             ("ctrl+z", "Undo the draft"),
+            ("ctrl+e", "Show every tool call"),
             ("ctrl+g", "Edit in $EDITOR"),
             ("ctrl+y", "Copy answer"),
         ],

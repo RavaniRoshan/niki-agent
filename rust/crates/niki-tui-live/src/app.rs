@@ -213,6 +213,8 @@ pub struct App {
     completion_closed: Option<String>,
     /// Unsent drafts, by session, so switching away and back keeps them.
     drafts: std::collections::BTreeMap<String, String>,
+    /// Whether every tool row is drawn instead of the newest few.
+    tools_expanded: bool,
     /// Pastes too long for the composer, in the order their chips were placed.
     pastes: Vec<String>,
     /// Whether `Ctrl+Y` may write the clipboard escape.
@@ -274,6 +276,7 @@ impl App {
             completion: None,
             completion_closed: None,
             drafts: std::collections::BTreeMap::new(),
+            tools_expanded: false,
             pastes: Vec::new(),
             clipboard: !clipboard_disabled(),
             spinner: 0,
@@ -995,6 +998,10 @@ impl App {
                 None
             }
             KeyCode::Char('y') if control => self.copy(),
+            KeyCode::Char('e') if control => {
+                self.toggle_tools();
+                None
+            }
             KeyCode::Char('g') if control => Some(Command::EditPrompt),
             KeyCode::Char('t') if control => {
                 self.open_transcript();
@@ -1176,6 +1183,27 @@ impl App {
     /// Open the whole conversation, starting at its newest line.
     pub fn open_transcript(&mut self) {
         self.transcript_overlay = Some(TranscriptOverlay::new());
+    }
+
+    /// Whether the transcript draws every tool row.
+    #[must_use]
+    pub fn tools_expanded(&self) -> bool {
+        self.tools_expanded
+    }
+
+    /// Show every tool row, or go back to the newest few of each run.
+    ///
+    /// Collapsing loses nothing: the rows are still in the transcript and
+    /// `Ctrl+T` opens the whole conversation.
+    pub fn toggle_tools(&mut self) {
+        self.tools_expanded = !self.tools_expanded;
+        let notice = if self.tools_expanded {
+            "showing every tool call"
+        } else {
+            "collapsing long tool runs; ctrl+e shows all"
+        };
+        self.transcript.push_notice(notice);
+        self.scroll.reset();
     }
 
     /// Open the model picker over the configured models.

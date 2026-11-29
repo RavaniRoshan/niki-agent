@@ -980,3 +980,29 @@ fn a_tiny_screen_still_draws_a_failed_summary() {
     let screen = text(&buffer);
     assert!(screen.contains("fail"), "{screen}");
 }
+
+#[test]
+fn a_long_tool_run_collapses_to_its_newest_rows_until_ctrl_e() {
+    let mut app = app();
+    for step in 1..=6 {
+        app.apply(AgentEvent::ToolStart {
+            name: "shell".to_owned(),
+            arguments: format!("{{\"command\":\"step {step}\"}}"),
+        });
+        app.apply(AgentEvent::ToolEnd {
+            name: "shell".to_owned(),
+            output: format!("done {step}"),
+            is_error: false,
+        });
+    }
+
+    let screen = text(&render(&mut app, 60, 40));
+    assert!(screen.contains("9 earlier tool calls"), "{screen}");
+    assert!(screen.contains("step 6"), "the newest call stays: {screen}");
+    assert!(!screen.contains("step 1"), "the oldest is folded: {screen}");
+
+    let _ = app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL));
+    let screen = text(&render(&mut app, 60, 40));
+    assert!(!screen.contains("earlier tool calls"), "{screen}");
+    assert!(screen.contains("step 1"), "the whole run is back: {screen}");
+}

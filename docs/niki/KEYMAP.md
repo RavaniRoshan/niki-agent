@@ -19,6 +19,7 @@ These apply when no dialog is open.
 | `Esc` | Close the command list first; then clear a non-empty draft; with an empty draft, stop the running turn. A second `Esc` within two seconds of the first restores the last prompt. |
 | `Ctrl+C` | Close an open dialog and stop the running turn. It does not leave the app. |
 | `Ctrl+D` | Leave the app. |
+| `Ctrl+E` | Show every tool row in the transcript, or fold each run of more than three back to its newest three. Nothing is lost either way: the rows stay in the conversation and `Ctrl+T` opens all of it. |
 | `Ctrl+G` | Open the draft in `$VISUAL`, then `$EDITOR`, then `vi` (`notepad` on Windows). What you save replaces the draft. |
 | `Ctrl+N` | Start a fresh session in place: clears the transcript and the queue, and asks for approvals again. |
 | `Ctrl+R` | Open the session browser, the same list `/threads` draws. |
