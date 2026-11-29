@@ -6,7 +6,7 @@ All notable changes to Niki Agent are recorded here. The format follows
 
 The product is a single Rust binary, distributed as one archive per platform.
 
-## [Unreleased]
+## [2.6.0] - 2026-11-29
 
 ### Added
 
@@ -335,7 +335,8 @@ The product is a single Rust binary, distributed as one archive per platform.
 - Install-time dependencies beyond the binary itself. Existing `~/.niki`
   configuration, sessions, and skills are kept.
 
-[Unreleased]: https://github.com/RavaniRoshan/niki-agent/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/RavaniRoshan/niki-agent/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.2.0...v2.3.0

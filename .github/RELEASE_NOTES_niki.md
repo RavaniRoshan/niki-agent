@@ -41,6 +41,24 @@ No key is needed to look around — `niki` boots to a working composer.
 
 The full guides are at **<https://niki-docs.vercel.app>**.
 
+## What changed in 2.6.0
+
+**A long run of tool calls folds out of the answer's way.** A turn that runs a
+dozen commands now keeps its newest three tool rows and folds the rest behind
+one muted line that says how many are hidden. `Ctrl+E` shows every row again —
+nothing is deleted either way, and `Ctrl+T` still opens the whole conversation.
+
+**A fast answer paints once per frame.** Text that arrives between repaints is
+merged before it is drawn, so a streaming answer no longer costs one full
+redraw per token. The worker's event channel is bounded at 1,024 messages, so a
+burst of output waits for the screen instead of growing memory without limit.
+Order is unchanged: only text that arrived back to back is joined.
+
+**The screen can be measured.** `/debug` prints the loop's own counters — mean
+and last frame draw time over the newest 32 frames, the events folded into the
+last frame, transcript rows, turn state and the context estimate. Every line is
+a number the loop measured; nothing is estimated.
+
 ## What changed in 2.5.0
 
 **A list that finds the command you meant.** Every list that answers a partial
