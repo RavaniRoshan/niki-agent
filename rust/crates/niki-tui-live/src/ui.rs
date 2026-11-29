@@ -496,7 +496,7 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) -> Option<Positio
     let indent = " ".repeat(prefix);
     let rows = usize::from(inner.height);
     let (visible, offset) = app.composer.window(rows);
-    let lines: Vec<Line<'static>> = if app.composer.is_empty() {
+    let mut lines: Vec<Line<'static>> = if app.composer.is_empty() {
         vec![Line::from(vec![
             Span::styled(format!("{mark} "), palette.accent_style()),
             Span::styled(PLACEHOLDER, palette.muted_style()),
@@ -518,6 +518,13 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) -> Option<Positio
             })
             .collect()
     };
+    if app.composer.line_count() == 1 {
+        if let Some(suffix) = app.inline_suggestion() {
+            if let Some(line) = lines.first_mut() {
+                line.spans.push(Span::styled(suffix, palette.muted_style()));
+            }
+        }
+    }
     frame.render_widget(Paragraph::new(lines), inner);
 
     let (row, column) = app.composer.row_col();
