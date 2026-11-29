@@ -72,6 +72,35 @@ fn type_text(app: &mut App, text: &str) {
     }
 }
 
+fn seeded(prompts: &[&str]) -> App {
+    let mut app = app();
+    let mut history = niki_tui_live::History::default();
+    for prompt in prompts {
+        let _ = history.record(prompt);
+    }
+    app.attach_history(history);
+    app
+}
+
+#[test]
+fn a_history_suggestion_is_drawn_after_the_draft_in_the_muted_style() {
+    let mut app = seeded(&["run the workspace tests twice"]);
+    type_text(&mut app, "run the work");
+    let screen = text(&render(&mut app, 80, 20));
+    let row = screen
+        .lines()
+        .find(|line| line.contains("run the work"))
+        .expect("the composer row");
+    assert!(row.contains("run the workspace tests twice"), "{row}");
+
+    type_text(&mut app, "x");
+    let after = text(&render(&mut app, 80, 20));
+    assert!(
+        !after.contains("space tests twice"),
+        "the stale ghost must not survive one more key: {after}"
+    );
+}
+
 #[test]
 fn the_composer_rule_sits_above_the_two_line_footer() {
     let mut app = app();

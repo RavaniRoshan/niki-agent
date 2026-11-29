@@ -18,6 +18,9 @@ pub struct History {
     path: Option<PathBuf>,
 }
 
+/// The longest remainder the composer will suggest as ghost text.
+const MAX_SUGGESTION: usize = 160;
+
 impl History {
     /// Open the history at `path`, reading what earlier launches recorded.
     ///
@@ -51,6 +54,28 @@ impl History {
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
+    }
+
+    /// The rest of the newest single-line prompt that begins with `draft`.
+    ///
+    /// `None` for an empty or multi-line draft, while the arrows are walking
+    /// history, when no entry extends the draft, or when the remainder is
+    /// longer than [`MAX_SUGGESTION`] characters.
+    #[must_use]
+    pub fn suffix_for(&self, draft: &str) -> Option<String> {
+        if draft.is_empty() || draft.contains('\n') || self.is_browsing() {
+            return None;
+        }
+        self.entries.iter().rev().find_map(|entry| {
+            if entry.contains('\n') {
+                return None;
+            }
+            let suffix = entry.strip_prefix(draft)?;
+            if suffix.is_empty() || suffix.chars().count() > MAX_SUGGESTION {
+                return None;
+            }
+            Some(suffix.to_owned())
+        })
     }
 
     /// Every recorded prompt, newest last.
@@ -168,6 +193,67 @@ fn non_empty(value: Option<OsString>) -> Option<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_suggestion_is_the_rest_of_the_newest_matching_prompt() {
+        let mut history = History::default();
+        let _ = history.record("say hello world");
+        let _ = history.record("say hello again");
+        assert_eq!(
+            history.suffix_for("say hel").as_deref(),
+            Some("lo again"),
+            "newest first"
+        );
+        assert_eq!(
+            history.suffix_for("say hello again"),
+            None,
+            "already complete"
+        );
+        assert_eq!(history.suffix_for(""), None);
+    }
+
+    #[test]
+    fn a_match_must_begin_at_the_start_and_stay_on_one_line() {
+        let mut history = History::default();
+        let _ = history.record("first line\nsecond line");
+        let _ = history.record("second line");
+        assert_eq!(history.suffix_for("second").as_deref(), Some(" line"));
+        assert_eq!(
+            history.suffix_for("irst"),
+            None,
+            "a prefix, not a substring"
+        );
+
+        let mut multiline = History::default();
+        let _ = multiline.record("long\nprompt");
+        assert_eq!(multiline.suffix_for("long\n"), None);
+    }
+
+    #[test]
+    fn a_very_long_remainder_is_skipped() {
+        let mut history = History::default();
+        let _ = history.record(&format!("why {}", "x".repeat(200)));
+        assert_eq!(history.suffix_for("why"), None);
+    }
+
+    #[test]
+    fn a_recalled_prompt_suggests_nothing() {
+        let mut history = History::default();
+        let _ = history.record("run the tests");
+        let _ = history.older("");
+        assert!(history.is_browsing());
+        assert_eq!(history.suffix_for("run"), None);
+    }
+
+    #[test]
+    fn unicode_drafts_never_split_a_character() {
+        let mut history = History::default();
+        let _ = history.record("fix the naïve parser");
+        assert_eq!(
+            history.suffix_for("fix the naï").as_deref(),
+            Some("ve parser")
+        );
+    }
 
     #[test]
     fn the_home_variable_names_the_file_and_home_is_the_fallback() {
