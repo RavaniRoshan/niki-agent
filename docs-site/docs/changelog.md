@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: c0d522ab1ea014a3fc1dbe7ab0f0861adb21ec8f6c021476b55bf0446a5188b7
+  source-sha256: 053e37ae74852c36e5645a2f43f7dda5c961add0f0431cdf4faea3342c4534aa
 -->
 # Changelog
 
@@ -14,6 +14,12 @@ The product is a single Rust binary, distributed as one archive per platform.
 ## [Unreleased]
 
 ### Added
+
+- The composer finishes what an earlier prompt started: while the draft is a
+  prefix of a prompt you sent before, the rest is drawn muted after the cursor
+  and `Tab` inserts it. `Enter` still sends exactly what you typed, a draft with
+  a newline or a prompt recalled with `Up` shows no suggestion, and a suggestion
+  over 160 characters is not offered.
 
 - `[keys]` in `config.toml` adds a chord to an action, so a key the terminal
   does not send can be moved somewhere it does. The action's default chord

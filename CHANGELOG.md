@@ -10,6 +10,12 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- The composer finishes what an earlier prompt started: while the draft is a
+  prefix of a prompt you sent before, the rest is drawn muted after the cursor
+  and `Tab` inserts it. `Enter` still sends exactly what you typed, a draft with
+  a newline or a prompt recalled with `Up` shows no suggestion, and a suggestion
+  over 160 characters is not offered.
+
 - `[keys]` in `config.toml` adds a chord to an action, so a key the terminal
   does not send can be moved somewhere it does. The action's default chord
   keeps working, `Ctrl+C` and `Ctrl+D` stay fixed, and the help overlay drawn

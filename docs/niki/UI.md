@@ -32,7 +32,11 @@ Five regions, top to bottom:
   prompt queue. It scrolls with `PageUp`/`PageDown` and the wheel.
 - **Busy row.** One line, drawn only while a turn runs; see below.
 - **Composer.** One hairline rule, then the draft. The `›` marks where input
-  begins; the cursor sits after it.
+  begins; the cursor sits after it. While the draft is the start of a prompt
+  sent earlier, the rest of that prompt is drawn muted after the cursor and
+  `Tab` inserts it. Nothing is inserted until then, so `Enter` sends exactly
+  what was typed; a multi-line draft, a prompt recalled with `Up`, or a cursor
+  before the end of the line shows no suggestion.
 - **Command list.** When the draft starts with `/`, the matching commands and
   the highlighted one's description sit under the composer.
 - **Footer.** Two lines: the state contract, then hints and counts.
