@@ -98,6 +98,7 @@ const SLASH_COMMANDS = [
   '/context-doctor',
   '/copy',
   '/cost',
+  '/debug',
   '/diff',
   '/docs',
   '/editor',

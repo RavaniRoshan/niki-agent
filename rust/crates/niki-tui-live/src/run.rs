@@ -173,6 +173,7 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
     show_title(app, &mut title);
     loop {
         let mut changed = false;
+        let mut folded = 0usize;
         let mut batch = TextBatcher::new();
         while let Some(message) = worker.try_recv() {
             let (text, message) = batch.push(message);
@@ -180,6 +181,7 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
                 app.apply(event);
             }
             changed = true;
+            folded += 1;
             let Some(message) = message else {
                 continue;
             };
@@ -242,7 +244,9 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
             changed = true;
         }
         if changed {
+            let draw = std::time::Instant::now();
             screen.terminal.draw(|frame| ui::draw(frame, app))?;
+            app.record_frame(draw.elapsed(), folded);
             show_title(app, &mut title);
         }
 

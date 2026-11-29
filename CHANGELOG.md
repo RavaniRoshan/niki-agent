@@ -8,15 +8,12 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ## [Unreleased]
 
-### Changed
-
-- A fast answer paints once per frame instead of once per token. Text deltas
-  are merged between repaints, and the worker's event channel is bounded, so a
-  burst of output waits for the screen rather than growing memory without
-  limit. Ordering is unchanged: the merge only joins text that arrived
-  back to back.
-
 ### Added
+
+- `/debug` prints the screen's own counters — mean and last frame draw time,
+  the events folded into the last frame, transcript rows, turn state and the
+  context estimate. Every line is a number the loop measured; nothing is
+  estimated.
 
 - A run of tool calls folds to its newest three rows with one muted line naming
   how many are folded and the key that opens the whole conversation. A turn
@@ -33,6 +30,14 @@ The product is a single Rust binary, distributed as one archive per platform.
 - The spinner waits 150 ms before its first frame, so an answer that arrives
   quickly does not flash a glyph. The busy row and its state word still appear
   on the first frame; only the animation is held back.
+
+### Changed
+
+- A fast answer paints once per frame instead of once per token. Text deltas
+  are merged between repaints, and the worker's event channel is bounded, so a
+  burst of output waits for the screen rather than growing memory without
+  limit. Ordering is unchanged: the merge only joins text that arrived
+  back to back.
 
 ## [2.5.0] - 2026-11-28
 

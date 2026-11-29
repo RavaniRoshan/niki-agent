@@ -14,6 +14,7 @@ mod app;
 pub mod clipboard;
 mod completion;
 mod composer;
+mod diagnostics;
 pub mod diff_source;
 mod editor;
 mod history;

@@ -1006,3 +1006,27 @@ fn a_long_tool_run_collapses_to_its_newest_rows_until_ctrl_e() {
     assert!(!screen.contains("earlier tool calls"), "{screen}");
     assert!(screen.contains("step 1"), "the whole run is back: {screen}");
 }
+
+#[test]
+fn debug_reports_the_frames_the_loop_measured() {
+    let mut app = app();
+    app.record_frame(std::time::Duration::from_millis(2), 3);
+    app.record_frame(std::time::Duration::from_millis(4), 1);
+    type_text(&mut app, "/debug");
+    stroke(&mut app, KeyCode::Enter);
+    let screen = text(&render(&mut app, 80, 24));
+    assert!(screen.contains("diagnostics"), "{screen}");
+    assert!(
+        screen.contains("3.00 ms average over 2 drawn"),
+        "the mean of the recorded frames: {screen}"
+    );
+    assert!(
+        screen.contains("4.00 ms last"),
+        "the newest frame: {screen}"
+    );
+    assert!(
+        screen.contains("events folded into the last frame: 1"),
+        "{screen}"
+    );
+    assert!(screen.contains("transcript rows:"), "{screen}");
+}

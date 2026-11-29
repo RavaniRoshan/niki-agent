@@ -31,6 +31,7 @@ use niki_tui_themes::{Effects, GlyphMode, Motion, NIKI, PALETTES, Palette, next_
 
 use crate::completion::Completion;
 use crate::composer::Composer;
+use crate::diagnostics::FrameStats;
 use crate::diff_source::{self, DiffSection};
 use crate::history::History;
 use crate::motion;
@@ -220,6 +221,8 @@ pub struct App {
     /// Whether `Ctrl+Y` may write the clipboard escape.
     clipboard: bool,
     spinner: usize,
+    /// Draw time and event counts, for `/debug`.
+    frames: FrameStats,
     /// When the running turn was first seen, for the clock on the busy row.
     turn_clock: Option<Instant>,
     /// The `[status_line]` program, when the configuration names one.
@@ -280,6 +283,7 @@ impl App {
             pastes: Vec::new(),
             clipboard: !clipboard_disabled(),
             spinner: 0,
+            frames: FrameStats::new(),
             turn_clock: None,
             status_script: None,
             status_script_signature: None,
@@ -2155,6 +2159,10 @@ impl App {
                 self.show_cost();
                 None
             }
+            SlashCommand::Debug => {
+                self.show_diagnostics();
+                None
+            }
             SlashCommand::Tools => {
                 self.list_tools();
                 None
@@ -2642,6 +2650,40 @@ impl App {
     /// Dollars are deliberately absent: a price table would be stale the day a
     /// provider changes it, and a wrong number is worse than none. The token
     /// totals are what every provider reports and what a person can price.
+    /// Record one painted frame for `/debug`.
+    pub fn record_frame(&mut self, draw: std::time::Duration, events: usize) {
+        self.frames.record(draw, events);
+    }
+
+    /// `/debug`: the screen's own counters, as the loop measured them.
+    ///
+    /// Every line is a number the loop produced; nothing is estimated.
+    fn show_diagnostics(&mut self) {
+        let average = self.frames.average().as_secs_f64() * 1_000.0;
+        let last = self.frames.last().as_secs_f64() * 1_000.0;
+        let mut lines = format!(
+            "diagnostics\n  frame: {average:.2} ms average over {} drawn, {last:.2} ms last\n  events folded into the last frame: {}",
+            self.frames.frames(),
+            self.frames.events(),
+        );
+        lines.push_str(&format!(
+            "\n  transcript rows: {}",
+            self.transcript.rows().len()
+        ));
+        lines.push_str(&format!("\n  turn: {}", self.status.turn.label()));
+        if let Some(report) = self.status.context {
+            lines.push_str(&format!(
+                "\n  context: {} messages, about {} tokens",
+                report.messages,
+                format_tokens(report.estimated_tokens as u64),
+            ));
+            if let Some(window) = self.status.context_window {
+                lines.push_str(&format!(" of {}", format_tokens(window as u64)));
+            }
+        }
+        self.transcript.push_notice(lines);
+    }
+
     fn show_cost(&mut self) {
         let Some(usage) = self.status.usage else {
             self.transcript
