@@ -3,6 +3,8 @@
 use niki_commands::{COMMANDS, CommandInfo};
 use niki_fuzzy::Match;
 
+use crate::usage::CommandUsage;
+
 /// How many commands the list shows at once.
 pub const MAX_COMPLETIONS: usize = 6;
 
@@ -22,9 +24,14 @@ impl Completion {
     /// inside the name, then a substring, then a subsequence such as `pln`
     /// for `/plan`, then one typo. A command whose alias matches is listed
     /// just below one whose name does.
+    ///
+    /// Among matches of the same quality, a command this person runs often
+    /// comes first: the count adds at most forty points, which is less than the
+    /// gap between one tier and the next, so a habit never beats a better
+    /// match.
     #[must_use]
-    pub fn of(draft: &str) -> Option<Self> {
-        let (matches, positions) = matching(draft);
+    pub fn of(draft: &str, usage: &CommandUsage) -> Option<Self> {
+        let (matches, positions) = matching(draft, usage);
         if matches.is_empty() {
             return None;
         }
@@ -87,7 +94,7 @@ impl Completion {
     }
 }
 
-fn matching(draft: &str) -> (Vec<&'static CommandInfo>, Vec<Vec<usize>>) {
+fn matching(draft: &str, usage: &CommandUsage) -> (Vec<&'static CommandInfo>, Vec<Vec<usize>>) {
     let Some(word) = draft.strip_prefix('/') else {
         return (Vec::new(), Vec::new());
     };
@@ -135,7 +142,10 @@ fn matching(draft: &str) -> (Vec<&'static CommandInfo>, Vec<Vec<usize>>) {
         } else {
             found.positions
         };
-        ranked.push((found.score, index, command, positions));
+        let score = found
+            .score
+            .saturating_add(usage_bonus(usage.count(command.name)));
+        ranked.push((score, index, command, positions));
     }
     ranked.sort_by(
         |(left_score, left_index, _, _), (right_score, right_index, _, _)| {
@@ -151,12 +161,24 @@ fn matching(draft: &str) -> (Vec<&'static CommandInfo>, Vec<Vec<usize>>) {
         .unzip()
 }
 
+/// Points a command gains from having been run before.
+///
+/// Eight runs and up all earn the same forty points, which is under the two
+/// hundred between one match tier and the next.
+fn usage_bonus(count: u32) -> u32 {
+    count.min(8) * 5
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn names(draft: &str) -> Vec<&'static str> {
-        matching(draft)
+        names_with(draft, &CommandUsage::default())
+    }
+
+    fn names_with(draft: &str, usage: &CommandUsage) -> Vec<&'static str> {
+        matching(draft, usage)
             .0
             .into_iter()
             .map(|command| command.name)
@@ -182,6 +204,30 @@ mod tests {
         let compact = position("/compact").expect("compact matches");
         let context = position("/context").expect("context matches");
         assert!(compact < context);
+    }
+
+    #[test]
+    fn a_command_you_run_rises_above_a_better_but_untouched_match() {
+        let plain = names("/t");
+        let plain_first = plain.first().copied();
+
+        let mut usage = CommandUsage::default();
+        for _ in 0..8 {
+            usage.record("/threads");
+        }
+        let ranked = names_with("/t", &usage);
+        assert_eq!(ranked.first(), Some(&"/threads"), "{ranked:?}");
+        assert_ne!(plain_first, Some("/threads"), "the baseline");
+
+        let mut usage = CommandUsage::default();
+        for _ in 0..40 {
+            usage.record("/context-doctor");
+        }
+        assert_eq!(
+            names_with("/doc", &usage).first(),
+            Some(&"/docs"),
+            "a habit never crosses a match tier"
+        );
     }
 
     #[test]
@@ -217,7 +263,7 @@ mod tests {
 
     #[test]
     fn a_name_match_highlights_inside_the_name() {
-        let completion = Completion::of("/cmpct").expect("matches");
+        let completion = Completion::of("/cmpct", &CommandUsage::default()).expect("matches");
         let index = completion
             .commands()
             .iter()
@@ -231,7 +277,7 @@ mod tests {
 
     #[test]
     fn an_alias_match_highlights_nothing() {
-        let completion = Completion::of("/auth").expect("matches");
+        let completion = Completion::of("/auth", &CommandUsage::default()).expect("matches");
         let index = completion
             .commands()
             .iter()
@@ -242,10 +288,10 @@ mod tests {
 
     #[test]
     fn the_highlight_survives_a_narrower_query() {
-        let mut completion = Completion::of("/co").expect("matches");
+        let mut completion = Completion::of("/co", &CommandUsage::default()).expect("matches");
         completion.down();
         let picked = completion.selected().name;
-        let mut refined = Completion::of("/con").expect("matches");
+        let mut refined = Completion::of("/con", &CommandUsage::default()).expect("matches");
         refined.reselect(picked);
         if refined
             .commands()

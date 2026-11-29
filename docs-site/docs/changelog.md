@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 3814a5450da59c95b3e11c40a3cf74f86d91e49eaddd7ae84326439fcfbebae0
+  source-sha256: 0aae0b351a075ab096dd5688760d9e9cf6bea1b4cf6b86d701ffafaa55e77c67
 -->
 # Changelog
 
@@ -10,6 +10,21 @@ All notable changes to Niki Agent are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 The product is a single Rust binary, distributed as one archive per platform.
+
+## [Unreleased]
+
+### Added
+
+- The command list learns. Every command you run is counted under its canonical
+  name (an alias counts for the command it reaches), and among matches of the
+  same quality the ones you actually use come first. The bonus is capped below
+  the gap between two match tiers, so `/doc` still puts `/docs` above
+  `/context-doctor` however often you run the second. Counts live in
+  `~/.niki/usage.json`, capped at 128 names, and an unreadable file costs the
+  stored counts only.
+- The spinner waits 150 ms before its first frame, so an answer that arrives
+  quickly does not flash a glyph. The busy row and its state word still appear
+  on the first frame; only the animation is held back.
 
 ## [2.5.0] - 2026-11-28
 

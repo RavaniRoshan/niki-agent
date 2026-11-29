@@ -29,6 +29,7 @@ use crate::editor::{self, TempPrompt};
 use crate::history::History;
 use crate::motion;
 use crate::ui;
+use crate::usage::CommandUsage;
 use crate::worker::{WorkerEvent, WorkerHandle};
 
 /// How long an idle loop waits for input before looking at the worker again.
@@ -51,6 +52,7 @@ const COMPACT_KEEP_TURNS: usize = 6;
 /// restored before the error reaches the caller.
 pub fn run(app: &mut App, worker: &mut WorkerHandle) -> io::Result<i32> {
     app.attach_history(History::from_env());
+    app.attach_usage(CommandUsage::from_env());
     let mut screen = Screen::enter()?;
     let outcome = event_loop(&mut screen, app, worker);
     screen.leave();

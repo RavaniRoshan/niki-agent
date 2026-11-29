@@ -25,6 +25,7 @@ mod status_script;
 mod transcript;
 mod transcript_overlay;
 mod ui;
+mod usage;
 mod worker;
 
 pub use app::{App, Command, McpServerInfo, SessionInfo, WHEEL_LINES};
@@ -41,4 +42,5 @@ pub use status_script::StatusScript;
 pub use transcript::{Row, RowKind, Transcript};
 pub use transcript_overlay::TranscriptOverlay;
 pub use ui::{PLACEHOLDER, draw};
+pub use usage::CommandUsage;
 pub use worker::{SessionParts, WorkerEvent, WorkerHandle};

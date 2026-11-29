@@ -15,6 +15,20 @@ export interface ChangelogRelease {
 
 export const CHANGELOG: ChangelogRelease[] = [
   {
+    "version": "Unreleased",
+    "date": null,
+    "unreleased": true,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "The command list learns. Every command you run is counted under its canonical name (an alias counts for the command it reaches), and among matches of the same quality the ones you actually use come first. The bonus is capped below the gap between two match tiers, so `/doc` still puts `/docs` above `/context-doctor` however often you run the second. Counts live in `~/.niki/usage.json`, capped at 128 names, and an unreadable file costs the stored counts only.",
+          "The spinner waits 150 ms before its first frame, so an answer that arrives quickly does not flash a glyph. The busy row and its state word still appear on the first frame; only the animation is held back."
+        ]
+      }
+    ]
+  },
+  {
     "version": "2.5.0",
     "date": "2026-11-28",
     "unreleased": false,

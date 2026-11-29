@@ -145,10 +145,20 @@ fn load(path: &Path) -> Vec<String> {
 }
 
 fn history_path(niki_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    state_path("history.jsonl", niki_home, home)
+}
+
+/// Where one state file lives: `$NIKI_HOME`, or `$HOME/.niki` when that is
+/// unset, or nowhere at all when neither variable names a directory.
+pub(crate) fn state_path(
+    file: &str,
+    niki_home: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
     let root = non_empty(niki_home)
         .map(PathBuf::from)
         .or_else(|| non_empty(home).map(|home| PathBuf::from(home).join(".niki")))?;
-    Some(root.join("history.jsonl"))
+    Some(root.join(file))
 }
 
 fn non_empty(value: Option<OsString>) -> Option<OsString> {
