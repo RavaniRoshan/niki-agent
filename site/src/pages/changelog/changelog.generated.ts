@@ -22,6 +22,7 @@ export const CHANGELOG: ChangelogRelease[] = [
       {
         "title": "Added",
         "items": [
+          "A word from a command's description finds that command. `/totals` lists `/cost`, and the row still completes to the name. Name and alias matches always rank above description matches, queries shorter than three characters keep their current meaning, and the words every description shares (\"show\", \"the\", \"list\") are ignored rather than matching everything.",
           "The composer finishes what an earlier prompt started: while the draft is a prefix of a prompt you sent before, the rest is drawn muted after the cursor and `Tab` inserts it. `Enter` still sends exactly what you typed, a draft with a newline or a prompt recalled with `Up` shows no suggestion, and a suggestion over 160 characters is not offered.",
           "`[keys]` in `config.toml` adds a chord to an action, so a key the terminal does not send can be moved somewhere it does. The action's default chord keeps working, `Ctrl+C` and `Ctrl+D` stay fixed, and the help overlay drawn by `F1` or `?` lists the chords actually in force. A bad entry stops start-up and shows up as a failed `config` check in `niki doctor`."
         ]
