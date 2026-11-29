@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: dd2659d02d6a9919eea98669faf83ec0099deaf3401fe2895b31fcebf401fd60
+  source-sha256: fd89ad3ee96b340378463291fc49aa03916721d69bc2158f48ff0991d50536ed
 -->
 # Niki Agent — the interface
 
@@ -14,7 +14,7 @@ claim here is covered by a `TestBackend` buffer test in
 ## The screen
 
 ```text
-  >_ NIKI AGENT (v2.8.0)
+  >_ NIKI AGENT (v2.9.0)
      ~/project
 
   To get started, describe a task or try one of these commands:
