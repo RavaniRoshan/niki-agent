@@ -2,4 +2,8 @@
 // release entry. `rust/Cargo.toml` stays authoritative for the binary; this
 // constant keeps the download page and the prerendered metadata in step when
 // the site is built without the rest of the repository on disk.
-export const VERSION = '2.4.0';
+//
+// `scripts/prerender.mjs` reads the literal with a regex, so keep the shape
+// `VERSION = '<version>'`. `bun run check:version` fails when it drifts from
+// the changelog or the manifest.
+export const VERSION = '2.8.0';

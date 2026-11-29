@@ -55,7 +55,7 @@ standard output.
   "turn": { "state": "idle" },
   "queue": { "length": 0 },
   "context": { "window_size": 200000, "used_percentage": 41 },
-  "version": "2.4.0"
+  "version": "2.8.0"
 }
 ```
 

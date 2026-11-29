@@ -392,8 +392,9 @@ export function StageLoopSection() {
 
           <figcaption className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-[13px] leading-[1.55] text-muted-foreground max-w-[560px]">
-              Recorded from the client at 2.4.0 — the card, the busy row and the closing line are the
-              real strings, replayed. No keys are hidden: every answer on that card is one keystroke.
+              The card, the busy row and the closing line are the strings the client prints,
+              scripted so one loop carries the whole turn. No keys are hidden: every answer on that
+              card is one keystroke.
             </p>
             <ul className="flex flex-wrap gap-x-4 gap-y-1.5 font-tech text-[11px] uppercase tracking-[0.06em] text-muted-foreground">
               <li>read before write</li>
