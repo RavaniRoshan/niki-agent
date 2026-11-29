@@ -10,6 +10,12 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- `tasks` runs up to eight labelled jobs with `depends_on` edges: independent
+  jobs run together, at most three at once, dependents wait, a failure skips
+  only its dependents, and the report gives every label a status and its answer.
+  A cancelled child is marked as such, and answers are capped so the parent's
+  context stays bounded.
+
 - A word from a command's description finds that command. `/totals` lists
   `/cost`, and the row still completes to the name. Name and alias matches
   always rank above description matches, queries shorter than three characters

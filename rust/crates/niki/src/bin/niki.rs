@@ -30,7 +30,7 @@ use niki_provider::{
 use niki_render::DiffTheme;
 use niki_session::{SessionId, SessionStore};
 use niki_skills::SkillCatalog;
-use niki_subagents::{SubagentTool, TOOL_NAME};
+use niki_subagents::{GRAPH_TOOL_NAME, SubagentTool, TOOL_NAME};
 use niki_tools::{Registry, ToolContext};
 use niki_tui_live::{
     App, McpServerInfo, ModelPicker, SessionInfo, WorkerHandle, diff_source, run as run_screen,
@@ -930,6 +930,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
             .map(str::to_owned)
             .collect::<Vec<_>>();
         names.push(TOOL_NAME.to_owned());
+        names.push(GRAPH_TOOL_NAME.to_owned());
         names.sort_unstable();
         names
     };
@@ -1215,6 +1216,7 @@ fn tool_registry(tools: &[ToolBridge], subagent: Option<SubagentTool>) -> Regist
         registry.register(tool.clone());
     }
     if let Some(subagent) = subagent {
+        registry.register(niki_subagents::GraphTool::new(subagent.clone()));
         registry.register(subagent);
     }
     registry
@@ -1894,6 +1896,17 @@ fn one_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_registry_carries_both_delegation_tools() {
+        let stub = niki_subagents::SubagentTool::new(niki_tools::Registry::new, |_, _| {
+            Err("not built in this test".to_owned())
+        });
+        let registry = tool_registry(&[], Some(stub));
+        let names = registry.names();
+        assert!(names.contains(&"task"), "{names:?}");
+        assert!(names.contains(&"tasks"), "{names:?}");
+    }
 
     #[test]
     fn a_directory_outside_a_repository_has_no_branch() {
