@@ -45,5 +45,8 @@ jobs:
       - name: "🧾 Changelog is current"
         run: bun run check:changelog
 
+      - name: "🏷️ Version constant is current"
+        run: bun run check:version
+
       - name: "🏗️ Build"
         run: bun run build

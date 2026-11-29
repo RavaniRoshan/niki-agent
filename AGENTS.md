@@ -103,6 +103,8 @@ A bump commit (`chore(rust): X.Y.Z`) moves all of these together:
   block at the bottom
 - `.github/RELEASE_NOTES_niki.md`: a new `## What changed in X.Y.Z` section
 - `README.md`: the release badge and the `NIKI_VERSION` example
+- `site/src/shared/version.ts`: `VERSION` — the download page's fallback and
+  the prerendered head; `bun --cwd site run check:version` proves it
 - `docs/niki/UI.md`: the `NIKI AGENT (vX.Y.Z)` line in the mock screen
 - both generated changelog copies (sync commands above)
 
@@ -142,7 +144,7 @@ npm run sync && npm run check:brand && npm run build
 
 # Marketing site
 cd site
-bun run check:brand && bun run typecheck && bun run build
+bun run check:brand && bun run check:version && bun run typecheck && bun run build
 ```
 
 The machine may have as little as 8 GB of RAM: keep cargo at `-j 2` or lower.

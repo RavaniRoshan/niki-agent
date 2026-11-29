@@ -22,7 +22,7 @@ const VERSION = (() => {
   }
   const constant = fs
     .readFileSync(path.join(ROOT, 'src', 'shared', 'version.ts'), 'utf8')
-    .match(/VERSION = '([^']+)'/);
+    .match(/^export const VERSION = '([^']+)'/m);
   if (!constant) throw new Error('prerender cannot find a version');
   return constant[1];
 })();
