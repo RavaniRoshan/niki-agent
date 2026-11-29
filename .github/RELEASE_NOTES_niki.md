@@ -41,6 +41,20 @@ No key is needed to look around — `niki` boots to a working composer.
 
 The full guides are at **<https://niki-docs.vercel.app>**.
 
+## What changed in 2.8.0
+
+**Niki updates itself.** `niki update` reads the newest release, checks this
+machine's archive against the release's `SHA256SUMS`, and replaces the running
+binary in one rename — a power cut leaves either the old build or the new one,
+never a half-written file. `niki update --check` says what is available and
+writes nothing. Inside the app, `/update` does the same and reports the outcome
+in the transcript; restart to run the new build.
+
+Updating needs no model, no workspace and no credential, so a broken
+`config.toml` cannot block the fix for it, and `NIKI_UPDATE_API` points both the
+command and the app at a mirror. A version that is not newer than the running
+one installs nothing, so pressing it twice costs a release check and no more.
+
 ## What changed in 2.7.0
 
 **A job list instead of one job at a time.** `tasks` takes up to eight labelled
