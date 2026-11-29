@@ -123,6 +123,8 @@ pub enum Command {
     Context,
     /// Ask for the split of what the next request would inject.
     Audit,
+    /// Check for a newer release and install it over this binary.
+    Update,
     /// Replace the agent's system prompt, recomposed after `/init`.
     RefreshSystem(String),
     /// Put this text on the terminal clipboard.
@@ -2220,10 +2222,11 @@ impl App {
                 None
             }
             SlashCommand::Update => {
-                self.transcript.push_notice(
-                    "update: curl -fsSL https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.sh | bash",
-                );
-                None
+                if self.refuse_while_busy("/update") {
+                    return None;
+                }
+                self.status.turn = TurnState::Working;
+                Some(Command::Update)
             }
             SlashCommand::Copy => self.copy(),
             SlashCommand::Editor => Some(Command::EditPrompt),
@@ -2369,6 +2372,21 @@ impl App {
     /// Remember the agent's context report without printing it.
     pub fn set_context(&mut self, report: ContextReport, usage: SessionUsage) {
         self.status.set_context(report, usage);
+    }
+
+    /// Print what `/update` found or did, then return to idle.
+    ///
+    /// A successful install replaced the file this process is running from;
+    /// the process keeps running the old image until it is restarted, so the
+    /// notice says so.
+    pub fn updated(&mut self, result: Result<String, String>) {
+        self.status.turn = TurnState::Idle;
+        match result {
+            Ok(text) => self.transcript.push_notice(text),
+            Err(error) => self
+                .transcript
+                .push_error(format!("update failed: {error}")),
+        }
     }
 
     /// Print the report `/context` asked for and remember it.

@@ -222,6 +222,7 @@ fn pump(app: &mut App, worker: &mut WorkerHandle) -> Vec<AgentEvent> {
             Some(WorkerEvent::Audit(audit)) => app.show_audit(audit),
             Some(WorkerEvent::Compacted { result, fallback }) => app.compacted(result, fallback),
             Some(WorkerEvent::Recap(result)) => panic!("this turn asks no recap: {result:?}"),
+            Some(WorkerEvent::Update(result)) => panic!("this turn asks no update: {result:?}"),
             Some(WorkerEvent::Approval { .. }) => panic!("this worker installs no approver"),
             Some(WorkerEvent::Question { .. }) => panic!("this worker installs no asker"),
             None => panic!("the worker went quiet before the turn finished"),
@@ -322,6 +323,7 @@ fn compact_summarises_older_turns_through_the_agent() {
             .expect("a compaction result")
         {
             WorkerEvent::Recap(result) => panic!("this turn asks no recap: {result:?}"),
+            WorkerEvent::Update(result) => panic!("this turn asks no update: {result:?}"),
             WorkerEvent::Compacted { result, fallback } => {
                 assert!(!fallback, "the provider answered the summary");
                 let compaction = result.expect("the compaction");
@@ -479,6 +481,7 @@ fn compact_without_a_provider_falls_back_and_says_so() {
             .expect("a compaction result")
         {
             WorkerEvent::Recap(result) => panic!("this turn asks no recap: {result:?}"),
+            WorkerEvent::Update(result) => panic!("this turn asks no update: {result:?}"),
             WorkerEvent::Compacted { result, fallback } => {
                 assert!(fallback, "there was no provider to summarise with");
                 assert_eq!(result.expect("the fallback compaction").replaced, 2);
@@ -614,6 +617,7 @@ fn cancelling_keeps_the_text_the_turn_already_wrote() {
             WorkerEvent::Audit(audit) => app.show_audit(audit),
             WorkerEvent::Compacted { result, fallback } => app.compacted(result, fallback),
             WorkerEvent::Recap(result) => panic!("this turn asks no recap: {result:?}"),
+            WorkerEvent::Update(result) => panic!("this turn asks no update: {result:?}"),
             WorkerEvent::Approval { .. } => panic!("this worker installs no approver"),
             WorkerEvent::Question { .. } => panic!("this worker installs no asker"),
         }
@@ -693,6 +697,7 @@ fn pump_answering(app: &mut App, worker: &mut WorkerHandle, keys: &[KeyCode]) ->
             Some(WorkerEvent::Audit(audit)) => app.show_audit(audit),
             Some(WorkerEvent::Compacted { result, fallback }) => app.compacted(result, fallback),
             Some(WorkerEvent::Recap(result)) => panic!("this turn asks no recap: {result:?}"),
+            Some(WorkerEvent::Update(result)) => panic!("this turn asks no update: {result:?}"),
             Some(WorkerEvent::Question { .. }) => panic!("no question in this test"),
             None => panic!("the worker went quiet before the turn finished"),
         }
@@ -763,6 +768,7 @@ fn pump_question(app: &mut App, worker: &mut WorkerHandle, keys: &[KeyCode]) -> 
             Some(WorkerEvent::Audit(audit)) => app.show_audit(audit),
             Some(WorkerEvent::Compacted { result, fallback }) => app.compacted(result, fallback),
             Some(WorkerEvent::Recap(result)) => panic!("this turn asks no recap: {result:?}"),
+            Some(WorkerEvent::Update(result)) => panic!("this turn asks no update: {result:?}"),
             Some(WorkerEvent::Approval { .. }) => panic!("no approval in this test"),
             None => panic!("the worker went quiet before the turn finished"),
         }
