@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 07c4f2db57e85d76c506aa6a4672b67d047dbaaa2f1c2899f73cee628e4648f4
+  source-sha256: 4d702ae4a7e043d341f8a60c480525f049da0825c6d2ca8c865efe15344e0139
 -->
 # Changelog
 
@@ -12,6 +12,14 @@ All notable changes to Niki Agent are recorded here. The format follows
 The product is a single Rust binary, distributed as one archive per platform.
 
 ## [Unreleased]
+
+### Changed
+
+- A fast answer paints once per frame instead of once per token. Text deltas
+  are merged between repaints, and the worker's event channel is bounded, so a
+  burst of output waits for the screen rather than growing memory without
+  limit. Ordering is unchanged: the merge only joins text that arrived
+  back to back.
 
 ### Added
 

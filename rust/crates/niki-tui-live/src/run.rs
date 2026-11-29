@@ -30,7 +30,7 @@ use crate::history::History;
 use crate::motion;
 use crate::ui;
 use crate::usage::CommandUsage;
-use crate::worker::{WorkerEvent, WorkerHandle};
+use crate::worker::{TextBatcher, WorkerEvent, WorkerHandle};
 
 /// How long an idle loop waits for input before looking at the worker again.
 /// A timeout redraws nothing: an idle session paints only when something
@@ -173,7 +173,16 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
     show_title(app, &mut title);
     loop {
         let mut changed = false;
+        let mut batch = TextBatcher::new();
         while let Some(message) = worker.try_recv() {
+            let (text, message) = batch.push(message);
+            if let Some(event) = text {
+                app.apply(event);
+            }
+            changed = true;
+            let Some(message) = message else {
+                continue;
+            };
             match message {
                 WorkerEvent::Agent(event) => app.apply(event),
                 WorkerEvent::Approval {
@@ -214,6 +223,9 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
                 WorkerEvent::Compacted { result, fallback } => app.compacted(result, fallback),
                 WorkerEvent::Recap(result) => app.recapped(result),
             }
+        }
+        if let Some(event) = batch.flush() {
+            app.apply(event);
             changed = true;
         }
 
