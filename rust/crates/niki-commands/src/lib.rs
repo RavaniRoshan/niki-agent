@@ -75,6 +75,8 @@ pub enum SlashCommand {
     Editor,
     /// Show what the session has spent.
     Cost,
+    /// Show the screen's draw timings and event counts.
+    Debug,
     /// Print where the documentation lives.
     Docs,
     /// Print where to file an issue.
@@ -142,6 +144,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         name: "/cost",
         summary: "Show the session's token totals",
         aliases: &["/tokens"],
+    },
+    CommandInfo {
+        name: "/debug",
+        summary: "Show the screen's draw timings and event counts",
+        aliases: &[],
     },
     CommandInfo {
         name: "/diff",
@@ -409,6 +416,7 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/auth" => SlashCommand::Connect,
         "/copy" => SlashCommand::Copy,
         "/cost" => SlashCommand::Cost,
+        "/debug" => SlashCommand::Debug,
         "/editor" => SlashCommand::Editor,
         "/context" => SlashCommand::Context,
         "/context-doctor" => SlashCommand::ContextDoctor,
@@ -463,6 +471,7 @@ mod tests {
             (SlashCommand::Connect, "/connect"),
             (SlashCommand::Copy, "/copy"),
             (SlashCommand::Cost, "/cost"),
+            (SlashCommand::Debug, "/debug"),
             (SlashCommand::Cost, "/tokens"),
             (SlashCommand::Context, "/context"),
             (SlashCommand::ContextDoctor, "/context-doctor"),
@@ -526,7 +535,7 @@ mod tests {
     #[test]
     fn the_command_list_and_the_parser_agree() {
         let listed: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(listed.len(), 36);
+        assert_eq!(listed.len(), 37);
         for (index, info) in COMMANDS.iter().enumerate() {
             assert!(parse(info.name).is_ok(), "{} does not parse", info.name);
             assert!(!info.summary.is_empty(), "{} has no summary", info.name);
