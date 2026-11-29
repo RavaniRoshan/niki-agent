@@ -41,6 +41,33 @@ No key is needed to look around — `niki` boots to a working composer.
 
 The full guides are at **<https://niki-docs.vercel.app>**.
 
+## What changed in 2.7.0
+
+**A job list instead of one job at a time.** `tasks` takes up to eight labelled
+jobs with `depends_on` edges. Independent jobs run together, at most three at
+once; a dependent waits for the label it names, and a failure skips only that
+label's dependents while unrelated work still finishes. The report gives every
+label a status and its answer, with each answer capped at 4 KiB and the whole
+report at 32 KiB, so eight children cannot flood the conversation. A cancelled
+child is marked as such rather than reported as a finished answer.
+
+**Keys you can move.** `[keys]` in `config.toml` binds a chord to an action, so a
+key your terminal cannot send can be moved somewhere it can. The action's
+default chord keeps working, `Ctrl+C` and `Ctrl+D` stay fixed, and the overlay
+opened by `F1` or `?` lists the chords actually in force. A bad entry stops
+start-up and shows up as a failed `config` check in `niki doctor`.
+
+**The composer finishes what you started.** While the draft is the start of a
+prompt you sent earlier, the rest is drawn muted after the cursor and `Tab`
+inserts it. `Enter` still sends exactly what you typed, a draft with a newline
+offers no suggestion, and a suggestion over 160 characters is not offered.
+
+**A word finds the command.** `/totals` now lists `/cost`: any word from a
+command's description finds that command. Name and alias matches always rank
+above description matches, queries shorter than three characters keep their
+current meaning, and `Enter` never runs a command that matched only by
+description.
+
 ## What changed in 2.6.0
 
 **A long run of tool calls folds out of the answer's way.** A turn that runs a

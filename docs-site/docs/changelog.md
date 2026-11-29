@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: d74b1e13d497379b699fad44abf954023d7934e0c813a5c82d6441dcdc0f20d9
+  source-sha256: e0856dca588e4537c914af3286a6fc005608b9b59aee815f57c76c7bb5529915
 -->
 # Changelog
 
@@ -11,7 +11,7 @@ All notable changes to Niki Agent are recorded here. The format follows
 
 The product is a single Rust binary, distributed as one archive per platform.
 
-## [Unreleased]
+## [2.7.0] - 2026-11-29
 
 ### Added
 
@@ -368,7 +368,8 @@ The product is a single Rust binary, distributed as one archive per platform.
 - Install-time dependencies beyond the binary itself. Existing `~/.niki`
   configuration, sessions, and skills are kept.
 
-[Unreleased]: https://github.com/RavaniRoshan/niki-agent/compare/v2.6.0...HEAD
+[Unreleased]: https://github.com/RavaniRoshan/niki-agent/compare/v2.7.0...HEAD
+[2.7.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.6.0...v2.7.0
 [2.6.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/RavaniRoshan/niki-agent/compare/v2.3.0...v2.4.0
