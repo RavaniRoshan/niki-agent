@@ -254,7 +254,7 @@ export function FeatureParallaxSection({ onSelectDetail }: FeatureParallaxSectio
                 aria-hidden="true"
                 className="parallax-scene-enter pointer-events-none absolute left-6 top-6 right-12 bottom-16 rounded-[2px] border border-[#222638]/80 bg-[#0b0d14]/85 p-5 font-tech opacity-70"
               >
-                <div className="space-y-1.5 text-[10px] text-[#556480]">
+                <div className="space-y-1.5 text-[10px] text-[#7286a6]">
                   <div className="truncate"># rust/crates/niki-tui-themes/src/lib.rs</div>
                   <div className="truncate">palettes = 4 · state = ~/.niki</div>
                   <div className="truncate">contrast_floor_text = 4.5 · glyph = 3.0</div>

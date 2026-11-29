@@ -48,10 +48,108 @@
   text-wrap: balance;
 }
 
-/* The language label on a code block is text, so it holds 4.5:1 in light mode.
-   Scoped past `.dark` so the dark theme keeps its own value. */
+/* The language label on a code block is text, so it holds 4.5:1 in both modes.
+   Light and dark are separate values because the block surface differs. */
 html:not(.dark) {
   --vp-code-lang-color: #66666d;
+}
+
+.dark {
+  --vp-code-lang-color: #8e8e96;
+  /* The brand button puts white on this colour; the lighter purple it used
+     to take read at 3.8:1. */
+  --vp-c-brand-3: #5158cf;
+}
+
+/* Inline code inside a danger callout sits on a tinted surface, where the
+   callout's own red falls just under 4.5:1. */
+.custom-block.danger code {
+  color: #a01c22;
+}
+
+.dark .custom-block.danger code {
+  color: #ffa3ae;
+}
+
+/* The sidebar and the outline hold more links than a viewport shows, so they
+   scroll. Their bars are drawn thin and in the page's divider colour so the
+   page does not read as two operating-system window edges. */
+.VPSidebar,
+.VPDoc .aside-container {
+  scrollbar-width: thin;
+  scrollbar-color: var(--vp-c-divider) transparent;
+}
+
+.VPSidebar::-webkit-scrollbar,
+.VPDoc .aside-container::-webkit-scrollbar {
+  width: 6px;
+}
+
+.VPSidebar::-webkit-scrollbar-thumb,
+.VPDoc .aside-container::-webkit-scrollbar-thumb {
+  background: var(--vp-c-divider);
+  border-radius: 3px;
+}
+
+.VPSidebar::-webkit-scrollbar-track,
+.VPDoc .aside-container::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* A reference table is wider than a phone. Let the table scroll inside its own
+   box instead of pushing the whole page sideways. */
+.vp-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* On a wide screen the table has room; the only thing forcing it past the
+   column is a long identifier in a cell, so let those break and the table fit
+   without a bar. Phones keep the natural width and pan. */
+@media (min-width: 960px) {
+  .vp-doc table td code {
+    overflow-wrap: anywhere;
+  }
+}
+
+/* Long code lines scroll inside the block. The bar is drawn thin and in the
+   page's own divider colour, so it reads as part of the block rather than an
+   operating-system artefact. */
+.vp-doc div[class*='language-'] pre,
+.vp-table-wrap {
+  scrollbar-width: thin;
+  scrollbar-color: var(--vp-c-divider) transparent;
+}
+
+.vp-doc div[class*='language-'] pre::-webkit-scrollbar,
+.vp-table-wrap::-webkit-scrollbar {
+  height: 6px;
+}
+
+.vp-doc div[class*='language-'] pre::-webkit-scrollbar-thumb,
+.vp-table-wrap::-webkit-scrollbar-thumb {
+  background: var(--vp-c-divider);
+  border-radius: 3px;
+}
+
+.vp-doc div[class*='language-'] pre::-webkit-scrollbar-track,
+.vp-table-wrap::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Code wraps at spaces instead of growing a bar for a 60 px overhang. A single
+   unbreakable token — a long URL or hash — still scrolls, which is the one case
+   where panning beats wrapping. */
+.vp-doc div[class*='language-'] pre code {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+/* A phone has no room to pan a command, so even an unbreakable token wraps. */
+@media (max-width: 768px) {
+  .vp-doc div[class*='language-'] pre code {
+    overflow-wrap: anywhere;
+  }
 }
 
 /* Home feature cards: the framework's 16px title over 14px body is one step
