@@ -62,9 +62,19 @@ async function call(tool, args) {
   if (typeof body.error === 'string')
     die(`${body.error}: ${body.error_description ?? ''}`.trim());
   if (body.error) die(body.error.message ?? JSON.stringify(body.error));
-  const text = body.result?.content?.[0]?.text ?? JSON.stringify(body.result);
-  if (body.result?.isError) die(text);
-  return text;
+  // A result is a list of blocks: a one-line human heading, then the JSON
+  // payload. Returning only the first printed "Launch details." and nothing.
+  const blocks = (body.result?.content ?? []).map((block) => block.text ?? '').filter(Boolean);
+  if (body.result?.isError) die(blocks.join('\n') || 'the tool failed without a message');
+  const jsonBlock = blocks.find((block) => {
+    try {
+      JSON.parse(block);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  return jsonBlock ?? (blocks.join('\n') || JSON.stringify(body.result));
 }
 
 const pretty = (text) => {
