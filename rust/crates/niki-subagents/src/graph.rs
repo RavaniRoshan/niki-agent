@@ -1,7 +1,13 @@
 //! The `tasks` tool: labelled jobs with `depends_on` edges, run by wave.
 
-use niki_tools::ToolError;
-use serde_json::Value;
+use std::future::Future;
+
+use futures_util::{FutureExt, StreamExt};
+use niki_agent::{CancelHandle, StopReason};
+use niki_tools::{Tool, ToolContext, ToolError, ToolOutput};
+use serde_json::{Value, json};
+
+use crate::{SubagentTool, TOOL_NAME};
 
 /// The name the model calls for a graph of jobs.
 pub const GRAPH_TOOL_NAME: &str = "tasks";
@@ -144,6 +150,243 @@ pub fn waves(nodes: &[Node]) -> Result<Vec<Vec<usize>>, ToolError> {
     )))
 }
 
+/// What happened to one job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NodeStatus {
+    /// The child answered.
+    Passed {
+        /// The answer the parent keeps.
+        answer: String,
+        /// Model turns the child took.
+        steps: u32,
+        /// Tool calls the child made.
+        tool_calls: usize,
+    },
+    /// The child could not finish.
+    Failed(String),
+    /// The job never ran, and why.
+    Skipped(String),
+}
+
+/// Run the waves, at most `limit` children at once.
+///
+/// Every job starts as [`NodeStatus::Skipped`] with the reason `cancelled`, so
+/// a wave the graph never reaches leaves an honest row. A job whose dependency
+/// failed or was skipped is not run; unrelated jobs in the same wave still are.
+pub(crate) async fn schedule<F, Fut>(
+    nodes: &[Node],
+    waves: &[Vec<usize>],
+    limit: usize,
+    cancel: &CancelHandle,
+    mut run: F,
+) -> Vec<NodeStatus>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: Future<Output = Result<(String, u32, usize), String>>,
+{
+    let mut statuses: Vec<NodeStatus> = nodes
+        .iter()
+        .map(|_| NodeStatus::Skipped("cancelled".to_owned()))
+        .collect();
+    for wave in waves {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let mut runnable: Vec<usize> = Vec::new();
+        for &index in wave {
+            let blocked = nodes[index].depends_on.iter().find_map(|dep| {
+                let at = nodes.iter().position(|node| &node.label == dep)?;
+                match &statuses[at] {
+                    NodeStatus::Failed(_) | NodeStatus::Skipped(_) => Some(dep),
+                    NodeStatus::Passed { .. } => None,
+                }
+            });
+            match blocked {
+                Some(dep) => {
+                    statuses[index] = NodeStatus::Skipped(format!("{dep} failed"));
+                }
+                None => runnable.push(index),
+            }
+        }
+        let results = futures_util::stream::iter(
+            runnable
+                .into_iter()
+                .map(|index| run(index).map(move |result| (index, result))),
+        )
+        .buffer_unordered(limit.max(1))
+        .collect::<Vec<_>>()
+        .await;
+        for (index, result) in results {
+            statuses[index] = match result {
+                Ok((answer, steps, tool_calls)) => NodeStatus::Passed {
+                    answer,
+                    steps,
+                    tool_calls,
+                },
+                Err(reason) => NodeStatus::Failed(reason),
+            };
+        }
+    }
+    statuses
+}
+
+/// The `tasks` tool: a graph of child agents over the session's `task` tool.
+pub struct GraphTool {
+    child: SubagentTool,
+}
+
+impl GraphTool {
+    /// Build the tool over the session's existing `task` tool.
+    #[must_use]
+    pub fn new(child: SubagentTool) -> Self {
+        Self { child }
+    }
+}
+
+impl Tool for GraphTool {
+    fn name(&self) -> &str {
+        GRAPH_TOOL_NAME
+    }
+
+    fn description(&self) -> &str {
+        "Run labelled jobs with `depends_on` edges: independent jobs run together, \
+         dependents wait for what they need, and every answer comes back in one report."
+    }
+
+    fn schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "tasks": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_NODES,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "label": {
+                                "type": "string",
+                                "description": "A short unique name dependents refer to."
+                            },
+                            "prompt": {
+                                "type": "string",
+                                "description": "The complete instruction for the child; \
+                                                it cannot see this conversation."
+                            },
+                            "depends_on": {
+                                "type": "array",
+                                "items": { "type": "string" },
+                                "description": "Labels that must pass before this job starts."
+                            }
+                        },
+                        "required": ["label", "prompt"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["tasks"],
+            "additionalProperties": false
+        })
+    }
+
+    async fn run(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        let nodes = parse_nodes(&args)?;
+        let waves = waves(&nodes)?;
+        let cancel = self.child.cancel_handle();
+        let child = self.child.clone();
+        let statuses = schedule(&nodes, &waves, MAX_CONCURRENT, &cancel, |index| {
+            let child = child.clone();
+            let prompt = nodes[index].prompt.clone();
+            async move {
+                let mut agent = child.child_without(&[GRAPH_TOOL_NAME, TOOL_NAME])?;
+                let mut outcome = agent
+                    .run(&prompt, &mut |_| {})
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if matches!(&outcome.stop, StopReason::Other(reason) if reason == "cancelled") {
+                    if !outcome.text.trim().is_empty() {
+                        outcome.text.push_str("\n\n");
+                    }
+                    outcome.text.push_str("cancelled before it finished");
+                }
+                Ok((outcome.text, outcome.steps, outcome.tool_calls))
+            }
+        })
+        .await;
+        Ok(ToolOutput::new(render(&nodes, &statuses)))
+    }
+}
+
+fn render(nodes: &[Node], statuses: &[NodeStatus]) -> String {
+    const ANSWER_CAP: usize = 4096;
+    const TOTAL_CAP: usize = 32768;
+    let mut text = String::new();
+    let (mut passed, mut failed, mut skipped) = (0usize, 0usize, 0usize);
+    let mut used = 0usize;
+    for (node, status) in nodes.iter().zip(statuses) {
+        match status {
+            NodeStatus::Passed {
+                answer,
+                steps,
+                tool_calls,
+            } => {
+                passed += 1;
+                text.push_str(&format!(
+                    "✓ {} — {steps} step{}, {tool_calls} tool call{}\n",
+                    node.label,
+                    plural(*steps as usize),
+                    plural(*tool_calls),
+                ));
+                let answer = answer.trim();
+                if answer.is_empty() {
+                    continue;
+                }
+                let (shown, cut) = clip(answer, ANSWER_CAP);
+                if used + shown.len() > TOTAL_CAP {
+                    text.push_str("  (omitted; the result reached 32 KiB)\n");
+                    continue;
+                }
+                used += shown.len();
+                for line in shown.lines() {
+                    text.push_str("  ");
+                    text.push_str(line);
+                    text.push('\n');
+                }
+                if cut {
+                    text.push_str("  … (truncated at 4 KiB)\n");
+                }
+            }
+            NodeStatus::Failed(reason) => {
+                failed += 1;
+                text.push_str(&format!("× {} — failed: {reason}\n", node.label));
+            }
+            NodeStatus::Skipped(reason) => {
+                skipped += 1;
+                text.push_str(&format!("- {} — skipped: {reason}\n", node.label));
+            }
+        }
+    }
+    text.push_str(&format!(
+        "tasks: {passed} passed, {failed} failed, {skipped} skipped"
+    ));
+    text
+}
+
+fn plural(count: usize) -> &'static str {
+    if count == 1 { "" } else { "s" }
+}
+
+fn clip(text: &str, cap: usize) -> (&str, bool) {
+    if text.len() <= cap {
+        return (text, false);
+    }
+    let mut end = cap;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&text[..end], true)
+}
+
 fn text<'a>(item: &'a Value, key: &str, index: usize) -> Result<&'a str, ToolError> {
     item.get(key)
         .and_then(Value::as_str)
@@ -157,7 +400,108 @@ fn invalid(message: impl Into<String>) -> ToolError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use niki_agent::CancelHandle;
     use serde_json::json;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test]
+    async fn the_cap_holds_and_independent_nodes_all_finish() {
+        let nodes = parse_nodes(&json!({
+            "tasks": [
+                {"label": "a", "prompt": "a"},
+                {"label": "b", "prompt": "b"},
+                {"label": "c", "prompt": "c"},
+                {"label": "d", "prompt": "d"}
+            ]
+        }))
+        .expect("nodes");
+        let waves = waves(&nodes).expect("waves");
+        let cancel = CancelHandle::new();
+        let live = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let (live_run, peak_run) = (Arc::clone(&live), Arc::clone(&peak));
+        let statuses = schedule(&nodes, &waves, 2, &cancel, |_| {
+            let (live, peak) = (Arc::clone(&live_run), Arc::clone(&peak_run));
+            async move {
+                let now = live.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                tokio::task::yield_now().await;
+                live.fetch_sub(1, Ordering::SeqCst);
+                Ok(("done".to_owned(), 1, 0))
+            }
+        })
+        .await;
+        assert_eq!(statuses.len(), 4);
+        assert!(
+            statuses
+                .iter()
+                .all(|s| matches!(s, NodeStatus::Passed { .. }))
+        );
+        assert_eq!(
+            peak.load(Ordering::SeqCst),
+            2,
+            "the limit is reached, not exceeded"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failure_skips_its_dependents_and_spares_the_rest() {
+        let nodes = parse_nodes(&json!({
+            "tasks": [
+                {"label": "schema", "prompt": "schema"},
+                {"label": "api", "prompt": "api", "depends_on": ["schema"]},
+                {"label": "docs", "prompt": "docs", "depends_on": ["api"]},
+                {"label": "lint", "prompt": "lint"}
+            ]
+        }))
+        .expect("nodes");
+        let waves = waves(&nodes).expect("waves");
+        let cancel = CancelHandle::new();
+        let statuses = schedule(&nodes, &waves, 3, &cancel, |index| async move {
+            if index == 0 {
+                Err("provider refused".to_owned())
+            } else {
+                Ok(("done".to_owned(), 1, 0))
+            }
+        })
+        .await;
+        assert!(matches!(statuses[0], NodeStatus::Failed(_)));
+        assert!(matches!(&statuses[1], NodeStatus::Skipped(reason) if reason.contains("schema")));
+        assert!(matches!(&statuses[2], NodeStatus::Skipped(reason) if reason.contains("api")));
+        assert!(matches!(statuses[3], NodeStatus::Passed { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_graph_starts_no_later_wave() {
+        let nodes = parse_nodes(&json!({
+            "tasks": [
+                {"label": "first", "prompt": "first"},
+                {"label": "second", "prompt": "second", "depends_on": ["first"]}
+            ]
+        }))
+        .expect("nodes");
+        let waves = waves(&nodes).expect("waves");
+        let cancel = CancelHandle::new();
+        let started = Arc::new(AtomicUsize::new(0));
+        let started_run = Arc::clone(&started);
+        let statuses = schedule(&nodes, &waves, 2, &cancel, |_| {
+            let started = Arc::clone(&started_run);
+            let cancel = cancel.clone();
+            async move {
+                started.fetch_add(1, Ordering::SeqCst);
+                cancel.cancel();
+                Ok(("done".to_owned(), 1, 0))
+            }
+        })
+        .await;
+        assert_eq!(
+            started.load(Ordering::SeqCst),
+            1,
+            "the second wave never ran"
+        );
+        assert!(matches!(&statuses[1], NodeStatus::Skipped(reason) if reason == "cancelled"));
+    }
 
     #[test]
     fn a_dependency_orders_the_waves() {

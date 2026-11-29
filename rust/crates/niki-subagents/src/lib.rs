@@ -11,7 +11,9 @@
 
 mod graph;
 
-pub use graph::{GRAPH_TOOL_NAME, MAX_CONCURRENT, MAX_NODES, Node, parse_nodes, waves};
+pub use graph::{
+    GRAPH_TOOL_NAME, GraphTool, MAX_CONCURRENT, MAX_NODES, Node, NodeStatus, parse_nodes, waves,
+};
 
 use std::env;
 use std::sync::Arc;
@@ -76,6 +78,12 @@ impl SubagentTool {
     pub fn with_step_budget(mut self, steps: u32) -> Self {
         self.step_budget = steps;
         self
+    }
+
+    /// The handle a graph scheduler watches while children run.
+    #[must_use]
+    pub fn cancel_handle(&self) -> CancelHandle {
+        self.cancel.clone()
     }
 
     /// Build a child from the session's tools, dropping every name in `names`.

@@ -8,12 +8,12 @@ repository.workspace = true
 description = "The task tool: delegate one self-contained job to a child agent"
 
 [dependencies]
+futures-util.workspace = true
 niki-agent = { path = "../niki-agent" }
 niki-tools = { path = "../niki-tools" }
 serde_json.workspace = true
 
 [dev-dependencies]
-futures-util.workspace = true
 niki-provider = { path = "../niki-provider" }
 tempfile.workspace = true
 tokio.workspace = true
