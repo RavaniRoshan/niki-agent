@@ -5,6 +5,7 @@
 //! releases, and it holds the state the renderer needs without depending on a
 //! terminal.
 
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -31,6 +32,59 @@ pub enum Action {
     ScrollEnd,
     ApprovalYes,
     ApprovalNo,
+    /// Stop the running turn (`ctrl+c`).
+    Cancel,
+    /// Start a new session (`ctrl+n`).
+    NewSession,
+    /// Open the session browser (`ctrl+r`).
+    SessionBrowser,
+    /// Open the whole conversation (`ctrl+t`).
+    Transcript,
+    /// Copy the newest answer (`ctrl+y`).
+    CopyAnswer,
+}
+
+impl Action {
+    /// The name a `[keys]` entry uses, or the empty string for an action the
+    /// live app does not route through the keymap.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cancel => "cancel",
+            Self::Quit => "quit",
+            Self::NewSession => "new",
+            Self::SessionBrowser => "sessions",
+            Self::Transcript => "transcript",
+            Self::CopyAnswer => "copy",
+            Self::ToggleToolOutput => "tools",
+            Self::OpenEditor => "editor",
+            Self::Help => "help",
+            Self::ToggleAutoApprove => "mode",
+            _ => "",
+        }
+    }
+
+    /// The action a `[keys]` name refers to, when the live app handles it.
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "the keymap API names it from_str, and callers should not have to import a trait"
+    )]
+    #[must_use]
+    pub fn from_str(name: &str) -> Option<Self> {
+        Some(match name {
+            "cancel" => Self::Cancel,
+            "quit" => Self::Quit,
+            "new" => Self::NewSession,
+            "sessions" => Self::SessionBrowser,
+            "transcript" => Self::Transcript,
+            "copy" => Self::CopyAnswer,
+            "tools" => Self::ToggleToolOutput,
+            "editor" => Self::OpenEditor,
+            "help" => Self::Help,
+            "mode" => Self::ToggleAutoApprove,
+            _ => return None,
+        })
+    }
 }
 
 /// One key chord and the action it dispatches.
@@ -117,6 +171,138 @@ pub fn action_for(event: KeyEvent) -> Option<Action> {
         .map(|binding| binding.action)
 }
 
+/// The chords the live app dispatches, in the order help lists them.
+const LIVE_KEYS: &[(&str, Action)] = &[
+    ("ctrl+c", Action::Cancel),
+    ("ctrl+d", Action::Quit),
+    ("ctrl+n", Action::NewSession),
+    ("ctrl+r", Action::SessionBrowser),
+    ("ctrl+t", Action::Transcript),
+    ("ctrl+y", Action::CopyAnswer),
+    ("ctrl+e", Action::ToggleToolOutput),
+    ("ctrl+g", Action::OpenEditor),
+    ("f1", Action::Help),
+    ("shift+tab", Action::ToggleAutoApprove),
+];
+
+/// The live app's key table, replaceable per chord from `[keys]`.
+///
+/// The free [`BINDINGS`] table stays the replay front end's; this is the table
+/// the shipped app runs and the help overlay draws.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keymap {
+    bindings: Vec<Binding>,
+}
+
+/// A `[keys]` entry that cannot be used, worded for the file's author.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeymapError(String);
+
+impl KeymapError {
+    fn new(chord: &str, message: impl AsRef<str>) -> Self {
+        Self(format!("keys: {chord}: {}", message.as_ref()))
+    }
+}
+
+impl std::fmt::Display for KeymapError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for KeymapError {}
+
+impl Keymap {
+    /// The shipped default: the chords the live app runs.
+    #[must_use]
+    pub fn standard() -> Self {
+        Self {
+            bindings: LIVE_KEYS
+                .iter()
+                .map(|(label, action)| {
+                    let (key, modifiers) = parse_chord(label).expect("a built-in chord parses");
+                    Binding {
+                        key,
+                        modifiers,
+                        action: *action,
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    /// The default table with each `[keys]` pair added.
+    ///
+    /// An override adds a chord; the action keeps its default chord. A pair
+    /// that cannot be used is an error naming the line, never a silent
+    /// fallback:
+    ///
+    /// - an unparsable chord, or `f0`..`f13+`, is `not a chord`;
+    /// - `ctrl+c` and `ctrl+d` work inside modals and cannot move, so they are
+    ///   `fixed`;
+    /// - an action name the app does not route is `` unknown action `name` ``;
+    /// - a chord already bound to another action is `already bound to name`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`KeymapError`] for any of the cases above.
+    pub fn with_overrides(overrides: &BTreeMap<String, String>) -> Result<Self, KeymapError> {
+        let mut map = Self::standard();
+        for (chord, name) in overrides {
+            let Some((key, modifiers)) = parse_chord(chord) else {
+                return Err(KeymapError::new(chord, "not a chord"));
+            };
+            let fixed = (key == KeyCode::Char('c') || key == KeyCode::Char('d'))
+                && modifiers == KeyModifiers::CONTROL;
+            if fixed {
+                return Err(KeymapError::new(chord, "fixed"));
+            }
+            let Some(action) = Action::from_str(name) else {
+                return Err(KeymapError::new(chord, format!("unknown action `{name}`")));
+            };
+            let existing = map
+                .bindings
+                .iter()
+                .find(|binding| binding.key == key && binding.modifiers == modifiers)
+                .map(|binding| binding.action);
+            match existing {
+                Some(bound) if bound != action => {
+                    return Err(KeymapError::new(
+                        chord,
+                        format!("already bound to {}", bound.as_str()),
+                    ));
+                }
+                Some(_) => {}
+                None => map.bindings.push(Binding {
+                    key,
+                    modifiers,
+                    action,
+                }),
+            }
+        }
+        Ok(map)
+    }
+
+    /// The table as it stands, in the order help lists it.
+    #[must_use]
+    pub fn bindings(&self) -> &[Binding] {
+        &self.bindings
+    }
+
+    /// Resolve a key event against this table.
+    #[must_use]
+    pub fn action_for(&self, event: KeyEvent) -> Option<Action> {
+        self.bindings
+            .iter()
+            .find(|binding| {
+                binding.key == event.code
+                    && event.modifiers.contains(binding.modifiers)
+                    && binding.modifiers.contains(event.modifiers)
+            })
+            .map(|binding| binding.action)
+    }
+}
+
 /// Parse a binding label such as `ctrl+shift+p` or `escape`.
 #[must_use]
 pub fn parse_chord(label: &str) -> Option<(KeyCode, KeyModifiers)> {
@@ -141,6 +327,13 @@ pub fn parse_chord(label: &str) -> Option<(KeyCode, KeyModifiers)> {
             "home" => key = Some(KeyCode::Home),
             "end" => key = Some(KeyCode::End),
             "space" => key = Some(KeyCode::Char(' ')),
+            other if other.len() > 1 && other.starts_with('f') => {
+                let number: u8 = other[1..].parse().ok()?;
+                if !(1..=12).contains(&number) {
+                    return None;
+                }
+                key = Some(KeyCode::F(number));
+            }
             other if other.chars().count() == 1 => {
                 key = other.chars().next().map(KeyCode::Char);
             }
@@ -175,6 +368,7 @@ pub fn chord_label(binding: &Binding) -> String {
         KeyCode::Char(character) => character.to_string(),
         KeyCode::Esc => "escape".to_owned(),
         KeyCode::BackTab => "shift+tab".to_owned(),
+        KeyCode::F(number) => format!("f{number}"),
         other => format!("{other:?}").to_ascii_lowercase(),
     });
     parts.join("+")
@@ -226,7 +420,11 @@ impl AppState {
     pub fn apply(&mut self, action: Action) -> bool {
         match action {
             Action::Quit | Action::QuitOrInterrupt => return true,
-            Action::Interrupt => self.model.status = Some("cancelled".to_owned()),
+            Action::Interrupt | Action::Cancel => {
+                self.model.status = Some("cancelled".to_owned());
+            }
+            Action::NewSession => self.composer = "/new".to_owned(),
+            Action::SessionBrowser | Action::Transcript | Action::CopyAnswer => {}
             Action::CommandPalette => self.composer = "/".to_owned(),
             Action::Help => self.composer = "/help".to_owned(),
             Action::ToggleAutoApprove => self.auto_approve = !self.auto_approve,
@@ -288,6 +486,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
 
     fn event(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
@@ -400,5 +599,109 @@ mod tests {
             assert!(!screen_reader_enabled(Some(value)), "{value}");
         }
         assert!(!screen_reader_enabled(None));
+    }
+
+    fn keys(map: &Keymap, label: &str) -> Option<Action> {
+        let (code, modifiers) = parse_chord(label).expect(label);
+        map.action_for(KeyEvent::new(code, modifiers))
+    }
+
+    #[test]
+    fn the_default_map_is_the_live_apps_chords() {
+        let map = Keymap::standard();
+        for (label, action) in [
+            ("ctrl+c", Action::Cancel),
+            ("ctrl+d", Action::Quit),
+            ("ctrl+n", Action::NewSession),
+            ("ctrl+r", Action::SessionBrowser),
+            ("ctrl+t", Action::Transcript),
+            ("ctrl+y", Action::CopyAnswer),
+            ("ctrl+e", Action::ToggleToolOutput),
+            ("ctrl+g", Action::OpenEditor),
+            ("f1", Action::Help),
+            ("shift+tab", Action::ToggleAutoApprove),
+        ] {
+            assert_eq!(keys(&map, label), Some(action), "{label}");
+        }
+        assert_eq!(map.bindings().len(), 10);
+    }
+
+    #[test]
+    fn an_override_adds_a_chord_to_the_action() {
+        let overrides = BTreeMap::from([("f2".to_owned(), "sessions".to_owned())]);
+        let map = Keymap::with_overrides(&overrides).expect("valid override");
+        assert_eq!(keys(&map, "f2"), Some(Action::SessionBrowser));
+        assert_eq!(
+            keys(&map, "ctrl+r"),
+            Some(Action::SessionBrowser),
+            "the default chord still works"
+        );
+    }
+
+    #[test]
+    fn a_bad_override_names_the_line() {
+        let unknown = BTreeMap::from([("f2".to_owned(), "teleport".to_owned())]);
+        assert_eq!(
+            Keymap::with_overrides(&unknown).unwrap_err().to_string(),
+            "keys: f2: unknown action `teleport`"
+        );
+
+        let chord = BTreeMap::from([("ctrl+".to_owned(), "quit".to_owned())]);
+        assert!(
+            Keymap::with_overrides(&chord)
+                .unwrap_err()
+                .to_string()
+                .starts_with("keys: ctrl+:")
+        );
+
+        let fixed = BTreeMap::from([("ctrl+c".to_owned(), "transcript".to_owned())]);
+        assert_eq!(
+            Keymap::with_overrides(&fixed).unwrap_err().to_string(),
+            "keys: ctrl+c: fixed"
+        );
+    }
+
+    #[test]
+    fn two_actions_on_one_chord_are_refused() {
+        let overrides = BTreeMap::from([("ctrl+r".to_owned(), "transcript".to_owned())]);
+        assert_eq!(
+            Keymap::with_overrides(&overrides).unwrap_err().to_string(),
+            "keys: ctrl+r: already bound to sessions"
+        );
+    }
+
+    #[test]
+    fn action_names_round_trip() {
+        for action in [
+            Action::Cancel,
+            Action::Quit,
+            Action::NewSession,
+            Action::SessionBrowser,
+            Action::Transcript,
+            Action::CopyAnswer,
+            Action::ToggleToolOutput,
+            Action::OpenEditor,
+            Action::Help,
+            Action::ToggleAutoApprove,
+        ] {
+            assert_eq!(Action::from_str(action.as_str()), Some(action));
+        }
+        assert_eq!(Action::from_str("nope"), None);
+    }
+
+    #[test]
+    fn function_keys_parse_and_print() {
+        assert_eq!(parse_chord("f1"), Some((KeyCode::F(1), KeyModifiers::NONE)));
+        assert_eq!(
+            parse_chord("f12"),
+            Some((KeyCode::F(12), KeyModifiers::NONE))
+        );
+        assert_eq!(parse_chord("f13"), None);
+        let binding = Binding {
+            key: KeyCode::F(2),
+            modifiers: KeyModifiers::NONE,
+            action: Action::SessionBrowser,
+        };
+        assert_eq!(chord_label(&binding), "f2");
     }
 }
