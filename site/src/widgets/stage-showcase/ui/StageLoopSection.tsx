@@ -260,7 +260,7 @@ export function StageLoopSection() {
           <h2 className="mt-4 font-display text-[28px] sm:text-[34px] lg:text-[40px] leading-[1.08] text-foreground max-w-[720px]">
             Read, ask, change, prove.
           </h2>
-          <p className="mt-4 max-w-[620px] text-[14.5px] sm:text-[15.5px] leading-[1.6] text-muted-foreground">
+          <p className="mt-4 max-w-[512px] text-[14.5px] sm:text-[15.5px] leading-[1.6] text-muted-foreground">
             A prompt goes in. The agent reads before it writes, stops at the approval card when a
             write leaves the workspace, then runs the tests it just made fail. The turn closes with
             one line you can read without scrolling.

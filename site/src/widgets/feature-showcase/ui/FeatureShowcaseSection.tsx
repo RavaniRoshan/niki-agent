@@ -116,7 +116,7 @@ export function FeatureShowcaseSection() {
           <h2 className="mt-4 font-display text-[28px] sm:text-[34px] lg:text-[40px] leading-[1.08] text-foreground max-w-[720px]">
             Nothing changes until you say yes.
           </h2>
-          <p className="mt-4 max-w-[620px] text-[14.5px] sm:text-[15.5px] leading-[1.6] text-muted-foreground">
+          <p className="mt-4 max-w-[512px] text-[14.5px] sm:text-[15.5px] leading-[1.6] text-muted-foreground">
             The agent reads, edits, and runs — but a command the policy does not permit waits on a
             card that names exactly what would run. Every turn then closes with one line you can
             read at a glance.

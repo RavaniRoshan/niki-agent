@@ -31,6 +31,37 @@
   letter-spacing: -0.02em;
 }
 
+/* A prose paragraph that runs the full 1100px column is a wall of text; the
+   measure holds it near 70 characters, tables and code stay full width. */
+.vp-doc p {
+  max-width: 64ch;
+  text-wrap: pretty;
+}
+
+.vp-doc li {
+  text-wrap: pretty;
+}
+
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3 {
+  text-wrap: balance;
+}
+
+/* The language label on a code block is text, so it holds 4.5:1 in light mode.
+   Scoped past `.dark` so the dark theme keeps its own value. */
+html:not(.dark) {
+  --vp-code-lang-color: #66666d;
+}
+
+/* Home feature cards: the framework's 16px title over 14px body is one step
+   short of a readable hierarchy, so the title takes a size of its own. */
+.VPFeature .box .title {
+  font-size: 17.5px;
+  line-height: 26px;
+  letter-spacing: -0.005em;
+}
+
 /* Tables in the reference pages get dense: keep the header readable. */
 .vp-doc table th {
   white-space: nowrap;

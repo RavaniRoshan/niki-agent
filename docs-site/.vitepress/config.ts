@@ -54,7 +54,7 @@ export default defineConfig({
     return [['link', { rel: 'canonical', href: canonical(pageData.relativePath) }]]
   },
   markdown: {
-    theme: { light: 'github-light', dark: 'github-dark' },
+    theme: { light: 'github-light-high-contrast', dark: 'github-dark' },
   },
   themeConfig: {
     logo: '/mark.svg',

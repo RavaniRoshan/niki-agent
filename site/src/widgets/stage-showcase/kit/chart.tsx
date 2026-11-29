@@ -147,7 +147,7 @@ export function Chart({ data, kind = 'line', width, height, show = true, area = 
     }
     g.style.transition = 'opacity 0.15s ease'
     if (c) {
-      c.style.transition = 'opacity 0.2s ease, transform 0.3s cubic-bezier(0.34, 1.4, 0.64, 1)'
+      c.style.transition = 'opacity 0.2s ease, transform 0.3s cubic-bezier(0.34, 1, 0.64, 1)'
       c.style.opacity = '1'
       c.style.transform = 'none'
     }

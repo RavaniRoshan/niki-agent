@@ -91,6 +91,7 @@ export function BottomCtaAndFooter({
         ink={isDark ? 'oklch(0.974 0.004 281.223)' : 'oklch(0.12 0.031 273.513)'}
         muted={isDark ? 'oklch(0.789 0.011 236.635)' : 'oklch(0.39 0.013 236.931)'}
         accent="oklch(0.473 0.283 265.93)"
+        accentText={isDark ? 'oklch(0.74 0.16 272)' : undefined}
         accentDeep="oklch(0.38 0.25 265.93)"
         accentInk="#ffffff"
         fontSans='"Geist", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
