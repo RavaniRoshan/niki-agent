@@ -283,6 +283,10 @@ export type TicketStubFooterProps = {
   muted?: string
   /** The ticket surface. */
   accent?: string
+  /** Accent for small text set directly on the page colour; defaults to
+      `accent` and only needs a separate value when `accent` is too dark
+      to read against `background`. */
+  accentText?: string
   /** The stub, a shade darker than the ticket. */
   accentDeep?: string
   /** Text and wordmark on the ticket. */
@@ -349,7 +353,7 @@ const CSS =
   ".tsf-nav-item span:first-child{font-family:var(--tsf-mono);font-size:11.5px;color:var(--tsf-muted);font-variant-numeric:tabular-nums}" +
   ".tsf-nav-item:hover{background:color-mix(in srgb,var(--tsf-ink) 5%,transparent)}" +
   ".tsf-nav-item:hover span,.tsf-nav-item[aria-current] span{transform:translateX(5px)}" +
-  ".tsf-nav-item:hover span:first-child,.tsf-nav-item[aria-current] span:first-child{color:var(--tsf-accent)}" +
+  ".tsf-nav-item:hover span:first-child,.tsf-nav-item[aria-current] span:first-child{color:var(--tsf-accent-text)}" +
   ".tsf-nav-item[aria-current]{color:var(--tsf-ink)}" +
   ".tsf-nav-bar{position:absolute;left:-1px;top:0;width:2px;height:clamp(24px,2.4cqw,32px);background:var(--tsf-accent);transform:translateY(calc(var(--i) * (100% + 1px)));transition:transform .45s cubic-bezier(.7,0,.2,1);pointer-events:none}" +
   // hero
@@ -398,7 +402,7 @@ const CSS =
   ".tsf-stub::after{content:'';position:absolute;right:0;top:14px;bottom:14px;width:1px;background-image:linear-gradient(to bottom,color-mix(in srgb,var(--tsf-aink) 45%,transparent) 50%,transparent 50%);background-size:1px 7px}" +
   ".tsf-stub:hover{transform:rotate(-1.4deg) translateY(-2px);filter:brightness(1.08)}" +
   ".tsf-stub:active{transform:rotate(-3deg) translateY(3px)}" +
-  ".tsf-stub svg{width:clamp(30px,4.2cqw,54px);height:clamp(30px,4.2cqw,54px);max-width:none;transition:transform .7s cubic-bezier(.3,1.5,.4,1)}" +
+  ".tsf-stub svg{width:clamp(30px,4.2cqw,54px);height:clamp(30px,4.2cqw,54px);max-width:none;transition:transform .7s cubic-bezier(.22,1,.36,1)}" +
   ".tsf-stub-tip{position:absolute;left:0;right:0;bottom:12px;text-align:center;font-family:var(--tsf-mono);font-size:10px;letter-spacing:.14em;text-transform:uppercase;opacity:0;transform:translateY(4px);transition:opacity .3s,transform .3s}" +
   ".tsf-stub:hover .tsf-stub-tip,.tsf-stub:focus-visible .tsf-stub-tip{opacity:.78;transform:none}" +
   ".tsf-main{position:relative;display:grid;grid-template-columns:var(--rail) minmax(0,1fr) var(--rail) minmax(0,1fr);background:var(--tsf-accent);min-width:0}" +
@@ -431,8 +435,8 @@ const CSS =
   ".tsf-foot-r{grid-column:6;display:flex;align-items:center;gap:clamp(14px,2.6cqw,32px);white-space:nowrap}" +
   ".tsf-foot-r>span{color:var(--tsf-muted)}" +
   ".tsf-foot-r a{position:relative;color:color-mix(in srgb,var(--tsf-ink) 88%,transparent);transition:color .2s}" +
-  ".tsf-foot-r a:hover{color:var(--tsf-accent)}" +
-  ".tsf-top{grid-column:7;justify-self:center;width:14px;height:14px;display:grid;place-items:center;color:var(--tsf-accent);transition:transform .6s cubic-bezier(.3,1.5,.4,1)}" +
+  ".tsf-foot-r a:hover{color:var(--tsf-accent-text)}" +
+  ".tsf-top{grid-column:7;justify-self:center;width:14px;height:14px;display:grid;place-items:center;color:var(--tsf-accent-text);transition:transform .6s cubic-bezier(.22,1,.36,1)}" +
   ".tsf-top svg{width:14px;height:14px;max-width:none}" +
   ".tsf-top:hover{transform:rotate(-90deg) scale(1.25)}" +
   "@keyframes tsf-blink{50%{opacity:0}}" +
@@ -1022,6 +1026,7 @@ export default function TicketStubFooter({
   ink = "#e6dcc6",
   muted = "#8c867b",
   accent = "#ff6d36",
+  accentText,
   accentDeep = "#d95a32",
   accentInk = "#1b1a19",
   fontSans = SANS,
@@ -1117,6 +1122,7 @@ export default function TicketStubFooter({
     "--tsf-ink": ink,
     "--tsf-muted": muted,
     "--tsf-accent": accent,
+    "--tsf-accent-text": accentText ?? accent,
     "--tsf-deep": accentDeep,
     "--tsf-aink": accentInk,
     "--tsf-sans": fontSans,

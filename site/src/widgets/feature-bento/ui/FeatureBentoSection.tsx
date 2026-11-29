@@ -407,7 +407,7 @@ export function FeatureBentoSection({ onSelectDetail }: FeatureBentoSectionProps
               aria-label="Live terminal theme preview"
               className="bento-seq-satellite absolute left-4 right-4 bottom-3.5 z-20 flex flex-wrap items-center justify-between gap-2 pointer-events-none"
             >
-              <div className="pointer-events-auto inline-flex flex-wrap items-center rounded-[2px] border border-[#3d5170] bg-[#0e131f]/95 p-0.5 shadow-xl font-tech text-[10px]">
+              <div className="pointer-events-auto inline-flex flex-wrap items-center rounded-[2px] border border-[#3d5170] bg-[#0e131f]/95 p-0.5 shadow-xl font-tech text-[11px]">
                 {NIKI_THEMES.map((palette) => {
                   const selected = palette.id === activePalette.id;
                   return (
@@ -433,7 +433,7 @@ export function FeatureBentoSection({ onSelectDetail }: FeatureBentoSectionProps
                 })}
               </div>
 
-              <div className="pointer-events-auto rounded-[2px] border border-[#3d5170] bg-[#141c2b]/95 px-3 py-1.5 shadow-xl font-tech text-[10.5px] flex items-center gap-2.5">
+              <div className="pointer-events-auto rounded-[2px] border border-[#3d5170] bg-[#141c2b]/95 px-3 py-1.5 shadow-xl font-tech text-[11px] flex items-center gap-2.5">
                 <span className="text-[#9eb0c7]">Spinner</span>
                 <span className="text-[#9ec8f8] font-medium tabular-nums">
                   {composerState === 'idle' ? 'paused' : 'running'}
@@ -532,7 +532,7 @@ export function FeatureBentoSection({ onSelectDetail }: FeatureBentoSectionProps
                     type="button"
                     onClick={handleCopyToml}
                     aria-label={tomlCopied ? 'TOML configuration copied' : `Copy ${currentGateway.label} TOML`}
-                    className="inline-flex items-center gap-1 rounded-[2px] border border-[#3d5170] bg-[#141c2b] px-2 py-0.5 text-[10px] text-[#dce7f5] hover:border-[#9ec8f8] hover:text-white transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-[2px] border border-[#3d5170] bg-[#141c2b] px-2 py-0.5 text-[11px] text-[#dce7f5] hover:border-[#9ec8f8] hover:text-white transition-colors cursor-pointer"
                   >
                     {tomlCopied ? (
                       <>

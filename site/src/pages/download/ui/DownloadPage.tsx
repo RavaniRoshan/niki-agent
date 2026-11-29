@@ -127,7 +127,7 @@ function ArchiveCard({
           <p className="mt-0.5 text-[11.5px] text-muted-foreground">{archive.note}</p>
         </div>
         {highlighted && (
-          <span className="font-tech text-[9.5px] uppercase tracking-[0.16em] text-chart-2">Detected</span>
+          <span className="font-tech text-[11px] uppercase tracking-[0.16em] text-chart-2">Detected</span>
         )}
       </div>
 
@@ -151,7 +151,7 @@ function ArchiveCard({
 
       {digest && (
         <div className="flex items-center gap-2 border-t border-grid pt-2">
-          <code className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-muted-foreground" title={digest}>
+          <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground" title={digest}>
             sha256:{digest}
           </code>
           <CopyButton value={digest} label="Hash" />
@@ -217,11 +217,10 @@ export function DownloadPage() {
       description={`Download Niki Agent ${VERSION}: one native binary for Linux, macOS, and Windows, with a one-line installer and SHA256SUMS.`}
     >
       <div className="mx-auto w-full max-w-[1100px] px-5 py-12 md:px-8 md:py-16">
-        <p className="font-tech text-[11px] uppercase tracking-[0.2em] text-muted-foreground">Download</p>
-        <h1 className="mt-3 max-w-[18ch] text-[34px] leading-[1.05] font-semibold tracking-[-0.02em] md:text-[50px]">
+        <h1 className="max-w-[18ch] text-[34px] leading-[1.05] font-semibold tracking-[-0.02em] md:text-[50px]">
           One binary. No runtime.
         </h1>
-        <p className="mt-4 max-w-[62ch] text-[14.5px] leading-relaxed text-muted-foreground">
+        <p className="mt-4 max-w-[56ch] text-[14.5px] leading-relaxed text-muted-foreground">
           Niki ships as a single self-contained executable. There is no interpreter to install, no package
           manager step, and no account. Pick a platform, or run the installer and let it verify the archive
           against <code className="font-mono text-foreground">SHA256SUMS</code>.
@@ -241,7 +240,7 @@ export function DownloadPage() {
 
         <div className="mt-8 grid gap-4 lg:grid-cols-[1.05fr_1fr]">
           <div className="min-w-0 border border-grid-strong bg-card/70 p-5">
-            <p className="font-tech text-[10.5px] uppercase tracking-[0.18em] text-muted-foreground">
+            <p className="font-tech text-[11px] uppercase tracking-[0.18em] text-muted-foreground">
               Recommended for this device
             </p>
             <p className="mt-2 text-[18px] font-medium">
@@ -269,7 +268,7 @@ export function DownloadPage() {
             </p>
             {detectedAsset?.digest && (
               <div className="mt-2 flex items-start gap-2">
-                <code className="min-w-0 flex-1 break-all font-mono text-[10.5px] text-muted-foreground">
+                <code className="min-w-0 flex-1 break-all font-mono text-[11px] text-muted-foreground">
                   {detectedAsset.digest}
                 </code>
                 <CopyButton value={detectedAsset.digest.replace(/^sha256:/, '')} label="Hash" />
@@ -278,7 +277,7 @@ export function DownloadPage() {
           </div>
 
           <div className="min-w-0 border border-grid bg-card/45 p-5">
-            <p className="font-tech text-[10.5px] uppercase tracking-[0.18em] text-muted-foreground">
+            <p className="font-tech text-[11px] uppercase tracking-[0.18em] text-muted-foreground">
               Installer script
             </p>
             <div className="mt-3 flex gap-1" role="tablist" aria-label="Installer platform">
@@ -363,7 +362,7 @@ export function DownloadPage() {
 
         <section className="mt-12">
           <h2 className="font-tech text-[11px] uppercase tracking-[0.2em] text-muted-foreground">Verify</h2>
-          <p className="mt-3 max-w-[62ch] text-[13.5px] leading-relaxed text-muted-foreground">
+          <p className="mt-3 max-w-[56ch] text-[13.5px] leading-relaxed text-muted-foreground">
             Download <code className="font-mono text-foreground">SHA256SUMS</code> from the same release,
             then check the archive before unpacking it. A match proves the bytes are the ones the release
             published; it does not prove who built them.

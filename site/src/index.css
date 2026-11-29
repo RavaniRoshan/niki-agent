@@ -129,6 +129,9 @@
   --accent: oklch(0.513 0.279 289.739);
   --accent-foreground: oklch(1 0 180);
   --ring: oklch(0.473 0.283 265.93);
+  /* Chart 2 is a text accent in this band, so it darkens until it clears
+     4.5:1 on the band surface; the dark band keeps the lighter value. */
+  --chart-2: oklch(0.52 0.16 245.961);
 }
 
 @theme inline {
@@ -299,6 +302,20 @@
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+/* Ragged-line control: headings break evenly, body copy avoids a one-word
+   last line. Both degrade to normal wrapping where unsupported. */
+h1,
+h2,
+h3,
+h4 {
+  text-wrap: balance;
+}
+
+p,
+li {
+  text-wrap: pretty;
 }
 
 @media (prefers-reduced-motion: reduce) {

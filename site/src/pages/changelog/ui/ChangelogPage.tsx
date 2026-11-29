@@ -96,7 +96,7 @@ function ReleaseEntry({ release }: { release: ChangelogRelease }) {
       ) : (
         release.sections.map((section) => (
           <section key={section.title} className="mt-4">
-            <h3 className="font-tech text-[10.5px] uppercase tracking-[0.18em] text-muted-foreground">
+            <h3 className="font-tech text-[11px] uppercase tracking-[0.18em] text-muted-foreground">
               {section.title}
             </h3>
             <ul className="mt-2 space-y-1.5">
@@ -130,11 +130,10 @@ export function ChangelogPage() {
       description="Every Niki Agent release, newest first: what shipped, when, and which archive carries it."
     >
       <div className="mx-auto w-full max-w-[900px] px-5 py-12 md:px-8 md:py-16">
-        <p className="font-tech text-[11px] uppercase tracking-[0.2em] text-muted-foreground">Changelog</p>
-        <h1 className="mt-3 text-[34px] leading-[1.1] font-semibold tracking-[-0.02em] md:text-[46px]">
+        <h1 className="text-[34px] leading-[1.1] font-semibold tracking-[-0.02em] md:text-[46px]">
           Every release, in order.
         </h1>
-        <p className="mt-4 max-w-[62ch] text-[14.5px] leading-relaxed text-muted-foreground">
+        <p className="mt-4 max-w-[56ch] text-[14.5px] leading-relaxed text-muted-foreground">
           Generated from <code className="font-mono text-foreground">CHANGELOG.md</code> in the repository, so
           the page and the archive carry the same history. Newest first.
         </p>
@@ -157,7 +156,7 @@ export function ChangelogPage() {
         {latest && (
           <div className="mt-8 border border-grid-strong bg-card/70 p-5 md:p-6">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-              <span className="font-tech text-[10.5px] uppercase tracking-[0.18em] text-chart-2">Latest</span>
+              <span className="font-tech text-[11px] uppercase tracking-[0.18em] text-chart-2">Latest</span>
               <span className="font-tech text-[15px] font-medium">v{latest.version}</span>
               <span className="text-[12px] text-muted-foreground">{formatDate(latest.date)}</span>
             </div>
