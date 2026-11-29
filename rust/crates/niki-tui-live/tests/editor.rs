@@ -143,7 +143,11 @@ fn enter_runs_the_command_the_list_highlights() {
 fn a_space_or_plain_text_closes_the_list() {
     let mut app = app();
     type_text(&mut app, "/theme");
-    assert_eq!(names(&app), ["/theme"]);
+    assert_eq!(
+        names(&app),
+        ["/theme", "/settings"],
+        "`/settings` follows because its description names the theme"
+    );
     type_text(&mut app, " mono");
     assert!(app.completion().is_none());
 

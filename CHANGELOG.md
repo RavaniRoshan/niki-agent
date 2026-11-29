@@ -10,6 +10,12 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- A word from a command's description finds that command. `/totals` lists
+  `/cost`, and the row still completes to the name. Name and alias matches
+  always rank above description matches, queries shorter than three characters
+  keep their current meaning, and the words every description shares ("show",
+  "the", "list") are ignored rather than matching everything.
+
 - The composer finishes what an earlier prompt started: while the draft is a
   prefix of a prompt you sent before, the rest is drawn muted after the cursor
   and `Tab` inserts it. `Enter` still sends exactly what you typed, a draft with

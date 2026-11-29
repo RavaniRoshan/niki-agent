@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 053e37ae74852c36e5645a2f43f7dda5c961add0f0431cdf4faea3342c4534aa
+  source-sha256: 43ebd3642fe4dcb3c1eae83f6b6ca836491bf9776dad930ee32c92848b474d36
 -->
 # Changelog
 
@@ -14,6 +14,12 @@ The product is a single Rust binary, distributed as one archive per platform.
 ## [Unreleased]
 
 ### Added
+
+- A word from a command's description finds that command. `/totals` lists
+  `/cost`, and the row still completes to the name. Name and alias matches
+  always rank above description matches, queries shorter than three characters
+  keep their current meaning, and the words every description shares ("show",
+  "the", "list") are ignored rather than matching everything.
 
 - The composer finishes what an earlier prompt started: while the draft is a
   prefix of a prompt you sent before, the rest is drawn muted after the cursor

@@ -13,6 +13,7 @@ pub const MAX_COMPLETIONS: usize = 6;
 pub struct Completion {
     matches: Vec<&'static CommandInfo>,
     positions: Vec<Vec<usize>>,
+    tiers: Vec<u8>,
     selected: usize,
 }
 
@@ -25,19 +26,27 @@ impl Completion {
     /// for `/plan`, then one typo. A command whose alias matches is listed
     /// just below one whose name does.
     ///
+    /// A word from a command's summary is the last source: `/totals` finds
+    /// `/cost`, whose summary ends in "totals". It is consulted only for
+    /// queries of three characters or more and only when the name and every
+    /// alias found nothing, so a description hit always ranks below every name
+    /// and alias hit. A row found this way highlights nothing, because the
+    /// match is in text the row does not draw.
+    ///
     /// Among matches of the same quality, a command this person runs often
     /// comes first: the count adds at most forty points, which is less than the
     /// gap between one tier and the next, so a habit never beats a better
     /// match.
     #[must_use]
     pub fn of(draft: &str, usage: &CommandUsage) -> Option<Self> {
-        let (matches, positions) = matching(draft, usage);
+        let (matches, positions, tiers) = matching(draft, usage);
         if matches.is_empty() {
             return None;
         }
         Some(Self {
             matches,
             positions,
+            tiers,
             selected: 0,
         })
     }
@@ -54,6 +63,17 @@ impl Completion {
     #[must_use]
     pub fn positions(&self, index: usize) -> &[usize] {
         self.positions.get(index).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether the highlighted row was found by a word of its description
+    /// rather than by its name or an alias.
+    ///
+    /// Enter adopts a name or alias match; it never turns an unknown command
+    /// into a different one through a description. Tab takes any highlighted
+    /// row.
+    #[must_use]
+    pub fn selected_by_description(&self) -> bool {
+        self.tiers.get(self.selected).is_some_and(|tier| *tier > 0)
     }
 
     /// The index of the highlighted command.
@@ -94,14 +114,17 @@ impl Completion {
     }
 }
 
-fn matching(draft: &str, usage: &CommandUsage) -> (Vec<&'static CommandInfo>, Vec<Vec<usize>>) {
+fn matching(
+    draft: &str,
+    usage: &CommandUsage,
+) -> (Vec<&'static CommandInfo>, Vec<Vec<usize>>, Vec<u8>) {
     let Some(word) = draft.strip_prefix('/') else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     };
     if word.chars().any(char::is_whitespace) {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new());
     }
-    let mut ranked: Vec<(u32, usize, &'static CommandInfo, Vec<usize>)> = Vec::new();
+    let mut ranked: Vec<(u8, u32, usize, &'static CommandInfo, Vec<usize>)> = Vec::new();
     for (index, command) in COMMANDS.iter().enumerate() {
         let name = command.name.trim_start_matches('/');
         // The list draws the name with its slash, so a position the matcher
@@ -119,23 +142,28 @@ fn matching(draft: &str, usage: &CommandUsage) -> (Vec<&'static CommandInfo>, Ve
         // A name match carries positions for highlighting; an alias match
         // surfaces the command but highlights nothing, because the row draws
         // the name, not the alias. An alias sits just under the name it names.
-        let (found, from_name) = match (by_name, by_alias) {
+        let (found, from_name, tier) = match (by_name, by_alias) {
             (Some(name), Some(alias)) if alias.score > name.score => (
                 Match {
                     score: alias.score.saturating_sub(50),
                     positions: Vec::new(),
                 },
                 false,
+                0,
             ),
-            (Some(name), _) => (name, true),
+            (Some(name), _) => (name, true, 0),
             (None, Some(alias)) => (
                 Match {
                     score: alias.score.saturating_sub(50),
                     positions: Vec::new(),
                 },
                 false,
+                0,
             ),
-            (None, None) => continue,
+            (None, None) => match description_match(word, command.summary) {
+                Some(found) => (found, false, 1),
+                None => continue,
+            },
         };
         let positions = if from_name {
             found.positions.iter().map(|at| at + lead).collect()
@@ -145,20 +173,57 @@ fn matching(draft: &str, usage: &CommandUsage) -> (Vec<&'static CommandInfo>, Ve
         let score = found
             .score
             .saturating_add(usage_bonus(usage.count(command.name)));
-        ranked.push((score, index, command, positions));
+        ranked.push((tier, score, index, command, positions));
     }
     ranked.sort_by(
-        |(left_score, left_index, _, _), (right_score, right_index, _, _)| {
-            right_score
-                .cmp(left_score)
+        |(left_tier, left_score, left_index, _, _),
+         (right_tier, right_score, right_index, _, _)| {
+            left_tier
+                .cmp(right_tier)
+                .then_with(|| right_score.cmp(left_score))
                 .then_with(|| left_index.cmp(right_index))
         },
     );
-    ranked
+    let (tiers, rest): (Vec<u8>, Vec<_>) = ranked
         .into_iter()
         .take(MAX_COMPLETIONS)
-        .map(|(_, _, command, positions)| (command, positions))
-        .unzip()
+        .map(|(tier, _, _, command, positions)| (tier, (command, positions)))
+        .unzip();
+    let (commands, positions) = rest.into_iter().unzip();
+    (commands, positions, tiers)
+}
+
+/// The words every summary shares, which would match nearly any query.
+const STOP_WORDS: &[&str] = &[
+    "a", "an", "the", "and", "or", "of", "to", "for", "in", "on", "with", "by", "it", "its",
+    "your", "show", "list", "every",
+];
+
+/// The best match for `query` in one word of `summary`, or `None`.
+///
+/// Below three characters a query is too broad to search descriptions with, and
+/// so is a word. The match carries no positions: the row draws the name, not
+/// the description the query matched.
+fn description_match(query: &str, summary: &str) -> Option<Match> {
+    if query.chars().count() < 3 {
+        return None;
+    }
+    summary
+        .split_whitespace()
+        .filter_map(|word| {
+            let word = word
+                .trim_matches(|character: char| matches!(character, '.' | ',' | ':' | ';' | '\''));
+            if word.chars().count() < 3 || STOP_WORDS.contains(&word.to_ascii_lowercase().as_str())
+            {
+                return None;
+            }
+            niki_fuzzy::best(query, word)
+        })
+        .max_by_key(|found| found.score)
+        .map(|found| Match {
+            score: found.score,
+            positions: Vec::new(),
+        })
 }
 
 /// Points a command gains from having been run before.
@@ -172,6 +237,52 @@ fn usage_bonus(count: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_from_the_description_finds_the_command() {
+        let completion = Completion::of("/totals", &CommandUsage::default()).expect("a list");
+        assert_eq!(completion.commands()[0].name, "/cost");
+        assert_eq!(completion.completed(), "/cost ");
+    }
+
+    #[test]
+    fn a_second_description_word_finds_its_own_command() {
+        let completion = Completion::of("/clipboard", &CommandUsage::default()).expect("a list");
+        let names: Vec<&str> = completion.commands().iter().map(|c| c.name).collect();
+        assert!(names.contains(&"/copy"), "{names:?}");
+    }
+
+    #[test]
+    fn a_name_match_still_comes_before_a_description_match() {
+        let completion = Completion::of("/copy", &CommandUsage::default()).expect("a list");
+        assert_eq!(completion.commands()[0].name, "/copy");
+        assert_eq!(completion.completed(), "/copy ");
+    }
+
+    #[test]
+    fn an_alias_still_finds_its_command() {
+        let completion = Completion::of("/token", &CommandUsage::default()).expect("a list");
+        let names: Vec<&str> = completion.commands().iter().map(|c| c.name).collect();
+        assert!(names.contains(&"/cost"), "{names:?}");
+    }
+
+    #[test]
+    fn stop_words_short_words_and_short_queries_match_nothing() {
+        let summary = "Show the session's token totals";
+        assert!(description_match("show", summary).is_none(), "a stop word");
+        assert!(description_match("the", summary).is_none(), "a stop word");
+        assert!(description_match("to", summary).is_none(), "a short query");
+        assert!(
+            description_match("totals", summary).is_some(),
+            "a real word still matches"
+        );
+    }
+
+    #[test]
+    fn the_whole_table_still_ranks_for_an_empty_query() {
+        let completion = Completion::of("/", &CommandUsage::default()).expect("a list");
+        assert_eq!(completion.commands().len(), MAX_COMPLETIONS);
+    }
 
     fn names(draft: &str) -> Vec<&'static str> {
         names_with(draft, &CommandUsage::default())
