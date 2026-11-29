@@ -448,9 +448,10 @@ const CSS =
   ".tsf-grid{grid-template-columns:var(--rail) minmax(0,1fr) var(--rail);grid-template-rows:none;row-gap:0;padding-top:76px}" +
   ".tsf-vl,.tsf-hl{display:none}" +
   ".tsf-nav,.tsf-hero,.tsf-side,.tsf-ticket{grid-column:2;grid-row:auto}" +
-  ".tsf-nav{overflow-x:auto;scrollbar-width:none;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}" +
-  ".tsf-nav ol{display:flex}" +
+  ".tsf-nav{overflow:visible;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}" +
+  ".tsf-nav ol{display:grid;grid-template-columns:1fr 1fr}" +
   ".tsf-nav li{border-bottom:0;border-right:1px solid var(--line);flex:none}" +
+  ".tsf-nav li:nth-child(2n){border-right:0}" +
   ".tsf-nav-item{padding:0 12px;white-space:nowrap}" +
   ".tsf-nav-item:hover,.tsf-nav-item[aria-current]{padding-left:12px}" +
   ".tsf-nav-bar{display:none}" +

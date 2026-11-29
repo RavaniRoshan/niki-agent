@@ -54,7 +54,18 @@ export default defineConfig({
     return [['link', { rel: 'canonical', href: canonical(pageData.relativePath) }]]
   },
   markdown: {
-    theme: { light: 'github-light-high-contrast', dark: 'github-dark' },
+    theme: { light: 'github-light-high-contrast', dark: 'github-dark-high-contrast' },
+    // Every table gets a scroll box of its own: a wide reference table must not
+    // drag the page sideways on a phone.
+    config: (md) => {
+      const rules = md.renderer.rules
+      const open = rules.table_open
+      const close = rules.table_close
+      rules.table_open = (tokens, idx, options, env, self) =>
+        `<div class="vp-table-wrap">${open ? open(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options)}`
+      rules.table_close = (tokens, idx, options, env, self) =>
+        `${close ? close(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options)}</div>`
+    },
   },
   themeConfig: {
     logo: '/mark.svg',

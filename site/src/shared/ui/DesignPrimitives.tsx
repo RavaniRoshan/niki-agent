@@ -132,10 +132,10 @@ export function SectionEyebrow({
       <span className="opacity-35 select-none shrink-0" aria-hidden="true">
         ·
       </span>
-      <span className="whitespace-nowrap shrink-0">{label}</span>
+      <span className="min-w-0 truncate">{label}</span>
       <span className="arch-dots text-foreground" aria-hidden="true" />
       {rightMeta && (
-        <span className="text-[11px] text-muted-foreground tabular-nums whitespace-nowrap shrink-0">
+        <span className="hidden sm:inline text-[11px] text-muted-foreground tabular-nums whitespace-nowrap shrink-0">
           {rightMeta}
         </span>
       )}
