@@ -23,6 +23,7 @@ members = [
     "crates/niki-tui-live",
     "crates/niki-tui-modals",
     "crates/niki-tui-themes",
+    "crates/niki-update",
     "crates/niki-workspace",
 ]
 

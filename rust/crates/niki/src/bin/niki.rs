@@ -50,6 +50,7 @@ USAGE:
     niki sessions archive <ID>    hide a session from the default list
     niki trust [options]          allow this workspace's hooks, skills and files
     niki untrust [options]        withdraw that permission
+    niki update [--check]         install the newest release over this binary
     niki [options]                open the full-screen app
 
 COMMANDS:
@@ -59,6 +60,7 @@ COMMANDS:
     sessions archive <ID> Mark a session archived; --undo restores it
     trust                 Allow this workspace's hooks, skills and instruction files
     untrust               Withdraw the grant this workspace holds
+    update                Download, verify and install the newest release
 
 OPTIONS:
     -n, --prompt <TEXT>   Prompt to run headlessly; without it the app opens
@@ -86,6 +88,7 @@ OPTIONS:
     --all                 sessions list: include archived sessions
     --undo                sessions archive: restore the session instead
     --list                trust: print every trusted workspace
+    --check               update: report what is available and install nothing
     --root <PATH>         trust/untrust: the workspace (default: the current
                           directory)
     --version             Print the version line
@@ -94,6 +97,7 @@ OPTIONS:
 ENVIRONMENT:
     NIKI_ASCII=1          Draw the app with ASCII characters only
     NIKI_REDUCED_MOTION=1 Draw a static marker instead of an animated one
+    NIKI_UPDATE_API=URL   Read releases from this API base instead of GitHub
 
 EXIT STATUS:
     0   the turn finished (a refused tool is a result, not a failure)
@@ -132,6 +136,9 @@ fn run(args: Vec<String>) -> Result<i32> {
     }
     if options.trust || options.untrust {
         return run_trust(&options);
+    }
+    if options.update {
+        return run_update(&options);
     }
 
     if options.json {
@@ -249,7 +256,43 @@ fn run_doctor(options: Options) -> Result<i32> {
     Ok(report.exit_code())
 }
 
-/// Dispatch `niki sessions <verb>` after the flags are checked.
+/// `niki update`: read the newest release and install it over this binary.
+///
+/// It is dispatched before the config is read, because an update needs no
+/// model, no workspace and no credential — and because a broken config must not
+/// be able to stop the fix for it.
+fn run_update(options: &Options) -> Result<i32> {
+    if options.acp || options.prompt.is_some() || options.doctor {
+        eprintln!("niki: update runs on its own; drop --acp, -n and doctor");
+        return Ok(2);
+    }
+    let current = niki_update::current_version();
+    let target = niki_update::Target::current()?;
+    let fetch = niki_update::HttpFetch::new()?;
+    let api = niki_update::api_base();
+
+    match niki_update::check(&current, &fetch, &api, &target)? {
+        niki_update::Outcome::UpToDate { .. } => {
+            println!("niki {current} is the newest release");
+            Ok(0)
+        }
+        niki_update::Outcome::Newer(plan) => {
+            if options.update_check {
+                println!(
+                    "{} is available; you are on {current}. Run `niki update` to install it",
+                    plan.version
+                );
+                return Ok(0);
+            }
+            let executable = std::env::current_exe().context("find the running executable")?;
+            let installation = niki_update::install(&plan, &fetch, &executable)?;
+            println!("{}", installation.describe());
+            Ok(0)
+        }
+    }
+}
+
+/// `niki sessions <verb>` after the flags are checked.
 ///
 /// A missing or contradictory verb is a usage error, which exits 2. An id that
 /// names no saved session is a command failure, which exits 1.
@@ -1261,6 +1304,8 @@ struct Options {
     trust: bool,
     untrust: bool,
     trust_list: bool,
+    update: bool,
+    update_check: bool,
     json: bool,
     model: Option<String>,
     config: Option<PathBuf>,
@@ -1344,6 +1389,8 @@ fn parse_options(args: Vec<String>) -> Result<Parsed> {
             "sessions" if !options.sessions => options.sessions = true,
             "trust" if !options.trust && !options.untrust => options.trust = true,
             "untrust" if !options.untrust && !options.trust => options.untrust = true,
+            "update" if !options.update => options.update = true,
+            "--check" if options.update => options.update_check = true,
             "--list" if options.trust || options.untrust => options.trust_list = true,
             "list" if options.sessions && options.sessions_verb.is_none() => {
                 options.sessions_verb = Some(SessionsVerb::List);

@@ -42,7 +42,8 @@ Read next:
 
 | Group | Crates | Responsibility |
 | --- | --- | --- |
-| Entry points | `niki` | Binaries: `niki` (TUI), `niki -n` (headless), `niki --acp`, `niki doctor`, `niki sessions`. `niki-engine-client` builds as `niki-engine` for editor integrations and is not packaged. |
+| Entry points | `niki` | Binaries: `niki` (TUI), `niki -n` (headless), `niki --acp`, `niki doctor`, `niki sessions`, `niki update`. `niki-engine-client` builds as `niki-engine` for editor integrations and is not packaged. |
+| Maintenance | `niki-update` | Release discovery, digest verification and in-place replacement behind `niki update` and `/update`. |
 | Agent core | `niki-agent`, `niki-provider`, `niki-policy`, `niki-tools`, `niki-subagents`, `niki-skills`, `niki-hooks`, `niki-mcp`, `niki-session`, `niki-workspace`, `niki-config` | Turn loop and events; provider adapters; approval policy and path boundary; built-in tools; `task`/`tasks` delegation; skills; hooks; MCP; SQLite sessions; root/ignore/file index; `config.toml`. |
 | Interfaces | `niki-acp`, `niki-engine-client`, `niki-proto` | Editor protocols and the versioned wire types. |
 | UI | `niki-tui`, `niki-tui-live`, `niki-tui-modals`, `niki-render`, `niki-tui-themes`, `niki-commands`, `niki-fuzzy` | Screen, live worker bridge, overlays, rendering and palette, themes, command registry, ranked matcher. |

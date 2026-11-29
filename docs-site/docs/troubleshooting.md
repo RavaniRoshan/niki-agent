@@ -18,6 +18,19 @@ A headless run prints failures as `niki: <message>` and warnings as
 full-screen app shows warnings as rows in the transcript and failures before the
 first frame.
 
+## `how do I update`
+
+```bash
+niki update           # download, verify and install the newest release
+niki update --check   # report what is available without installing
+```
+
+`/update` inside the app does the same. The archive is checked against the
+release's `SHA256SUMS` before anything is written, and the notice tells you to
+restart so the new build is the one running. To read releases from a mirror
+instead of GitHub, point `NIKI_UPDATE_API` at an API base that serves
+`/releases/latest`.
+
 ## `the full-screen app needs a terminal`
 
 A pipe or a non-interactive shell has no screen to draw. `niki` without `-n`

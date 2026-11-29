@@ -81,7 +81,7 @@ pub enum SlashCommand {
     Docs,
     /// Print where to file an issue.
     Feedback,
-    /// Print the command that updates the binary.
+    /// Install the newest release over this binary.
     Update,
     /// Show the version line.
     Version,
@@ -272,7 +272,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     },
     CommandInfo {
         name: "/update",
-        summary: "Print the command that updates the binary",
+        summary: "Install the newest release over this binary",
         aliases: &[],
     },
     CommandInfo {

@@ -224,6 +224,7 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
                 }
                 WorkerEvent::Compacted { result, fallback } => app.compacted(result, fallback),
                 WorkerEvent::Recap(result) => app.recapped(result),
+                WorkerEvent::Update(result) => app.updated(result),
             }
         }
         if let Some(event) = batch.flush() {
@@ -319,6 +320,9 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
                 }
                 Some(Command::Audit) => {
                     worker.audit();
+                }
+                Some(Command::Update) => {
+                    worker.update();
                 }
                 Some(Command::RefreshSystem(system)) => {
                     worker.set_system(system);

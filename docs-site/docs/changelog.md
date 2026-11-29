@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: e0856dca588e4537c914af3286a6fc005608b9b59aee815f57c76c7bb5529915
+  source-sha256: b8a4eefe5b3a5c24a8c38e5128dd74a04886da166536e2296b8404a98e569d14
 -->
 # Changelog
 
@@ -10,6 +10,17 @@ All notable changes to Niki Agent are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 The product is a single Rust binary, distributed as one archive per platform.
+
+## [Unreleased]
+
+### Added
+
+- `niki update` installs the newest release over the running binary, and
+  `/update` does the same from inside the app. The archive is checked against
+  the release's `SHA256SUMS` before anything is written, the binary is replaced
+  in one rename, and the notice says to restart. `--check` reports what is
+  available without installing, and `NIKI_UPDATE_API` points both at a mirror
+  instead of GitHub.
 
 ## [2.7.0] - 2026-11-29
 

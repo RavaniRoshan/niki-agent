@@ -15,6 +15,19 @@ export interface ChangelogRelease {
 
 export const CHANGELOG: ChangelogRelease[] = [
   {
+    "version": "Unreleased",
+    "date": null,
+    "unreleased": true,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "`niki update` installs the newest release over the running binary, and `/update` does the same from inside the app. The archive is checked against the release's `SHA256SUMS` before anything is written, the binary is replaced in one rename, and the notice says to restart. `--check` reports what is available without installing, and `NIKI_UPDATE_API` points both at a mirror instead of GitHub."
+        ]
+      }
+    ]
+  },
+  {
     "version": "2.7.0",
     "date": "2026-11-29",
     "unreleased": false,

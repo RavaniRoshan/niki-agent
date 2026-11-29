@@ -78,6 +78,8 @@ pub enum WorkerEvent {
     },
     /// A `/recap` finished: the summary text, or why there is none.
     Recap(Result<String, String>),
+    /// A `/update` finished: what to tell the person, or why it failed.
+    Update(Result<String, String>),
 }
 
 impl std::fmt::Debug for WorkerEvent {
@@ -103,6 +105,10 @@ impl std::fmt::Debug for WorkerEvent {
             Self::Audit(audit) => f.debug_tuple("Audit").field(audit).finish(),
             Self::Recap(result) => f
                 .debug_tuple("Recap")
+                .field(&result.as_ref().map(|_| "ok").map_err(String::as_str))
+                .finish(),
+            Self::Update(result) => f
+                .debug_tuple("Update")
                 .field(&result.as_ref().map(|_| "ok").map_err(String::as_str))
                 .finish(),
             Self::Compacted { result, fallback } => f
@@ -199,6 +205,7 @@ enum Request {
     Recap,
     Context,
     Audit,
+    Update,
     System(String),
     ClearApprovals,
     Stop,
@@ -407,6 +414,10 @@ impl WorkerHandle {
                             .map_or_else(ContextAudit::default, |running| running.context_audit());
                         let _ = event_tx.send(WorkerEvent::Audit(audit));
                     }
+                    Request::Update => {
+                        let result = update_self().map_err(|error| format!("{error:#}"));
+                        let _ = event_tx.send(WorkerEvent::Update(result));
+                    }
                     Request::Recap => {
                         let result = match agent.as_mut() {
                             None => Err("nothing to recap yet; send a prompt first".to_owned()),
@@ -538,6 +549,14 @@ impl WorkerHandle {
         self.requests.send(Request::Audit).is_ok()
     }
 
+    /// Check for a newer release and install it over this binary.
+    ///
+    /// The answer arrives as [`WorkerEvent::Update`], after the download; the
+    /// screen stays live while it runs because this is only a queue send.
+    pub fn update(&self) -> bool {
+        self.requests.send(Request::Update).is_ok()
+    }
+
     /// Replace the system prompt the running agent sends.
     ///
     /// `/init` calls this after writing a file. A worker with no agent yet
@@ -587,6 +606,30 @@ fn run_shell(runtime: &tokio::runtime::Runtime, cwd: &Path, command: &str) -> (S
     match runtime.block_on(Shell::new().run(json!({ "command": command }), &context)) {
         Ok(output) => (output.text, false),
         Err(error) => (format!("error: {error}"), true),
+    }
+}
+
+/// Read the newest release and install it over the running binary.
+///
+/// `/update` runs this on the worker thread: the download blocks, and the
+/// screen must keep drawing while it does. On unix the running file is
+/// replaced in place, so the next start runs the new build.
+fn update_self() -> anyhow::Result<String> {
+    use anyhow::Context as _;
+
+    let current = niki_update::current_version();
+    let target = niki_update::Target::current()?;
+    let fetch = niki_update::HttpFetch::new()?;
+    let api = niki_update::api_base();
+    match niki_update::check(&current, &fetch, &api, &target)? {
+        niki_update::Outcome::UpToDate { .. } => {
+            Ok(format!("niki {current} is the newest release"))
+        }
+        niki_update::Outcome::Newer(plan) => {
+            let executable = std::env::current_exe().context("find the running executable")?;
+            let installation = niki_update::install(&plan, &fetch, &executable)?;
+            Ok(installation.describe())
+        }
     }
 }
 
