@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 43ebd3642fe4dcb3c1eae83f6b6ca836491bf9776dad930ee32c92848b474d36
+  source-sha256: d74b1e13d497379b699fad44abf954023d7934e0c813a5c82d6441dcdc0f20d9
 -->
 # Changelog
 
@@ -14,6 +14,12 @@ The product is a single Rust binary, distributed as one archive per platform.
 ## [Unreleased]
 
 ### Added
+
+- `tasks` runs up to eight labelled jobs with `depends_on` edges: independent
+  jobs run together, at most three at once, dependents wait, a failure skips
+  only its dependents, and the report gives every label a status and its answer.
+  A cancelled child is marked as such, and answers are capped so the parent's
+  context stays bounded.
 
 - A word from a command's description finds that command. `/totals` lists
   `/cost`, and the row still completes to the name. Name and alias matches

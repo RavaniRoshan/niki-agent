@@ -228,3 +228,96 @@ async fn a_missing_description_is_an_argument_error() {
         matches!(error, ToolError::InvalidArguments(ref message) if message.contains("description"))
     );
 }
+
+/// A stand-in tool the child is told to drop by name.
+struct FakeShell;
+
+impl Tool for FakeShell {
+    fn name(&self) -> &str {
+        "shell"
+    }
+
+    fn description(&self) -> &str {
+        "runs a command"
+    }
+
+    fn schema(&self) -> Value {
+        json!({"type": "object"})
+    }
+
+    async fn run(&self, _args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::new("ran"))
+    }
+}
+
+#[tokio::test]
+async fn a_child_built_without_a_name_does_not_advertise_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let child = Scripted::new(vec![text_turn("done")]);
+    let observed = child.clone();
+    let tool = tool(dir.path(), child, || {
+        let mut registry = Registry::new();
+        registry.register(FakeShell);
+        registry
+    });
+
+    let mut agent = tool.child_without(&["shell"]).expect("a child");
+    let _ = agent.run("say hi", &mut |_| {}).await.expect("run");
+
+    let requests = observed.requests();
+    let names: Vec<&str> = requests[0]
+        .tools
+        .iter()
+        .map(|spec| spec.name.as_str())
+        .collect();
+    assert!(!names.contains(&"shell"), "{names:?}");
+    assert!(names.contains(&"read_file"), "{names:?}");
+}
+
+#[test]
+fn the_tasks_tool_runs_two_children_and_reports_both() {
+    use niki_subagents::GraphTool;
+
+    let workspace = tempfile::tempdir().expect("workspace");
+    let turns = vec![text_turn("schema done"), text_turn("api done")];
+    let tool = tool(workspace.path(), Scripted::new(turns), Registry::new);
+    let graph = GraphTool::new(tool);
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let output = runtime
+        .block_on(graph.run(
+            json!({"tasks": [
+                {"label": "schema", "prompt": "schema"},
+                {"label": "api", "prompt": "api", "depends_on": ["schema"]}
+            ]}),
+            &ctx,
+        ))
+        .expect("a result");
+    assert!(output.text.contains("schema done"), "{}", output.text);
+    assert!(output.text.contains("api done"), "{}", output.text);
+    assert!(output.text.contains("tasks: 2 passed"), "{}", output.text);
+}
+
+#[test]
+fn tasks_without_edges_still_report_every_answer() {
+    use niki_subagents::GraphTool;
+
+    let workspace = tempfile::tempdir().expect("workspace");
+    let turns = vec![text_turn("left done"), text_turn("right done")];
+    let tool = tool(workspace.path(), Scripted::new(turns), Registry::new);
+    let graph = GraphTool::new(tool);
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let output = runtime
+        .block_on(graph.run(
+            json!({"tasks": [
+                {"label": "left", "prompt": "left"},
+                {"label": "right", "prompt": "right"}
+            ]}),
+            &ctx,
+        ))
+        .expect("a result");
+    assert!(output.text.contains("left done"), "{}", output.text);
+    assert!(output.text.contains("right done"), "{}", output.text);
+    assert!(output.text.contains("tasks: 2 passed"), "{}", output.text);
+}

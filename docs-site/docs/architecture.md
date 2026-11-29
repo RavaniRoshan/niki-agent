@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/ARCHITECTURE.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: a3b81fb520fa289c35807a47dc0f3139f08e119e418fc3eb2c971c32b33adb98
+  source-sha256: b96b1adb7e8f7674297b61ce9d2931eb6cab45cd07f176b2f94f133668b8b4e4
 -->
 # How Niki Agent fits together
 
@@ -44,7 +44,7 @@ reached, or when the person cancels.
 | `niki-agent` | The turn loop, the event callback, the approval callback, the step budget, hooks, cancellation, token accounting and compaction. |
 | `niki-acp` | The Agent Client Protocol server over stdin/stdout: sessions, notifications, and the permission round-trip to an editor. |
 | `niki-tools` | `read_file`, `write_file`, `edit_file`, `list_dir`, `shell`, `grep`, `glob`, all rooted at the workspace. |
-| `niki-subagents` | The `task` tool: one child agent per call with a fresh history, a shared cancel handle and a bounded step budget. |
+| `niki-subagents` | The `task` and `tasks` tools: one child agent per job with a fresh history, a shared cancel handle and a bounded step budget; `tasks` orders jobs by `depends_on`. |
 | `niki-policy` | Manual/Auto/YOLO, the shell allow-list, and the workspace path boundary. |
 | `niki-workspace` | Root detection, ignore rules, and the file index. |
 | `niki-session` | The SQLite transcript store: create, append, list, load, and the per-session summary. |
@@ -90,6 +90,11 @@ derived from the session's with `task` removed, so it cannot delegate again; it
 starts with an empty history, shares the parent's cancel handle, and stops after
 20 model turns unless `NIKI_SUBAGENT_MAX_STEPS` says otherwise. The parent
 receives the child's answer and a one-line summary, not its exploration.
+
+`tasks` takes up to eight labelled jobs with `depends_on` edges, runs at most
+three at once, skips the dependents of a failure, and returns each label's
+status and answer. Its children cannot call `task` or `tasks`, and a cancelled
+child says so in its row rather than reporting a finished answer.
 
 `Agent` also counts what a session spends and weighs: `context_report()` gives
 the message count, an estimated token figure for the conversation, and the last
