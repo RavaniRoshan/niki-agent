@@ -944,7 +944,7 @@ impl App {
             match key.code {
                 KeyCode::Enter => self.enter(key.modifiers),
                 KeyCode::Esc => self.escape(),
-                KeyCode::Tab if !key.modifiers.contains(KeyModifiers::SHIFT) => self.complete(),
+                KeyCode::Tab if !key.modifiers.contains(KeyModifiers::SHIFT) => self.tab(),
                 KeyCode::Backspace => {
                     self.composer.backspace();
                     self.history.reset();
@@ -1833,6 +1833,35 @@ impl App {
         self.status.turn = TurnState::Working;
         self.spinner = 0;
         Command::Submit(text)
+    }
+
+    /// The rest of an earlier prompt, when the draft is the start of one.
+    ///
+    /// `None` while the command list is open, when the cursor is not at the end
+    /// of the draft, or when history has nothing that extends it.
+    #[must_use]
+    pub fn inline_suggestion(&self) -> Option<String> {
+        if self.completion.is_some() {
+            return None;
+        }
+        let text = self.composer.text();
+        let (row, column) = self.composer.row_col();
+        if row != 0 || column != text.chars().count() {
+            return None;
+        }
+        self.history.suffix_for(text)
+    }
+
+    /// Tab: finish the command list, else take the history suggestion.
+    fn tab(&mut self) -> Option<Command> {
+        if self.completion.is_some() {
+            return self.complete();
+        }
+        if let Some(suffix) = self.inline_suggestion() {
+            self.composer.insert_str(&suffix);
+            self.history.reset();
+        }
+        None
     }
 
     /// Tab: put the highlighted command in the draft, ready for its argument.
@@ -3371,6 +3400,62 @@ mod tests {
         type_text(&mut app, "ab");
         assert_eq!(app.composer.text(), "ab");
         assert_eq!(press(&mut app, KeyCode::Tab), None);
+    }
+
+    fn seeded(prompts: &[&str]) -> App {
+        let mut app = app();
+        let mut history = History::default();
+        for prompt in prompts {
+            let _ = history.record(prompt);
+        }
+        app.attach_history(history);
+        app
+    }
+
+    #[test]
+    fn tab_takes_the_rest_of_a_remembered_prompt() {
+        let mut app = seeded(&["run the workspace tests twice"]);
+        type_text(&mut app, "run the work");
+        assert_eq!(
+            app.inline_suggestion().as_deref(),
+            Some("space tests twice")
+        );
+        stroke(&mut app, KeyCode::Tab);
+        assert_eq!(app.composer.text(), "run the workspace tests twice");
+    }
+
+    #[test]
+    fn enter_sends_what_was_typed_not_the_suggestion() {
+        let mut app = seeded(&["run the workspace tests twice"]);
+        type_text(&mut app, "run the work");
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Some(Command::Submit("run the work".to_owned()))
+        );
+    }
+
+    #[test]
+    fn the_command_list_keeps_tab_for_itself() {
+        let mut app = seeded(&["/help the tests"]);
+        type_text(&mut app, "/he");
+        assert!(app.completion().is_some(), "the list is open");
+        assert_eq!(app.inline_suggestion(), None);
+    }
+
+    #[test]
+    fn a_cursor_before_the_end_suggests_nothing() {
+        let mut app = seeded(&["run the workspace tests twice"]);
+        type_text(&mut app, "run the work");
+        stroke(&mut app, KeyCode::Left);
+        assert_eq!(app.inline_suggestion(), None);
+    }
+
+    #[test]
+    fn recalling_a_prompt_suggests_nothing() {
+        let mut app = seeded(&["run the workspace tests twice"]);
+        stroke(&mut app, KeyCode::Up);
+        assert!(!app.composer.is_empty());
+        assert_eq!(app.inline_suggestion(), None);
     }
 
     #[test]
