@@ -366,6 +366,19 @@ impl fmt::Display for UnknownCommand {
 
 impl std::error::Error for UnknownCommand {}
 
+/// The registry entry a typed word reaches, by name or alias.
+///
+/// This is the same set of spellings [`parse`] accepts, without the leading
+/// slash's case folded away: `parse` is exact, so a word that reaches a handler
+/// always finds its entry here. An unknown word returns `None` and the caller
+/// decides what to say about it.
+#[must_use]
+pub fn canonical(word: &str) -> Option<&'static CommandInfo> {
+    COMMANDS
+        .iter()
+        .find(|command| command.name == word || command.aliases.contains(&word))
+}
+
 /// Parse one line typed into the composer.
 ///
 /// Only the first word is the command. `/rename` and `/export` take the rest of
@@ -713,5 +726,17 @@ mod tests {
     fn an_empty_line_is_unknown_rather_than_a_command() {
         assert!(parse("").is_err());
         assert!(parse("hello").is_err());
+    }
+
+    #[test]
+    fn every_name_and_alias_resolves_to_its_entry() {
+        for info in COMMANDS {
+            assert_eq!(canonical(info.name), Some(info), "{}", info.name);
+            for alias in info.aliases {
+                assert_eq!(canonical(alias), Some(info), "{alias}");
+            }
+        }
+        assert_eq!(canonical("/nope"), None);
+        assert_eq!(canonical("help"), None, "the slash is part of the name");
     }
 }

@@ -42,6 +42,7 @@ use crate::status::{
 use crate::status_script::StatusScript;
 use crate::transcript::{Row, RowKind, Transcript};
 use crate::transcript_overlay::TranscriptOverlay;
+use crate::usage::CommandUsage;
 
 /// Lines the composer grows to before it scrolls its own text.
 const MAX_COMPOSER_LINES: u16 = 5;
@@ -59,6 +60,9 @@ const PASTE_LIMIT_CHARS: usize = 400;
 const PASTE_LIMIT_LINES: usize = 8;
 /// Sessions whose unsent draft is kept when the view switches away.
 const DRAFT_SESSIONS: usize = 64;
+/// How long a turn may run before its spinner animates, so a fast answer
+/// does not flash a frame.
+const SPINNER_DELAY: Duration = Duration::from_millis(150);
 
 /// One configured MCP server and what became of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,6 +190,8 @@ pub struct App {
     tools: Vec<String>,
     /// Prompts the arrows walk back through.
     history: History,
+    /// How often each command has been run, for the list's order.
+    usage: CommandUsage,
     /// Prompts typed while a turn was running, oldest first.
     queued: VecDeque<String>,
     /// Shell allow-list the live mode consults for a `!` line.
@@ -257,6 +263,7 @@ impl App {
             saved_turn: false,
             tools: Vec::new(),
             history: History::default(),
+            usage: CommandUsage::default(),
             queued: VecDeque::new(),
             allow: AllowList::default(),
             session_allow: ProgramAllow::default(),
@@ -539,6 +546,17 @@ impl App {
         self.history = history;
     }
 
+    /// Give the command list the counts it ranks by.
+    pub fn attach_usage(&mut self, usage: CommandUsage) {
+        self.usage = usage;
+    }
+
+    /// The command usage this launch has counted.
+    #[must_use]
+    pub fn usage(&self) -> &CommandUsage {
+        &self.usage
+    }
+
     /// The prompt history, newest last.
     #[must_use]
     pub fn history(&self) -> &History {
@@ -746,8 +764,23 @@ impl App {
     /// glyph at all, and the state word alone carries the information.
     #[must_use]
     pub fn spinner(&self) -> Option<char> {
+        self.spinner_at(Instant::now())
+    }
+
+    /// The spinner frame that belongs to `now`.
+    ///
+    /// A turn that has only just started draws no frame: a fast answer would
+    /// otherwise flash one. The busy row itself appears at once, so the
+    /// acknowledgement is never delayed.
+    #[must_use]
+    pub fn spinner_at(&self, now: Instant) -> Option<char> {
         if !self.status.turn.is_busy() || !self.effects.progress {
             return None;
+        }
+        if let Some(started) = self.turn_clock {
+            if now.saturating_duration_since(started) < SPINNER_DELAY {
+                return None;
+            }
         }
         if !self.motion.allows_spinner() {
             return Some(if self.glyphs.is_ascii() {
@@ -1867,7 +1900,7 @@ impl App {
             .as_ref()
             .filter(|completion| completion.selected_index() > 0)
             .map(|completion| completion.selected().name);
-        self.completion = Completion::of(draft);
+        self.completion = Completion::of(draft, &self.usage);
         if let (Some(completion), Some(name)) = (self.completion.as_mut(), selected) {
             completion.reselect(name);
         }
@@ -1901,7 +1934,16 @@ impl App {
     fn slash(&mut self, text: &str) -> Option<Command> {
         self.composer.clear();
         let command = match niki_commands::parse(text) {
-            Ok(command) => command,
+            Ok(command) => {
+                if let Some(info) = text
+                    .split_whitespace()
+                    .next()
+                    .and_then(niki_commands::canonical)
+                {
+                    self.usage.record(info.name);
+                }
+                command
+            }
             Err(error) => {
                 self.transcript.push_notice(error.to_string());
                 return None;
@@ -3841,6 +3883,59 @@ mod tests {
         assert!(app.modal.is_none());
         assert!(app.pending.is_none());
         assert_eq!(app.status.turn, TurnState::Working);
+    }
+
+    #[test]
+    fn a_turn_that_just_started_draws_no_spinner_frame() {
+        let mut app = app();
+        app.status.turn = TurnState::Waiting;
+        app.sync_turn_clock();
+        let started = app.turn_clock.expect("the clock starts with the turn");
+
+        assert_eq!(
+            app.spinner_at(started),
+            None,
+            "nothing flashes on the first frame"
+        );
+        assert_eq!(
+            app.spinner_at(started + SPINNER_DELAY - Duration::from_millis(1)),
+            None,
+            "the frame waits out the delay"
+        );
+        assert!(
+            app.spinner_at(started + SPINNER_DELAY).is_some(),
+            "and appears once the wait is real"
+        );
+        assert!(
+            !app.status_line().is_empty(),
+            "the busy row is drawn at once, frame or no frame"
+        );
+    }
+
+    #[test]
+    fn running_a_command_counts_it_under_its_canonical_name() {
+        let mut app = app();
+        type_text(&mut app, "/keys");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.usage().count("/help"),
+            1,
+            "an alias counts for the command it reaches"
+        );
+        press(&mut app, KeyCode::Esc);
+
+        type_text(&mut app, "/help");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.usage().count("/help"), 2);
+        press(&mut app, KeyCode::Esc);
+
+        type_text(&mut app, "/nope");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.usage().count("/nope"),
+            0,
+            "an unknown word is not counted"
+        );
     }
 
     #[test]

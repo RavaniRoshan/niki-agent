@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: b7f7fb270103d7a929d853319cea792300f2518c814ca0af5e443893690f2b08
+  source-sha256: 5ab8d4da2920cfa32bc6eebfbf5c160bf459270134b0605e1fbcbef6d94e263d
 -->
 # Niki Agent — the interface
 
@@ -137,9 +137,13 @@ Every time-varying glyph lives in `rust/crates/niki-tui-live/src/motion.rs`:
 
 | Effect | Schedule | Reduced motion |
 | --- | --- | --- |
-| Loading spinner | 100 ms per frame, ten frames | static `◌` (`o` in ASCII) |
+| Loading spinner | first frame after 150 ms, then 100 ms per frame, ten frames | static `◌` (`o` in ASCII) |
 | Activity marker | `•`⇄`◦` every 600 ms | static `•` |
 | Window title blink | 500 ms while waiting for an answer | static marker |
+
+A turn that finishes inside 150 ms never shows a frame, so a fast answer does
+not flash one; the busy row itself is drawn at once, so the acknowledgement is
+never delayed.
 
 The event loop wakes once per 100 ms **only while a turn runs**. An idle session
 draws no frames and writes no title.
