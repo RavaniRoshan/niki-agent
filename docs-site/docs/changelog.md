@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 6e793638b2470727804f868c3943a0d990c65fcda0b10592b7e38bb1d7156a69
+  source-sha256: c0d522ab1ea014a3fc1dbe7ab0f0861adb21ec8f6c021476b55bf0446a5188b7
 -->
 # Changelog
 
@@ -10,6 +10,16 @@ All notable changes to Niki Agent are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 The product is a single Rust binary, distributed as one archive per platform.
+
+## [Unreleased]
+
+### Added
+
+- `[keys]` in `config.toml` adds a chord to an action, so a key the terminal
+  does not send can be moved somewhere it does. The action's default chord
+  keeps working, `Ctrl+C` and `Ctrl+D` stay fixed, and the help overlay drawn
+  by `F1` or `?` lists the chords actually in force. A bad entry stops
+  start-up and shows up as a failed `config` check in `niki doctor`.
 
 ## [2.6.0] - 2026-11-29
 

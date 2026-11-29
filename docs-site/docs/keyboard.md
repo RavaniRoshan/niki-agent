@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/KEYMAP.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: c3a313155f7e80574e23fbb799eca0b84bde877f4287861662deb5b76bc52788
+  source-sha256: f78e052e2aae877800206812239249fa71b4710e085105c2794510916c1e5acb
 -->
 # Niki Agent -- Keymap
 
@@ -30,6 +30,7 @@ These apply when no dialog is open.
 | `Ctrl+R` | Open the session browser, the same list `/threads` draws. |
 | `Ctrl+T` | Open the whole conversation in a scrollable overlay: `Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End`, `Esc` closes. |
 | `Ctrl+Y` | Copy the newest answer to the terminal clipboard (OSC 52). `NIKI_NO_CLIPBOARD=1` turns it off. |
+| `F1` | Open the key list. `?` does the same from an empty composer. |
 | `Ctrl+Z` | Undo the last run of edits in the draft. A word typed in one go, or a run of backspaces, comes back in one press. |
 | `Ctrl+Shift+Z` / `Alt+Z` | Redo the last undone run. `Alt+Z` is there for terminals that do not report the shift bit with `Ctrl`. |
 | `Shift+Tab` | Cycle Manual, Auto and YOLO. |
@@ -43,6 +44,33 @@ These apply when no dialog is open.
 A modal is answered before the app keys: while a dialog is open, every key goes
 to it except `Ctrl+C` (close it and cancel the turn) and `Ctrl+D` (leave the
 app).
+
+## Remapping keys
+
+A `[keys]` table in `config.toml` adds a chord to an action. The action's own
+chord keeps working, so an override is another way in, not a replacement.
+
+```toml
+[keys]
+"f2" = "sessions"
+"ctrl+q" = "transcript"
+```
+
+The action names are `cancel`, `quit`, `new`, `sessions`, `transcript`,
+`copy`, `tools`, `editor`, `help` and `mode`. A chord is written the way the
+help overlay spells it: `f1` to `f12`, a single character, or a combination of
+`ctrl`, `shift` and `alt` joined by `+`. Quote a chord that contains `+`: TOML
+reads an unquoted `ctrl+r` as a syntax error.
+
+`Ctrl+C` and `Ctrl+D` are fixed. Neither the app nor a `[keys]` entry moves
+them, and both keep working while a dialog is open.
+
+A bad entry stops start-up with a line naming the problem, and `niki doctor`
+reports the same problem as a failed `config` check:
+
+```text
+keys: "f2": unknown action `teleport`
+```
 
 ## Composer
 

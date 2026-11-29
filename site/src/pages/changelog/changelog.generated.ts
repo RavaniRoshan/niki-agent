@@ -15,6 +15,19 @@ export interface ChangelogRelease {
 
 export const CHANGELOG: ChangelogRelease[] = [
   {
+    "version": "Unreleased",
+    "date": null,
+    "unreleased": true,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "`[keys]` in `config.toml` adds a chord to an action, so a key the terminal does not send can be moved somewhere it does. The action's default chord keeps working, `Ctrl+C` and `Ctrl+D` stay fixed, and the help overlay drawn by `F1` or `?` lists the chords actually in force. A bad entry stops start-up and shows up as a failed `config` check in `niki doctor`."
+        ]
+      }
+    ]
+  },
+  {
     "version": "2.6.0",
     "date": "2026-11-29",
     "unreleased": false,
