@@ -10,6 +10,11 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- A run of tool calls folds to its newest three rows with one muted line naming
+  how many are folded and the key that opens the whole conversation. A turn
+  that runs a dozen commands no longer buries its own answer; `Ctrl+E` shows
+  every row again, and nothing is removed either way.
+
 - The command list learns. Every command you run is counted under its canonical
   name (an alias counts for the command it reaches), and among matches of the
   same quality the ones you actually use come first. The bonus is capped below

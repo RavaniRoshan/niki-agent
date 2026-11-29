@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 0aae0b351a075ab096dd5688760d9e9cf6bea1b4cf6b86d701ffafaa55e77c67
+  source-sha256: 07c4f2db57e85d76c506aa6a4672b67d047dbaaa2f1c2899f73cee628e4648f4
 -->
 # Changelog
 
@@ -14,6 +14,11 @@ The product is a single Rust binary, distributed as one archive per platform.
 ## [Unreleased]
 
 ### Added
+
+- A run of tool calls folds to its newest three rows with one muted line naming
+  how many are folded and the key that opens the whole conversation. A turn
+  that runs a dozen commands no longer buries its own answer; `Ctrl+E` shows
+  every row again, and nothing is removed either way.
 
 - The command list learns. Every command you run is counted under its canonical
   name (an alias counts for the command it reaches), and among matches of the

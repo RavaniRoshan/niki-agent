@@ -15,7 +15,7 @@ use niki_render::{RenderedLine, SpanStyle};
 use niki_tui_modals::ellipsize;
 
 use crate::app::App;
-use crate::transcript::RowKind;
+use crate::transcript::{Row, RowKind};
 
 /// The composer's hint when nothing has been typed.
 ///
@@ -272,7 +272,30 @@ fn transcript_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     let rows = app.transcript.rows();
     let last = rows.len().saturating_sub(1);
     let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut hidden = 0;
     for (index, row) in rows.iter().enumerate() {
+        if hidden == 0 && is_tool_row(row.kind) && !app.tools_expanded() {
+            let run = tool_run(rows, index);
+            if run > TOOL_ROWS_SHOWN {
+                hidden = run - TOOL_ROWS_SHOWN;
+                if !lines.is_empty() {
+                    lines.push(Line::default());
+                }
+                lines.push(Line::from(Span::styled(
+                    clip(
+                        &format!("  {hidden} earlier tool calls · ctrl+e shows all"),
+                        width,
+                    )
+                    .0,
+                    palette.muted_style(),
+                )));
+            }
+        }
+        if hidden > 0 && is_tool_row(row.kind) {
+            hidden -= 1;
+            continue;
+        }
+        hidden = 0;
         if row.kind == RowKind::Diff {
             if !lines.is_empty() {
                 lines.push(Line::default());
@@ -368,6 +391,25 @@ fn transcript_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     }
     lines
 }
+
+/// Whether a row belongs to a run of tool work.
+fn is_tool_row(kind: RowKind) -> bool {
+    matches!(kind, RowKind::ToolCall | RowKind::ToolResult)
+}
+
+/// How many tool rows the run starting at `start` holds.
+fn tool_run(rows: &[Row], start: usize) -> usize {
+    rows[start..]
+        .iter()
+        .take_while(|row| is_tool_row(row.kind))
+        .count()
+}
+
+/// Tool rows a collapsed run keeps on screen, newest last.
+///
+/// A turn that runs a dozen commands would otherwise bury its own answer. The
+/// newest rows stay visible and the rest are one `Ctrl+T` away.
+pub(crate) const TOOL_ROWS_SHOWN: usize = 3;
 
 /// One pre-rendered line, clipped to the viewport rather than wrapped.
 pub(crate) fn rendered_line(line: &RenderedLine, width: usize) -> Line<'static> {
