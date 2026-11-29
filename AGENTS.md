@@ -1,96 +1,221 @@
 # Niki Agent repository guide
 
 Niki Agent is a terminal coding agent. The product is one native executable
-built from `rust/`: the turn loop, the eleven built-in providers, the tools,
-the policy, sessions, the MCP client, the ACP server, and the full-screen UI all
+built from `rust/`: the turn loop, the built-in providers, the tools, the
+policy, sessions, the MCP client, the ACP server, and the full-screen UI all
 live in that workspace. Installing the release archive gives you `niki`; nothing
 needs a language runtime.
 
-Read [`docs/niki/INDEPENDENCE.md`](docs/niki/INDEPENDENCE.md) for what
-"independent" means and [`docs/niki/ARCHITECTURE.md`](docs/niki/ARCHITECTURE.md)
-for the crates and the turn loop.
+This file is the maintenance map. It says where every deliverable lives, what
+must be updated alongside it, and the command that proves the change. Read it
+before editing; update it whenever a path, pipeline, or gate here changes.
 
-## Layout
+Read next:
 
-- `rust/` — the product. Crates: `niki` (binaries), `niki-agent` (turn loop),
-  `niki-provider` (OpenAI-compatible + Anthropic + Google clients),
-  `niki-config`, `niki-tools`, `niki-policy`, `niki-hooks`, `niki-skills`,
-  `niki-mcp`, `niki-session`, `niki-acp`, `niki-tui-live`, `niki-tui`,
-  `niki-render`, `niki-tui-themes`, `niki-engine-client` (the HTTP/SSE front
-  end for editor integrations), and the small protocol crates.
-- `libs/` — local scratch space. Nothing here is tracked by git and nothing
-  here ships.
-- `install/` — the release installers, `install.sh` and `install.ps1`. They
-  unpack a release archive and place the binary; they do not build anything.
-- `docs/niki` — architecture, independence, keymap, and provider guides.
-- `site/` — the marketing site (Vite + React + Tailwind, Bun toolchain).
-- `launch/` — Product Hunt copy and gallery images. The images are committed
-  assets, regenerated outside the repository; nothing here ships in the binary.
-- `docs-site/` — the VitePress documentation site, deployed as its own Vercel
-  project. It mirrors six repository documents; `npm run sync` refreshes the
-  mirrors and `npm run check:brand` gates branding.
-- `SECURITY.md` — reporting, supported versions, and trust boundaries.
-- `CHANGELOG.md` — the release history readers see; the docs site has its own
-  page at `docs-site/docs/changelog.md`.
+- [`docs/niki/INDEPENDENCE.md`](docs/niki/INDEPENDENCE.md) — what "independent"
+  means and the public-voice rules.
+- [`docs/niki/ARCHITECTURE.md`](docs/niki/ARCHITECTURE.md) — the crates and the
+  turn loop.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md) — the contributor loop.
+- [`SECURITY.md`](SECURITY.md) — reporting, supported versions, trust
+  boundaries.
 
-## Commands
+## Layout — what lives where
 
-`rust/` is authoritative. Run this before claiming a Rust change is done:
+| Path | What it holds | Notes |
+| --- | --- | --- |
+| `rust/` | The product: workspace, crates, tests, `Cargo.lock` | Authoritative. Never edit `Cargo.lock` by hand; let cargo refresh it. |
+| `docs/niki/` | Source-of-truth documents: `ARCHITECTURE`, `INDEPENDENCE`, `KEYMAP`, `PROVIDERS`, `UI` | Edit these, then mirror them (below). |
+| `docs-site/` | VitePress documentation site, deployed as its own Vercel project | `docs/` also holds pages written for the site only (`beta`, `sessions`, `permissions`, `troubleshooting`, …). |
+| `site/` | Marketing site (Vite + React + Tailwind, Bun toolchain), deployed as its own Vercel project | `src/pages/changelog/changelog.generated.ts` is generated. |
+| `launch/` | Product Hunt copy, gallery images, and the MCP launch scripts | Nothing here ships in the binary. |
+| `install/` | `install.sh` and `install.ps1` | They unpack a release archive; they build nothing. |
+| `.github/workflows/` | CI: Rust gate, helper tests, site builds, release, PR hygiene | Adding a job means adding it to the branch-protection expectations. |
+| `.github/scripts/` | Labeling, scope/branch/format checks, stale-PR cleanup | Tested by `helper-tests.yml`. |
+| `.github/ISSUE_TEMPLATE/`, `.github/images/` | Issue forms and repository images | — |
+| `SECURITY.md` | Reporting and trust boundaries | Mirrored into `docs-site/docs/security.md`. |
+| `CHANGELOG.md` | What readers see per release | Feeds both sites; see the pipeline below. |
+| `README.md` | The front page: pitch, install, feature map | The version badge and `NIKI_VERSION` example move with a release. |
+| `NOTICE`, `LICENSE` | Attribution and licence | The only place another product may be credited. |
+
+### The Rust workspace
+
+| Group | Crates | Responsibility |
+| --- | --- | --- |
+| Entry points | `niki` | Binaries: `niki` (TUI), `niki -n` (headless), `niki --acp`, `niki doctor`, `niki sessions`. `niki-engine-client` builds as `niki-engine` for editor integrations and is not packaged. |
+| Agent core | `niki-agent`, `niki-provider`, `niki-policy`, `niki-tools`, `niki-subagents`, `niki-skills`, `niki-hooks`, `niki-mcp`, `niki-session`, `niki-workspace`, `niki-config` | Turn loop and events; provider adapters; approval policy and path boundary; built-in tools; `task`/`tasks` delegation; skills; hooks; MCP; SQLite sessions; root/ignore/file index; `config.toml`. |
+| Interfaces | `niki-acp`, `niki-engine-client`, `niki-proto` | Editor protocols and the versioned wire types. |
+| UI | `niki-tui`, `niki-tui-live`, `niki-tui-modals`, `niki-render`, `niki-tui-themes`, `niki-commands`, `niki-fuzzy` | Screen, live worker bridge, overlays, rendering and palette, themes, command registry, ranked matcher. |
+| Test-only | `niki-smoke` | Runs one turn against a loopback provider; used by CI and the release workflow. |
+
+## Documentation: one source, mirrored copies
+
+Repository Markdown is the single source of truth. The docs site publishes
+verbatim copies with a provenance header. **Edit the source, then run the sync;
+never edit a generated copy.**
+
+| Source | Generated copy |
+| --- | --- |
+| `docs/niki/PROVIDERS.md` | `docs-site/docs/providers/index.md` |
+| `docs/niki/KEYMAP.md` | `docs-site/docs/keyboard.md` |
+| `docs/niki/UI.md` | `docs-site/docs/ui.md` |
+| `docs/niki/ARCHITECTURE.md` | `docs-site/docs/architecture.md` |
+| `docs/niki/INDEPENDENCE.md` | `docs-site/docs/independence.md` |
+| `SECURITY.md` | `docs-site/docs/security.md` |
+| `CHANGELOG.md` | `docs-site/docs/changelog.md` |
 
 ```bash
+npm --prefix docs-site run sync          # write the copies
+npm --prefix docs-site run check:brand   # fails if a copy is stale or a banned name appears
+```
+
+The mapping lives in `docs-site/scripts/sync-docs.mjs`; a new published page
+needs a new pair there.
+
+## Changelog, release notes, and the sites
+
+Three destinations, three refresh commands:
+
+| Destination | Source | Refresh |
+| --- | --- | --- |
+| `CHANGELOG.md` | You, under `## [Unreleased]`, newest entry first | Edit directly. |
+| `docs-site/docs/changelog.md` | The changelog | `npm --prefix docs-site run sync` |
+| `site/src/pages/changelog/changelog.generated.ts` | The changelog | `cd site && node scripts/sync-changelog.mjs` |
+
+After editing `CHANGELOG.md`, run **both** or CI fails the changelog check.
+
+`.github/RELEASE_NOTES_niki.md` is the body of every GitHub Release and carries
+one `## What changed in X.Y.Z` section per release, newest first. Add a section
+for the release being cut; keep the copy product-facing and free of internal
+history.
+
+## Version and release
+
+The version lives in `rust/Cargo.toml` under `[workspace.package] version`;
+every crate inherits it and `niki --version` prints it. Tag `v<version>` must
+match. Full procedure: [`.github/RELEASING.md`](.github/RELEASING.md).
+
+A bump commit (`chore(rust): X.Y.Z`) moves all of these together:
+
+- `rust/Cargo.toml` (version) and `rust/Cargo.lock` (let cargo refresh it)
+- `CHANGELOG.md`: `## [Unreleased]` → `## [X.Y.Z] - YYYY-MM-DD`, plus the link
+  block at the bottom
+- `.github/RELEASE_NOTES_niki.md`: a new `## What changed in X.Y.Z` section
+- `README.md`: the release badge and the `NIKI_VERSION` example
+- `docs/niki/UI.md`: the `NIKI AGENT (vX.Y.Z)` line in the mock screen
+- both generated changelog copies (sync commands above)
+
+Then merge, tag the merge commit, and push the tag:
+
+```bash
+git tag vX.Y.Z && git push origin vX.Y.Z
+```
+
+`Niki Release` builds Linux x86_64, macOS arm64, macOS x86_64, and Windows
+x86_64, packages one archive per platform plus `SHA256SUMS`, runs the installer
+and one headless turn from the installed binary where the runner allows it, and
+publishes the GitHub Release. Verify with `gh release view vX.Y.Z` (four archives
+and `SHA256SUMS`) before announcing anything.
+
+## Gates
+
+Run the gate for the area you touched. All four must be green before a merge.
+
+```bash
+# Rust — the product
 cd rust
 cargo fmt --all -- --check
 cargo clippy -j 2 --workspace --all-targets -- -D warnings
 cargo test -j 2 --workspace
+
+# Helper scripts (no npm install needed)
+node --test \
+  .github/scripts/tests/checks/*.test.js \
+  .github/scripts/tests/labeling/*.test.js \
+  .github/scripts/tests/labeling/*.test.mjs \
+  .github/scripts/tests/workflows/*.test.js
+
+# Documentation site
+cd docs-site
+npm run sync && npm run check:brand && npm run build
+
+# Marketing site
+cd site
+bun run check:brand && bun run typecheck && bun run build
 ```
 
-The machine has 8 GB of RAM; keep cargo at `-j 2` or lower. To exercise the
-shipped binary end to end, build it and run one turn against a scripted
-provider:
+The machine may have as little as 8 GB of RAM: keep cargo at `-j 2` or lower.
+
+To exercise the shipped binary end to end:
 
 ```bash
+cd rust
 cargo build --release --locked -p niki --bin niki
 cargo run -q -p niki-smoke -- --niki rust/target/release/niki
 ```
 
-```bash
-cd site && bun run typecheck && bun run check:brand && bun run build
-cd docs-site && npm run sync && npm run check:brand && npm run build
-```
+## CI — what a pull request must pass
 
-## Development rules
+`ci.yml` runs the Rust gate and exposes the aggregate **✅ CI Success**.
+`site.yml` and `docs-site.yml` typecheck, brand-check, and build each site.
+`helper-tests.yml` tests `.github/scripts`. PR hygiene jobs enforce the branch
+name (`<user>/<scope>/<short-description>`), the Conventional Commit title and
+scope (`ci`, `deps`, `docs`, `examples`, `infra`, `repo`, `rust`, `site`), the
+issue link, Markdown links, and no banned trailers. `niki-release.yml` runs on a
+`v*` tag only.
 
-- Fix what the task asks for. Do not refactor nearby code or add features.
-- Read a file before changing it. Do not propose changes to unread code.
-- Add tests only when they protect changed observable behavior.
-- Keep user-visible language Niki Agent. Attribution belongs in `NOTICE` and
-  `LICENSE`; the version line and help screen do not credit another product.
-- `niki` is the only shipped binary name. `niki-engine-client` builds as
-  `niki-engine` for editor integrations and is not packaged. Do not add
-  compatibility aliases for other binary names.
+## Independence and public voice
 
-## Branches and commits
+- The repository is independent. No code, document, test, workflow, site page,
+  or release note names another coding agent, its company, or a framework as an
+  ancestor. Attribution, where a licence requires it, belongs only in `NOTICE`.
+- `docs/niki/INDEPENDENCE.md` is the public statement; do not restate its
+  history in new copy.
+- Public surfaces (README, `docs-site/`, `site/`, release notes, issue text)
+  speak to users: what the product does now, how to install it, how to verify
+  it. Development notes, experiments, and session scratch belong in code
+  comments or `docs/niki/`, not on the front page.
+- Both brand checks enforce a banned-name list. If you add a page or a product
+  name, run `check:brand` and extend the rules only when the name is legitimate
+  (a supported provider or model).
 
-- Branch names: `<github-username>/<scope>/<short-description>`.
-- Conventional Commits, with a scope. Allowed scopes are defined in
-  `.github/workflows/pr_lint.yml`: `ci`, `deps`, `docs`, `examples`, `infra`,
-  `repo`, `rust`, `site`.
-- Text after `type(scope):` starts lowercase unless it begins with a proper noun
-  or a code entity. Wrap code identifiers in backticks.
-- Never create a `main` branch. The default branch is `niki-agent`.
+## Branches, commits, pull requests
 
-## Releases
+- Branch: `<github-username>/<scope>/<short-description>`.
+- Conventional Commits with an allowed scope; text after the colon starts
+  lowercase unless it is a proper noun or a code identifier, and identifiers go
+  in backticks.
+- The default branch is `niki-agent`. Never create `main` and never commit
+  directly on `niki-agent`: branch, open a PR, let CI pass, squash-merge with
+  `--delete-branch`, then update `niki-agent` with `git pull --ff-only`.
+- When a feature ships, add it to the **Shipped** list of the roadmap issue
+  [#114](https://github.com/RavaniRoshan/niki-agent/issues/114) and to
+  `CHANGELOG.md` under `## [Unreleased]`.
+- Keep the pull request focused. Fix what the task asks for; mention unrelated
+  problems instead of fixing them in the same PR.
 
-Push a `v<version>` tag or dispatch **Niki Release**
-(`.github/workflows/niki-release.yml`). It builds `niki` for Linux x86_64, macOS
-arm64, macOS x86_64, and Windows x86_64, packs one archive per platform plus
-`SHA256SUMS`, runs the installer and one headless turn from the installed binary
-on Linux and macOS arm64, and publishes a GitHub Release. See
-`.github/RELEASING.md`.
+## Artifacts and cleanup
 
-## CI
+Ignored by git and never committed: `rust/target/`, `node_modules/`, `dist/`,
+logs, credentials, keys, and local environments. The root `.gitignore` is
+authoritative.
 
-`.github/workflows/ci.yml` runs the `rust/` gate and the helper-script tests,
-and exposes the aggregate check **✅ CI Success**.
-`.github/workflows/site.yml` typechecks, brand-checks, and builds `site/`;
-`docs-site.yml` does the same for `docs-site/`.
+- Build output and `node_modules` are regenerable; delete them when a session
+  ends and disk pressure matters.
+- Session ledgers under `.superpowers/sdd/` are small and useful for resuming
+  work; keep them.
+- Execution plans may live outside the repository (for example
+  `/home/shiva/projects/plans/`); they are working documents, not deliverables.
+- Never delete a backup, a history archive, a release asset, or anything you did
+  not create without asking its owner.
+- Before finishing: `git status` must be clean, and temporary files created by
+  the session must be removed or reported.
+
+## Keeping this file current
+
+- Added or removed a crate, document, site page, workflow, or script? Update its
+  row and, if it publishes, the mirror table.
+- Changed a gate or a CI job? Update **Gates** and **CI** with the exact
+  command.
+- Changed the release or changelog flow? Update **Version and release** and
+  `.github/RELEASING.md` together.
