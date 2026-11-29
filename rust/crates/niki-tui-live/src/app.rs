@@ -1646,13 +1646,13 @@ impl App {
         if text.chars().any(char::is_whitespace) {
             return text.to_owned();
         }
-        let Some(selected) = self
-            .completion
-            .as_ref()
-            .map(|completion| completion.selected().name)
-        else {
+        let Some(completion) = self.completion.as_ref() else {
             return text.to_owned();
         };
+        if completion.selected_by_description() {
+            return text.to_owned();
+        }
+        let selected = completion.selected().name;
         if selected == text {
             return text.to_owned();
         }
