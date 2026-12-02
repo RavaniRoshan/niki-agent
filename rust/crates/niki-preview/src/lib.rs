@@ -20,6 +20,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -436,6 +437,8 @@ struct Page {
     console: Vec<String>,
     product: String,
     deadline: Instant,
+    /// The browser's own stderr, kept short so an early exit can be explained.
+    stderr: Arc<Mutex<String>>,
 }
 
 impl Drop for Page {
@@ -487,7 +490,7 @@ impl Page {
             .arg("about:blank")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         niki_exec::own_process_group(&mut command);
         let mut child = command.spawn().map_err(|error| {
             PreviewError::Launch(format!("start {}: {error}", browser.display()))
@@ -500,6 +503,27 @@ impl Page {
             .stdout
             .take()
             .ok_or_else(|| PreviewError::Launch("the browser has no stdout pipe".to_owned()))?;
+
+        let stderr = Arc::new(Mutex::new(String::new()));
+        if let Some(mut pipe) = child.stderr.take() {
+            let stderr = Arc::clone(&stderr);
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(&mut pipe);
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let mut held = stderr
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    held.push_str(&line);
+                    if held.len() > 4096 {
+                        let cut = held.len() - 4096;
+                        let tail = held.get(cut..).map(str::to_owned).unwrap_or_default();
+                        *held = tail;
+                    }
+                    line.clear();
+                }
+            });
+        }
 
         let (sender, events) = mpsc::channel();
         std::thread::spawn(move || {
@@ -536,6 +560,7 @@ impl Page {
             console: Vec::new(),
             product: String::new(),
             deadline,
+            stderr,
         };
         let version = page.call("Browser.getVersion", json!({}), None)?;
         page.product = version
@@ -827,9 +852,24 @@ impl Page {
             Err(RecvTimeoutError::Timeout) => Err(PreviewError::Timeout(
                 "the browser did not answer inside the budget".to_owned(),
             )),
-            Err(RecvTimeoutError::Disconnected) => Err(PreviewError::Protocol(
-                "the browser closed its pipe".to_owned(),
-            )),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(PreviewError::Protocol(self.closed_message()))
+            }
+        }
+    }
+
+    /// Why the browser stopped answering, with its own last words when it left any.
+    fn closed_message(&self) -> String {
+        let held = self
+            .stderr
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .trim()
+            .to_owned();
+        if held.is_empty() {
+            "the browser closed its pipe without a message".to_owned()
+        } else {
+            format!("the browser closed its pipe: {held}")
         }
     }
 
