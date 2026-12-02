@@ -242,6 +242,41 @@ impl From<&str> for AllowList {
 /// backtick, or `$(` is an operator that can chain, redirect, or substitute
 /// another command, and a prefix entry must not cover it.
 fn is_single_command(command: &str) -> bool {
+    // Windows hands the line to cmd.exe; it must also pass the POSIX rules so
+    // one allow-list means the same thing on every platform.
+    #[cfg(windows)]
+    {
+        is_single_cmd_command(command) && is_single_sh_command(command)
+    }
+    #[cfg(not(windows))]
+    {
+        is_single_sh_command(command)
+    }
+}
+
+/// Whether `command` is one simple command as `cmd.exe /d /s /c` reads it.
+///
+/// cmd's rules differ from a POSIX shell: a single quote is an ordinary
+/// character, a backslash does not escape a double quote, `^` escapes the next
+/// character, and `%NAME%` / `!NAME!` expand before operators are found, so an
+/// expansion can itself contain `&`. An unquoted `&`, `|`, `<`, `>`, `(`, `)`,
+/// `^`, newline or carriage return, or a `%` or `!` anywhere, is refused.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_single_cmd_command(command: &str) -> bool {
+    let mut quoted = false;
+    for character in command.chars() {
+        match character {
+            '%' | '!' | '\n' | '\r' => return false,
+            '"' => quoted = !quoted,
+            '&' | '|' | '<' | '>' | '(' | ')' | '^' if !quoted => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Whether `command` is one simple command as `/bin/sh -c` reads it.
+fn is_single_sh_command(command: &str) -> bool {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Quote {
         None,
@@ -688,6 +723,35 @@ mod tests {
             "{error:?}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn cmd_rules_refuse_what_cmd_would_chain_or_expand() {
+        assert!(is_single_cmd_command("git status"));
+        assert!(is_single_cmd_command("git commit -m \"a & b\""));
+        for command in [
+            // A backslash does not escape a quote in cmd: the quote closes and
+            // the `&` chains.
+            "git commit -m \"x\\\" & calc",
+            // A single quote is not a quote in cmd.
+            "git log 'a & calc'",
+            "git status & calc",
+            "git status | more",
+            "git status > out.txt",
+            "git ^& calc",
+            "git %COMSPEC%",
+            "git !PATH!",
+            "git (calc)",
+            "git status\r\ncalc",
+        ] {
+            assert!(
+                !is_single_cmd_command(command),
+                "{command:?} must not be covered under cmd"
+            );
+        }
+        // The POSIX rules alone would have let the first two through.
+        assert!(is_single_sh_command("git commit -m \"x\\\" & calc\""));
+        assert!(is_single_sh_command("git log 'a & calc'"));
     }
 
     #[test]

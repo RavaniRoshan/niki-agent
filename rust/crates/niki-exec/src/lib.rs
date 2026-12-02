@@ -166,13 +166,80 @@ pub fn sandboxed_shell_command(
     Ok(command)
 }
 
+/// Environment variables a restricted command keeps. Everything else, API
+/// keys and tokens included, is dropped by `--clearenv`.
+const KEPT_ENV: &[&str] = &[
+    "PATH",
+    "LANG",
+    "LANGUAGE",
+    "TERM",
+    "COLORTERM",
+    "NO_COLOR",
+    "TZ",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "CI",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "RUSTUP_TOOLCHAIN",
+    "CARGO_TARGET_DIR",
+    "GOPATH",
+    "GOROOT",
+    "GOCACHE",
+    "JAVA_HOME",
+    "NVM_DIR",
+    "NVM_BIN",
+    "VIRTUAL_ENV",
+    "CONDA_PREFIX",
+    "PYTHONPATH",
+    "PKG_CONFIG_PATH",
+    "CC",
+    "CXX",
+];
+
+/// Paths under the home directory that hold credentials. Each one that exists
+/// is masked: a directory by an empty tmpfs, a file by `/dev/null`.
+const SECRET_HOME_PATHS: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".docker",
+    ".netrc",
+    ".git-credentials",
+    ".npmrc",
+    ".pypirc",
+    ".cargo/credentials",
+    ".cargo/credentials.toml",
+    ".config/gh",
+    ".config/gcloud",
+    ".config/niki",
+    ".local/share/keyrings",
+    ".password-store",
+];
+
 /// The sandbox arguments shared by every restricted command.
 fn bwrap_args(cwd: &Path, root: &Path) -> Vec<OsString> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    bwrap_args_with(cwd, root, home.as_deref(), std::env::vars_os())
+}
+
+/// [`bwrap_args`] with the home directory and environment supplied, so the
+/// result can be checked without touching the real ones.
+fn bwrap_args_with(
+    cwd: &Path,
+    root: &Path,
+    home: Option<&Path>,
+    env: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
         "--die-with-parent",
         "--new-session",
         "--unshare-pid",
         "--unshare-net",
+        "--clearenv",
         "--ro-bind",
         "/",
         "/",
@@ -180,18 +247,66 @@ fn bwrap_args(cwd: &Path, root: &Path) -> Vec<OsString> {
         // the root survives; HOME follows the private tmp.
         "--tmpfs",
         "/tmp",
-        "--bind",
     ]
     .iter()
     .map(OsString::from)
     .collect();
+
+    // Mask credentials before the workspace is bound, so a workspace that is
+    // itself a home directory still gets its own files back.
+    if let Some(home) = home {
+        for relative in SECRET_HOME_PATHS {
+            // Mask what the path resolves to: bwrap cannot mount over a
+            // symlink, and a dangling one exposes nothing.
+            let Ok(path) = std::fs::canonicalize(home.join(relative)) else {
+                continue;
+            };
+            let Ok(metadata) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if metadata.is_dir() {
+                args.push(OsString::from("--tmpfs"));
+                args.push(path.into_os_string());
+            } else {
+                args.push(OsString::from("--ro-bind"));
+                args.push(OsString::from("/dev/null"));
+                args.push(path.into_os_string());
+            }
+        }
+    }
+
+    args.push(OsString::from("--bind"));
     args.push(root.as_os_str().to_owned());
     args.push(root.as_os_str().to_owned());
-    for flag in [
-        "--dev", "/dev", "--proc", "/proc", "--setenv", "HOME", "/tmp",
-    ] {
+    for flag in ["--dev", "/dev", "--proc", "/proc"] {
         args.push(OsString::from(flag));
     }
+
+    let mut kept: Vec<(OsString, OsString)> = env
+        .into_iter()
+        .filter(|(name, _)| {
+            name.to_str()
+                .is_some_and(|name| KEPT_ENV.contains(&name) || name.starts_with("LC_"))
+        })
+        .collect();
+    // HOME moves to the private tmp; toolchains found through the real home
+    // keep working by naming their directories explicitly.
+    if let Some(home) = home {
+        for (name, directory) in [("CARGO_HOME", ".cargo"), ("RUSTUP_HOME", ".rustup")] {
+            let path = home.join(directory);
+            if !kept.iter().any(|(kept, _)| kept == name) && path.is_dir() {
+                kept.push((OsString::from(name), path.into_os_string()));
+            }
+        }
+    }
+    kept.sort();
+    kept.push((OsString::from("HOME"), OsString::from("/tmp")));
+    for (name, value) in kept {
+        args.push(OsString::from("--setenv"));
+        args.push(name);
+        args.push(value);
+    }
+
     args.push(OsString::from("--chdir"));
     args.push(cwd.as_os_str().to_owned());
     args
@@ -256,6 +371,53 @@ mod tests {
         assert_eq!(text.last().map(String::as_str), Some("/work/a"));
     }
 
+    #[test]
+    fn the_sandbox_drops_secrets_from_the_environment_and_the_home_directory() {
+        let home = tempfile::tempdir().expect("home");
+        std::fs::create_dir_all(home.path().join(".ssh")).expect("ssh");
+        std::fs::write(home.path().join(".netrc"), "machine x").expect("netrc");
+        std::fs::create_dir_all(home.path().join(".cargo")).expect("cargo");
+        let env = [
+            ("PATH", "/usr/bin"),
+            ("LC_ALL", "C.UTF-8"),
+            ("ANTHROPIC_API_KEY", "sk-secret"),
+            ("GITHUB_TOKEN", "ghp-secret"),
+            ("HOME", "/home/someone"),
+        ]
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        let args = bwrap_args_with(
+            Path::new("/work"),
+            Path::new("/work"),
+            Some(home.path()),
+            env,
+        );
+        let text: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let joined = text.join(" ");
+
+        assert!(text.iter().any(|arg| arg == "--clearenv"));
+        assert!(!joined.contains("sk-secret") && !joined.contains("ghp-secret"));
+        assert!(joined.contains("--setenv PATH /usr/bin"));
+        assert!(joined.contains("--setenv LC_ALL C.UTF-8"));
+        assert!(joined.contains("--setenv HOME /tmp"));
+        let cargo = home.path().join(".cargo");
+        assert!(joined.contains(&format!("--setenv CARGO_HOME {}", cargo.display())));
+
+        let ssh = home.path().join(".ssh");
+        let netrc = home.path().join(".netrc");
+        assert!(joined.contains(&format!("--tmpfs {}", ssh.display())));
+        assert!(joined.contains(&format!("--ro-bind /dev/null {}", netrc.display())));
+        // Masks come before the workspace bind, so the workspace wins.
+        let mask = text
+            .iter()
+            .position(|arg| *arg == ssh.display().to_string())
+            .expect("mask");
+        let bind = text.iter().position(|arg| arg == "--bind").expect("bind");
+        assert!(mask < bind);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn the_host_profile_still_builds_the_platform_shell() {
@@ -289,13 +451,21 @@ mod tests {
              touch {} 2>/dev/null && printf outside-ok || printf outside-denied; \
              printf ' '; \
              python3 -c 'import socket;socket.create_connection((\"1.1.1.1\",53),2)' \
-               2>/dev/null && printf net-ok || printf net-denied",
+               2>/dev/null && printf net-ok || printf net-denied; \
+             printf ' '; \
+             [ -n \"$NIKI_SANDBOX_PROBE\" ] && printf env-leaked || printf env-clean",
             outside.display()
         );
         let mut command =
             shell_command_for(Profile::Restricted, &script, root, root).expect("sandbox");
+        command.env("NIKI_SANDBOX_PROBE", "secret");
         let output = command.output().expect("runs");
         let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains("env-clean"),
+            "{text} / {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(text.contains("inside-ok"), "{text}");
         assert!(text.contains("outside-denied"), "{text}");
         assert!(text.contains("net-denied"), "{text}");
