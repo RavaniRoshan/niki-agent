@@ -247,33 +247,6 @@ export function ProviderIcon({
           />
         </svg>
       );
-    case 'kilo':
-      // Official Kilo Code geometric pixel-K emblem (#CA8A04 / #FACC15)
-      return (
-        <svg
-          viewBox="0 0 24 24"
-          className={`${className} shrink-0 text-[#CA8A04] dark:text-[#FACC15]`}
-          fill="currentColor"
-          aria-hidden="true"
-        >
-          <path
-            fillRule="evenodd"
-            d="M0 0v24h24V0H0zm22.222 22.222H1.778V1.778h20.444v20.444zm-7.555-4.964h2.222v1.778h-2.794L12.89 17.83v-2.794h1.778v2.222zm4 0h-1.778v-2.222h-2.222v-1.778h2.793l1.207 1.207v2.793zm-7.556-2.591H9.333v-1.778h1.778v1.778zm-5.778-1.778h1.778v4h4v1.778H6.54L5.333 17.46V12.89zm13.334-3.556v1.778h-5.778V9.333h1.987V7.111h-1.987V5.333h2.558l1.206 1.207v2.793h2.014zm-11.556-2h2.222l1.778 1.778v2H9.333v-2H7.111v2H5.333V5.333h1.778v2zm4 0H9.333v-2h1.778v2z"
-          />
-        </svg>
-      );
-    case 'opencode':
-      // Official OpenCode framed block mark (#0D9488 / #2DD4BF)
-      return (
-        <svg
-          viewBox="0 0 24 24"
-          className={`${className} shrink-0 text-[#0D9488] dark:text-[#2DD4BF]`}
-          fill="currentColor"
-          aria-hidden="true"
-        >
-          <path fillRule="evenodd" d="M16 6H8v12h8V6zm4 16H4V2h16v20z" />
-        </svg>
-      );
     case 'mistral':
       // Pixel-block Mistral M (#FFD800 yellow, #FF500F orange, #FFAF00 amber)
       return (
@@ -413,8 +386,6 @@ const ECOSYSTEM_WORDMARK_STYLE: Record<string, { label: string; className: strin
   kimi: { label: 'KIMI', className: 'text-[13.5px] font-semibold tracking-[0.06em]' },
   mistral: { label: 'Mistral', className: 'text-[14px] font-semibold tracking-tight' },
   xai: { label: 'xAI', className: 'text-[14px] font-semibold tracking-tight' },
-  kilo: { label: 'Kilo', className: 'font-tech text-[13px] font-semibold tracking-wide' },
-  opencode: { label: 'OpenCode', className: 'font-tech text-[12.5px] font-medium' },
   rust: { label: 'Rust', className: 'font-tech text-[13px] font-semibold tracking-tight' },
   cargo: { label: 'Cargo', className: 'font-tech text-[13px] font-medium tracking-tight' },
   ratatui: { label: 'ratatui', className: 'font-tech text-[13px] font-medium tracking-tight' },
