@@ -861,12 +861,25 @@ impl Page {
         }
         match self.events.recv_timeout(remaining) {
             Ok(value) => Ok(value),
-            Err(RecvTimeoutError::Timeout) => Err(PreviewError::Timeout(
-                "the browser did not answer inside the budget".to_owned(),
-            )),
+            Err(RecvTimeoutError::Timeout) => Err(PreviewError::Timeout(self.timeout_message())),
             Err(RecvTimeoutError::Disconnected) => {
                 Err(PreviewError::Protocol(self.closed_message()))
             }
+        }
+    }
+
+    /// The budget ran out, with the browser's stderr when it wrote any.
+    fn timeout_message(&self) -> String {
+        let held = self
+            .stderr
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .trim()
+            .to_owned();
+        if held.is_empty() {
+            "the browser did not answer inside the budget".to_owned()
+        } else {
+            format!("the browser did not answer inside the budget: {held}")
         }
     }
 
@@ -1118,6 +1131,17 @@ mod tests {
     use std::io::Read;
     use std::net::TcpListener;
 
+    /// Browser tests share a four-core runner; three Chromium instances at
+    /// once starve each other past the capture budget. One at a time is what
+    /// the product does anyway: a capture is one request.
+    static BROWSER: Mutex<()> = Mutex::new(());
+
+    fn browser_guard() -> std::sync::MutexGuard<'static, ()> {
+        BROWSER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn browser() -> Option<PathBuf> {
         find_browser()
     }
@@ -1170,6 +1194,7 @@ mod tests {
 
     #[test]
     fn a_static_page_is_captured_semantically() {
+        let _serial = browser_guard();
         let Some(browser) = browser() else {
             eprintln!("skipped: {}", capability().detail);
             return;
@@ -1255,6 +1280,7 @@ mod tests {
 
     #[test]
     fn a_selector_and_a_region_screenshot_their_boxes() {
+        let _serial = browser_guard();
         let Some(browser) = browser() else {
             eprintln!("skipped: {}", capability().detail);
             return;
@@ -1309,6 +1335,7 @@ mod tests {
 
     #[test]
     fn a_scripted_page_settles_and_its_errors_are_reported() {
+        let _serial = browser_guard();
         let Some(browser) = browser() else {
             eprintln!("skipped: {}", capability().detail);
             return;
