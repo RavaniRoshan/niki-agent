@@ -565,6 +565,14 @@ pub(crate) fn settings(
             palette.muted_style(),
         )));
     }
+    if let Some((text, error)) = modal.status() {
+        let style = if error {
+            palette.error_style()
+        } else {
+            palette.accent_style()
+        };
+        lines.push(Line::from(Span::styled(ellipsize(text, width), style)));
+    }
     lines.push(Line::from(Span::styled(
         ellipsize(
             "type to search | up/down | enter previews | ctrl+s saves | ctrl+z or esc undoes",

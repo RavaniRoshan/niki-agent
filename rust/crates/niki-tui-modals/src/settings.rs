@@ -99,6 +99,7 @@ pub struct SettingsModal {
     selected: usize,
     query: String,
     sources: [Option<&'static str>; 7],
+    status: Option<Box<(bool, String)>>,
 }
 
 /// The rows, in drawing order.
@@ -117,6 +118,7 @@ impl SettingsModal {
             selected: 0,
             query: String::new(),
             sources: [None; 7],
+            status: None,
         }
     }
 
@@ -168,6 +170,24 @@ impl SettingsModal {
     /// Record that the file now holds one value; other staged rows stay dirty.
     pub fn mark_saved(&mut self, setting: &Setting) {
         set_field(&mut self.original, setting);
+    }
+
+    /// The last save result, beside the rows: `(text, is_error)`.
+    #[must_use]
+    pub fn status(&self) -> Option<(&str, bool)> {
+        self.status
+            .as_deref()
+            .map(|(error, text)| (text.as_str(), *error))
+    }
+
+    /// Put a save result beside the rows until the next change.
+    pub fn set_status(&mut self, text: impl Into<String>, error: bool) {
+        self.status = Some(Box::new((error, text.into())));
+    }
+
+    /// Drop the last save result, which a new preview or undo makes stale.
+    pub fn clear_status(&mut self) {
+        self.status = None;
     }
 
     /// Where one row's effective value came from.
@@ -243,6 +263,7 @@ impl SettingsModal {
             }
             KeyCode::Char('z') if control => {
                 self.state = self.original.clone();
+                self.status = None;
                 Outcome::Sync
             }
             KeyCode::Esc => {
@@ -293,6 +314,7 @@ impl SettingsModal {
         let Some(label) = self.visible().get(self.selected).copied() else {
             return;
         };
+        self.status = None;
         match label {
             "theme" => {
                 let theme = next_in(&self.themes, &self.state.theme);
@@ -319,6 +341,7 @@ impl SettingsModal {
         let Some(label) = self.visible().get(self.selected).copied() else {
             return;
         };
+        self.status = None;
         if label == "theme" {
             let index = self
                 .themes
@@ -569,6 +592,22 @@ mod tests {
             press(&mut modal, KeyCode::Down);
         }
         assert_eq!(modal.selected(), 0, "one row, so the cursor stays on it");
+    }
+
+    #[test]
+    fn a_save_result_stays_until_the_next_change() {
+        let mut modal = modal();
+        modal.set_status("saved to /tmp/config.toml", false);
+        assert_eq!(modal.status(), Some(("saved to /tmp/config.toml", false)));
+        press(&mut modal, KeyCode::Down);
+        assert!(modal.status().is_some(), "moving the cursor keeps it");
+        press(&mut modal, KeyCode::Enter);
+        assert!(modal.status().is_none(), "a new preview clears it");
+
+        modal.set_status("not saved: changed on disk", true);
+        assert_eq!(modal.status().map(|(_, error)| error), Some(true));
+        press_ctrl(&mut modal, 'z');
+        assert!(modal.status().is_none(), "an undo clears it");
     }
 
     #[test]

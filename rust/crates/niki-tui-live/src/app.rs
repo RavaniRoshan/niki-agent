@@ -2524,14 +2524,32 @@ impl App {
             _ => return,
         };
         self.sync_settings(state);
+        let path = self
+            .config_path
+            .as_ref()
+            .map(|path| path.display().to_string());
+        let mut session_only = false;
         for setting in settings {
             match self.write_ui(setting) {
-                UiWrite::Written | UiWrite::SessionOnly => {
+                UiWrite::Written => {
+                    if let Some(Modal::Settings(modal)) = self.modal.as_mut() {
+                        modal.mark_saved(setting);
+                    }
+                }
+                UiWrite::SessionOnly => {
+                    session_only = true;
                     if let Some(Modal::Settings(modal)) = self.modal.as_mut() {
                         modal.mark_saved(setting);
                     }
                 }
                 UiWrite::Conflict => {
+                    let text = match &path {
+                        Some(path) => format!(
+                            "not saved: {path} changed on disk; reopen /settings to reload it"
+                        ),
+                        None => "not saved: no configuration file".to_owned(),
+                    };
+                    self.set_settings_status(text, true);
                     if let Some(path) = &self.config_path {
                         self.transcript.push_notice(format!(
                             "{} changed on disk; the remaining settings were not saved",
@@ -2541,10 +2559,24 @@ impl App {
                     return;
                 }
                 UiWrite::Error(error) => {
+                    self.set_settings_status(format!("not saved: {error}"), true);
                     self.transcript.push_error(error);
                     return;
                 }
             }
+        }
+        let text = match (path, session_only) {
+            (None, _) => "no configuration file; this session only".to_owned(),
+            (Some(_), true) => "kept for this session; the file was not saved".to_owned(),
+            (Some(path), false) => format!("saved to {path}"),
+        };
+        self.set_settings_status(text, false);
+    }
+
+    /// Put a save result beside the settings rows; a closed modal ignores it.
+    fn set_settings_status(&mut self, text: String, error: bool) {
+        if let Some(Modal::Settings(modal)) = self.modal.as_mut() {
+            modal.set_status(text, error);
         }
     }
 
@@ -9284,6 +9316,12 @@ mod tests {
             first.contains(&format!("theme = \"{staged}\" # my choice")),
             "{first}"
         );
+        let (text, error) = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.status().expect("an inline save result"),
+            other => panic!("settings open: {other:?}"),
+        };
+        assert!(!error, "the inline result reads as a success");
+        assert!(text.contains("saved to"), "{text}");
         // The saved row is no longer staged; stage and save motion.
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
@@ -9313,6 +9351,12 @@ mod tests {
         );
         let last = app.transcript.rows().last().expect("a notice");
         assert!(last.text.contains("changed on disk"), "{}", last.text);
+        let (text, error) = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.status().expect("an inline save result"),
+            other => panic!("settings open: {other:?}"),
+        };
+        assert!(error, "the inline result reads as a failure");
+        assert!(text.contains("changed on disk"), "{text}");
     }
 
     #[test]
