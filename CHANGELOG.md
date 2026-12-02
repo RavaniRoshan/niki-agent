@@ -10,6 +10,11 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Saved exercises. `/recipe` from the palette keeps the draft, under its first
+  line, with the newest check's command as a per-workspace exercise; with an
+  empty composer it lists them. `/recipe <name>` fills an empty composer and
+  prints the verification command without running it, and `/recipe delete
+  <name>` removes one. A recall never replaces a draft.
 - Resume point. Leaving a session saves its selection, pin, inspected pane,
   scroll and whether the workspace layout was open beside it, and `/resume`
   reopens them after a restart instead of starting from the top. The resume names the last journaled turn and its stop,

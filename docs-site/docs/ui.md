@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 0fb4e996ace84b036cc0d8b277782f8dc0f9212e77fc9f90ad0f704db4803ce6
+  source-sha256: 881881435130f0eb0eb68828e00017ec7b5a39772e06b5163ae1adb180fdbf15
 -->
 # Niki Agent — the interface
 
@@ -459,6 +459,24 @@ count, not the model's own accounting. The list of references comes from what
 was attached during this session; after a restart the draft text and its images
 survive but the per-reference labels do not, so only images appear until they
 are attached again.
+
+## Saved exercises
+
+A comparison that worked once should not have to be retyped. `/recipe` keeps an
+instruction and the command that checked it, per workspace. Run it from the
+palette (`Ctrl+P`) while the draft is in the composer: the draft is saved under
+its first line, together with the newest check's command, and stays in place.
+With an empty composer `/recipe` lists this workspace's exercises, each with its
+first line and saved command. `/recipe <name>` fills an empty composer with the
+instruction and prints the verification command; `/recipe save <name>` names
+the exercise explicitly; `/recipe delete <name>` removes one. Recall refuses to
+replace a draft: park or clear it first.
+
+The saved command is a preview, not an execution. Nothing runs until the
+recalled instruction is sent and a shell call is approved in the usual way, and
+an exercise saved before any check ran says it has no verification command.
+Exercises are local rows in the session store: no model call and no comparison
+state are involved.
 
 ## Settings
 

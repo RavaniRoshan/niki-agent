@@ -1987,6 +1987,168 @@ impl App {
         self.modal = Some(Modal::Drafts(DraftPicker::new(entries)));
     }
 
+    /// `/recipe`: keep an instruction and the command that checks it.
+    ///
+    /// A recipe belongs to one workspace root. Run with no argument from the
+    /// palette, a non-empty composer is saved under its first line; with an
+    /// empty composer the command lists what is saved. `save` reads the
+    /// composer and leaves it alone; `recall` fills an empty composer and
+    /// prints the saved verification command without running it, because a
+    /// command still needs the normal approval flow. Nothing here calls a
+    /// model.
+    pub fn recipe(&mut self, target: Option<&str>) {
+        enum RecipeAction {
+            List,
+            Save(String),
+            Delete(String),
+            Recall(String),
+        }
+        let action = match target.map(str::trim).filter(|rest| !rest.is_empty()) {
+            None => {
+                let draft = self.composer.text().trim().to_owned();
+                if draft.is_empty() {
+                    RecipeAction::List
+                } else {
+                    RecipeAction::Save(draft_name(&draft))
+                }
+            }
+            Some("list") => RecipeAction::List,
+            Some(rest) => {
+                if let Some(name) = rest.strip_prefix("save ") {
+                    RecipeAction::Save(name.trim().to_owned())
+                } else if rest == "save" {
+                    RecipeAction::Save(String::new())
+                } else if let Some(name) = rest
+                    .strip_prefix("delete ")
+                    .or_else(|| rest.strip_prefix("rm "))
+                {
+                    RecipeAction::Delete(name.trim().to_owned())
+                } else {
+                    RecipeAction::Recall(rest.to_owned())
+                }
+            }
+        };
+        let Some(store) = &self.sessions else {
+            self.transcript
+                .push_notice("no session store is open; exercises are unavailable");
+            return;
+        };
+        let root = Path::new(&self.status.cwd).to_path_buf();
+        match action {
+            RecipeAction::List => {
+                let recipes = match store.recipes(&root) {
+                    Ok(recipes) => recipes,
+                    Err(error) => {
+                        self.transcript
+                            .push_notice(format!("could not list the exercises: {error}"));
+                        return;
+                    }
+                };
+                if recipes.is_empty() {
+                    self.transcript.push_notice(
+                        "no exercises saved here; /recipe save <name> keeps the draft and its last check",
+                    );
+                    return;
+                }
+                for recipe in recipes {
+                    self.transcript.push_notice(format!(
+                        "exercise `{}` · {}",
+                        recipe.name,
+                        recipe.instruction.lines().next().unwrap_or_default()
+                    ));
+                    self.transcript
+                        .push_notice(match recipe.command.as_deref() {
+                            Some(command) => format!("  verification: {command}"),
+                            None => "  no verification command recorded".to_owned(),
+                        });
+                }
+            }
+            RecipeAction::Save(name) => {
+                let instruction = self.composer.text().trim().to_owned();
+                if instruction.is_empty() {
+                    self.transcript
+                        .push_notice("nothing to save: the composer is empty");
+                    return;
+                }
+                let name = if name.is_empty() {
+                    draft_name(&instruction)
+                } else {
+                    name
+                };
+                let command = self.checks.last().map(|check| check.command.clone());
+                match store.save_recipe(&root, &name, &instruction, command.as_deref()) {
+                    Ok(_) => self.transcript.push_notice(match &command {
+                        Some(command) => {
+                            format!("saved `{name}` with its verification command: {command}")
+                        }
+                        None => format!(
+                            "saved `{name}`; no check has run this session, so it has no verification command"
+                        ),
+                    }),
+                    Err(error) => self
+                        .transcript
+                        .push_notice(format!("could not save `{name}`: {error}")),
+                }
+            }
+            RecipeAction::Delete(name) => {
+                if name.is_empty() {
+                    self.transcript
+                        .push_notice("name the exercise: /recipe delete <name>");
+                    return;
+                }
+                match store.delete_recipe(&root, &name) {
+                    Ok(true) => self
+                        .transcript
+                        .push_notice(format!("deleted `{name}`; the draft is untouched")),
+                    Ok(false) => self.transcript.push_notice(format!(
+                        "no exercise named `{name}` here; /recipe lists them"
+                    )),
+                    Err(error) => self
+                        .transcript
+                        .push_notice(format!("could not delete `{name}`: {error}")),
+                }
+            }
+            RecipeAction::Recall(name) => {
+                if !self.composer.text().trim().is_empty() {
+                    self.transcript.push_notice(format!(
+                        "the composer holds a draft; park or clear it before recalling `{name}`"
+                    ));
+                    return;
+                }
+                let recipe = match store.recipe(&root, &name) {
+                    Ok(recipe) => recipe,
+                    Err(error) => {
+                        self.transcript
+                            .push_notice(format!("could not read `{name}`: {error}"));
+                        return;
+                    }
+                };
+                let Some(recipe) = recipe else {
+                    self.transcript.push_notice(format!(
+                        "no exercise named `{name}` here; /recipe lists them"
+                    ));
+                    return;
+                };
+                self.composer.clear();
+                self.composer.insert_str(&recipe.instruction);
+                self.history.reset();
+                self.refresh_completion();
+                self.transcript.push_notice(format!(
+                    "recalled `{}` · {}",
+                    recipe.name,
+                    plural(recipe.instruction.lines().count(), "line")
+                ));
+                self.transcript
+                    .push_notice(match recipe.command.as_deref() {
+                        Some(command) => format!(
+                            "verification: {command} (preview only; nothing runs until you send it)"
+                        ),
+                        None => "no verification command was saved with this exercise".to_owned(),
+                    });
+            }
+        }
+    }
+
     /// Recall a parked draft: text, caret and the images it still has.
     fn recall_draft(&mut self, id: i64) {
         self.modal = None;
@@ -4372,6 +4534,11 @@ impl App {
         let receipt = (matches!(niki_commands::parse(text), Ok(SlashCommand::Receipt))
             && self.composer.text().trim() != text.trim())
         .then(|| (self.composer.text().to_owned(), self.composer.cursor()));
+        // `/recipe save` stores the draft the palette replaced, and `/recipe
+        // <name>` has to see that draft to refuse overwriting it.
+        let recipe = (matches!(niki_commands::parse(text), Ok(SlashCommand::Recipe(_)))
+            && self.composer.text().trim() != text.trim())
+        .then(|| (self.composer.text().to_owned(), self.composer.cursor()));
         self.composer.clear();
         let command = match niki_commands::parse(text) {
             Ok(command) => {
@@ -4702,6 +4869,13 @@ impl App {
                     self.composer.restore_draft(&draft, cursor);
                 }
                 self.open_receipt();
+                None
+            }
+            SlashCommand::Recipe(target) => {
+                if let Some((draft, cursor)) = recipe {
+                    self.composer.restore_draft(&draft, cursor);
+                }
+                self.recipe(target.as_deref());
                 None
             }
             SlashCommand::Tools => {
@@ -6168,6 +6342,234 @@ mod tests {
         assert_eq!(app.composer.text(), "keep this\nand this");
         assert_eq!(app.composer.cursor(), 18);
         assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn a_recipe_saves_the_draft_and_the_last_check() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        app.checks.push(CheckRecord::from_error(
+            1,
+            "call-1".to_owned(),
+            "cargo test --workspace".to_owned(),
+            root.clone(),
+            "boom",
+            0,
+        ));
+        let draft = "shorten this failure\nfor a first-time contributor";
+        type_text(&mut app, draft);
+
+        app.slash("/recipe save shorter error");
+
+        assert_eq!(app.composer.text(), draft, "saving keeps the draft");
+        let saved = app
+            .sessions
+            .as_ref()
+            .expect("store")
+            .recipe(&root, "shorter error")
+            .expect("read")
+            .expect("a saved exercise");
+        assert_eq!(saved.instruction, draft);
+        assert_eq!(saved.command.as_deref(), Some("cargo test --workspace"));
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("saved `shorter error`"), "{}", last.text);
+        assert!(
+            last.text.contains("cargo test --workspace"),
+            "{}",
+            last.text
+        );
+    }
+
+    #[test]
+    fn bare_recipe_saves_the_draft_under_its_first_line() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        type_text(
+            &mut app,
+            "lead with the recovery command\nand keep the exit code",
+        );
+
+        app.slash("/recipe");
+
+        assert_eq!(
+            app.composer.text(),
+            "lead with the recovery command\nand keep the exit code",
+            "the palette path keeps the draft"
+        );
+        let saved = app
+            .sessions
+            .as_ref()
+            .expect("store")
+            .recipe(&root, "lead with the recovery command")
+            .expect("read")
+            .expect("a saved exercise");
+        assert_eq!(
+            saved.instruction,
+            "lead with the recovery command\nand keep the exit code"
+        );
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(
+            last.text.contains("saved `lead with the recovery command`"),
+            "{}",
+            last.text
+        );
+    }
+
+    #[test]
+    fn a_save_without_a_check_says_there_is_no_verification_command() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        type_text(&mut app, "explain the failing step first");
+
+        app.slash("/recipe save order-the-error");
+
+        let saved = app
+            .sessions
+            .as_ref()
+            .expect("store")
+            .recipe(&root, "order-the-error")
+            .expect("read")
+            .expect("a saved exercise");
+        assert!(saved.command.is_none());
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(
+            last.text.contains("no verification command"),
+            "{}",
+            last.text
+        );
+    }
+
+    #[test]
+    fn recalling_a_recipe_fills_an_empty_composer_and_refuses_to_replace_a_draft() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        app.checks.push(CheckRecord::from_error(
+            1,
+            "call-1".to_owned(),
+            "cargo test --workspace".to_owned(),
+            root.clone(),
+            "boom",
+            0,
+        ));
+        type_text(&mut app, "shorten this failure");
+        app.slash("/recipe save shorter error");
+        app.composer.clear();
+
+        app.slash("/recipe shorter error");
+
+        assert_eq!(app.composer.text(), "shorten this failure");
+        let rows = app.transcript.rows();
+        let tail: Vec<&str> = rows
+            .iter()
+            .rev()
+            .take(2)
+            .map(|row| row.text.as_str())
+            .collect();
+        assert!(
+            tail.iter()
+                .any(|text| text.contains("cargo test --workspace")
+                    && text.contains("nothing runs until you send it")),
+            "{tail:?}"
+        );
+
+        app.composer.clear();
+        type_text(&mut app, "keep me");
+        app.slash("/recipe shorter error");
+        assert_eq!(app.composer.text(), "keep me", "the draft is not replaced");
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("park or clear it"), "{}", last.text);
+    }
+
+    #[test]
+    fn recipes_list_for_their_workspace_survive_a_restart_and_delete() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        type_text(&mut app, "shorten this failure");
+        app.slash("/recipe save shorter error");
+        app.composer.clear();
+
+        app.slash("/recipe");
+        let rows = app.transcript.rows();
+        let listed: Vec<&str> = rows
+            .iter()
+            .rev()
+            .take(3)
+            .map(|row| row.text.as_str())
+            .collect();
+        assert!(
+            listed.iter().any(|text| text.contains("shorter error")),
+            "{listed:?}"
+        );
+
+        let mut next = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        next.attach_sessions(store(&temp));
+        next.slash("/recipe");
+        assert!(
+            next.transcript
+                .rows()
+                .iter()
+                .any(|row| row.text.contains("shorter error")),
+            "a restart still lists the saved exercise"
+        );
+
+        let other = temp.path().join("elsewhere");
+        std::fs::create_dir_all(&other).expect("dir");
+        assert!(
+            app.sessions
+                .as_ref()
+                .expect("store")
+                .recipes(&other)
+                .expect("recipes")
+                .is_empty(),
+            "another workspace sees none of them"
+        );
+
+        app.slash("/recipe delete shorter error");
+        assert!(
+            app.sessions
+                .as_ref()
+                .expect("store")
+                .recipes(&root)
+                .expect("recipes")
+                .is_empty()
+        );
+        app.slash("/recipe delete shorter error");
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("no exercise named"), "{}", last.text);
     }
 
     #[test]

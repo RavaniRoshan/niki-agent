@@ -103,6 +103,9 @@ pub enum SlashCommand {
     Drafts,
     /// Show what the draft will send, and remove one attached item.
     Receipt,
+    /// List this workspace's exercises, save the composer as one, recall or
+    /// delete one.
+    Recipe(Option<String>),
 }
 
 /// A command name and what it does, in words for the help overlay.
@@ -266,6 +269,11 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/receipt",
         summary: "Show what the draft will send, item by item, and remove one attachment",
+        aliases: &[],
+    },
+    CommandInfo {
+        name: "/recipe",
+        summary: "Save this draft as a project exercise; list or recall one, or delete it",
         aliases: &[],
     },
     CommandInfo {
@@ -451,8 +459,9 @@ pub fn canonical(word: &str) -> Option<&'static CommandInfo> {
 
 /// Parse one line typed into the composer.
 ///
-/// Only the first word is the command. `/rename`, `/export` and `/review` take
-/// the rest of the line as their argument, because a title and a path can both hold spaces;
+/// Only the first word is the command. `/rename`, `/export`, `/review` and
+/// `/recipe` take the rest of the line as their argument, because a title, a
+/// path and an exercise name can all hold spaces;
 /// every other command takes only the second word, and a command that takes no
 /// argument ignores anything after it.
 ///
@@ -490,6 +499,7 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/fork" => SlashCommand::Fork(argument),
         "/recap" => SlashCommand::Recap,
         "/receipt" => SlashCommand::Receipt,
+        "/recipe" => SlashCommand::Recipe(remainder(text)),
         "/preview" => SlashCommand::Preview(remainder(text)),
         "/ps" => SlashCommand::Ps,
         "/stop" => SlashCommand::Stop(argument),
@@ -564,6 +574,7 @@ mod tests {
             (SlashCommand::Quit, "/quit"),
             (SlashCommand::Recap, "/recap"),
             (SlashCommand::Receipt, "/receipt"),
+            (SlashCommand::Recipe(None), "/recipe"),
             (SlashCommand::Rename(None), "/rename"),
             (SlashCommand::Image(None), "/image"),
             (SlashCommand::Resume(None), "/resume"),
@@ -616,7 +627,7 @@ mod tests {
     #[test]
     fn the_command_list_and_the_parser_agree() {
         let listed: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(listed.len(), 46);
+        assert_eq!(listed.len(), 47);
         for (index, info) in COMMANDS.iter().enumerate() {
             assert!(parse(info.name).is_ok(), "{} does not parse", info.name);
             assert!(!info.summary.is_empty(), "{} has no summary", info.name);

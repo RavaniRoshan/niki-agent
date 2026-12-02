@@ -79,6 +79,16 @@ CREATE TABLE IF NOT EXISTS session_views (
     payload TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS recipes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cwd TEXT NOT NULL,
+    name TEXT NOT NULL,
+    instruction TEXT NOT NULL,
+    command TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (cwd, name)
+);
 ";
 
 /// Opaque session identifier, generated at [`SessionStore::create`].
@@ -255,6 +265,23 @@ pub struct DraftRecord {
     pub updated_at: i64,
 }
 
+/// A saved exercise: an instruction and the command that checks it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecipeRecord {
+    /// Row id, which removal takes.
+    pub id: i64,
+    /// The name the person gave it.
+    pub name: String,
+    /// The editable prompt the recipe prefills.
+    pub instruction: String,
+    /// The command that verifies the result, when one was recorded.
+    pub command: Option<String>,
+    /// When it was first saved.
+    pub created_at: i64,
+    /// When it was last saved over.
+    pub updated_at: i64,
+}
+
 /// A session as the `--resume` list shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Summary {
@@ -302,6 +329,17 @@ const SUMMARY_COLUMNS: &str = "sessions.id, sessions.title, sessions.cwd, sessio
       WHERE messages.session_id = sessions.id AND messages.role = 'user'
       ORDER BY messages.id ASC LIMIT 1),
      (sessions.archived_at IS NOT NULL)";
+
+fn read_recipe(row: &rusqlite::Row<'_>) -> rusqlite::Result<RecipeRecord> {
+    Ok(RecipeRecord {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        instruction: row.get(2)?,
+        command: row.get(3)?,
+        created_at: row.get(4)?,
+        updated_at: row.get(5)?,
+    })
+}
 
 fn read_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<Summary> {
     Ok(Summary {
@@ -1209,6 +1247,92 @@ impl SessionStore {
         Ok(true)
     }
 
+    /// Save a project exercise under a name, replacing one with that name.
+    ///
+    /// The recipe is display data keyed by the workspace root, like a parked
+    /// draft: it never reaches the model and is never run by saving.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NonUtf8Path`] when `cwd` cannot be stored, and
+    /// [`SessionError::Sqlite`] when the write fails.
+    pub fn save_recipe(
+        &self,
+        cwd: &Path,
+        name: &str,
+        instruction: &str,
+        command: Option<&str>,
+    ) -> Result<i64, SessionError> {
+        let cwd = cwd.to_str().ok_or(SessionError::NonUtf8Path)?;
+        let stamp = now()?;
+        self.connection.execute(
+            "INSERT INTO recipes (cwd, name, instruction, command, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+             ON CONFLICT(cwd, name) DO UPDATE
+             SET instruction = excluded.instruction, command = excluded.command,
+                 updated_at = excluded.updated_at",
+            params![cwd, name, instruction, command, stamp],
+        )?;
+        Ok(self.connection.query_row(
+            "SELECT id FROM recipes WHERE cwd = ?1 AND name = ?2",
+            params![cwd, name],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Every recipe saved for a workspace, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NonUtf8Path`] when `cwd` cannot be read, and
+    /// [`SessionError::Sqlite`] when the query fails.
+    pub fn recipes(&self, cwd: &Path) -> Result<Vec<RecipeRecord>, SessionError> {
+        let cwd = cwd.to_str().ok_or(SessionError::NonUtf8Path)?;
+        let mut statement = self.connection.prepare(
+            "SELECT id, name, instruction, command, created_at, updated_at
+             FROM recipes WHERE cwd = ?1 ORDER BY updated_at DESC, id DESC",
+        )?;
+        let rows = statement.query_map(params![cwd], read_recipe)?;
+        let mut recipes = Vec::new();
+        for row in rows {
+            recipes.push(row?);
+        }
+        Ok(recipes)
+    }
+
+    /// One recipe by its exact name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NonUtf8Path`] when `cwd` cannot be read, and
+    /// [`SessionError::Sqlite`] when the query fails.
+    pub fn recipe(&self, cwd: &Path, name: &str) -> Result<Option<RecipeRecord>, SessionError> {
+        let cwd = cwd.to_str().ok_or(SessionError::NonUtf8Path)?;
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT id, name, instruction, command, created_at, updated_at
+                 FROM recipes WHERE cwd = ?1 AND name = ?2",
+                params![cwd, name],
+                read_recipe,
+            )
+            .optional()?)
+    }
+
+    /// Remove one recipe; `false` when no recipe had that name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NonUtf8Path`] when `cwd` cannot be read, and
+    /// [`SessionError::Sqlite`] when the delete fails.
+    pub fn delete_recipe(&self, cwd: &Path, name: &str) -> Result<bool, SessionError> {
+        let cwd = cwd.to_str().ok_or(SessionError::NonUtf8Path)?;
+        Ok(self.connection.execute(
+            "DELETE FROM recipes WHERE cwd = ?1 AND name = ?2",
+            params![cwd, name],
+        )? > 0)
+    }
+
     /// Record a checkpoint after the latest message and return its watermark.
     ///
     /// Re-using a label moves that checkpoint forward to the current end of the
@@ -1873,6 +1997,86 @@ mod tests {
             store.load_view(&forked).expect("load").as_deref(),
             Some(r#"{"v":1,"file":2}"#),
             "the source's later save does not move the copy"
+        );
+    }
+
+    #[test]
+    fn a_recipe_is_saved_listed_replaced_and_deleted() {
+        let temp = TempDir::new().expect("temp");
+        let store = open(&temp);
+        let root = temp.path();
+        assert!(store.recipes(root).expect("recipes").is_empty());
+
+        let id = store
+            .save_recipe(
+                root,
+                "shorter-error",
+                "Rewrite this error for a first-time contributor.",
+                Some("cargo test --workspace"),
+            )
+            .expect("save");
+        let saved = store.recipe(root, "shorter-error").expect("recipe");
+        assert_eq!(
+            saved.as_ref().map(|recipe| recipe.id),
+            Some(id),
+            "the row keeps its id"
+        );
+        let saved = saved.expect("recipe");
+        assert_eq!(
+            saved.instruction,
+            "Rewrite this error for a first-time contributor."
+        );
+        assert_eq!(saved.command.as_deref(), Some("cargo test --workspace"));
+
+        let same = store
+            .save_recipe(
+                root,
+                "shorter-error",
+                "Lead with the recovery command.",
+                None,
+            )
+            .expect("replace");
+        assert_eq!(same, id, "the same name replaces in place");
+        let rows = store.recipes(root).expect("recipes");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].instruction, "Lead with the recovery command.");
+        assert_eq!(rows[0].command, None);
+
+        assert!(store.delete_recipe(root, "shorter-error").expect("delete"));
+        assert!(store.recipes(root).expect("recipes").is_empty());
+        assert!(
+            !store.delete_recipe(root, "shorter-error").expect("delete"),
+            "deleting a missing recipe reports it"
+        );
+    }
+
+    #[test]
+    fn recipes_are_scoped_to_one_workspace() {
+        let temp = TempDir::new().expect("temp");
+        let store = open(&temp);
+        let one = temp.path().join("one");
+        let two = temp.path().join("two");
+        store
+            .save_recipe(&one, "exercise", "first", Some("one"))
+            .expect("save");
+        store
+            .save_recipe(&two, "exercise", "second", Some("two"))
+            .expect("save");
+        assert_eq!(
+            store
+                .recipe(&one, "exercise")
+                .expect("recipe")
+                .expect("present")
+                .instruction,
+            "first"
+        );
+        assert_eq!(
+            store
+                .recipe(&two, "exercise")
+                .expect("recipe")
+                .expect("present")
+                .instruction,
+            "second"
         );
     }
 

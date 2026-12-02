@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/KEYMAP.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 8cb1e8f30c32a0b61c8a932183fb6b32c33a76aae3e1611b71a8df2667903db3
+  source-sha256: 0c920378abe0d37cf715ac80cd8c12a4da858606eece4e9bd49bc01f96fd0107
 -->
 # Niki Agent -- Keymap
 
@@ -316,6 +316,7 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/quit` | Leave the app. `/exit` is an alias. |
 | `/recap` | Summarise the conversation so far in a few sentences, written by the model. It is one notice row; nothing is added to the conversation. |
 | `/receipt` | Show what the draft will send, item by item: each reference it still contains, each image, the pinned revision and a rough estimate of the prompt. `d` removes the selected item; run it from `Ctrl+P` so the draft stays in the composer. |
+| `/recipe` | Keep the composer as a per-workspace exercise. Run it from `Ctrl+P` with the draft in the composer: it saves the draft under its first line with the newest check's command and leaves the draft in place. With an empty composer it lists this workspace's exercises; `/recipe <name>` fills an empty composer and prints the saved command without running it, and `/recipe delete <name>` removes one. `/recipe save <name>` names the exercise explicitly. |
 | `/rename` | Name the current session; with no argument, report the current name. |
 | `/resume` | List saved sessions, or resume one by id or one-based index. A restart puts back the saved selection, pin, inspected pane and scroll, and the resume names the last journaled turn, the newest check and whether the tree changed while Niki was closed. |
 | `/settings` | Change the `[ui]` settings: theme, motion, glyphs and the effects. |

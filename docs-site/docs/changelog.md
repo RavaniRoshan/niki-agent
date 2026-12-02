@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 56279888cc475fb20c0ad7830ff267e861df03803ce35276778a801b1d5c3e19
+  source-sha256: 97972d734000a7be0cab38cfce372ee02f7ddb3e836fd27421d7c8b8ada9e9f7
 -->
 # Changelog
 
@@ -15,6 +15,11 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Saved exercises. `/recipe` from the palette keeps the draft, under its first
+  line, with the newest check's command as a per-workspace exercise; with an
+  empty composer it lists them. `/recipe <name>` fills an empty composer and
+  prints the verification command without running it, and `/recipe delete
+  <name>` removes one. A recall never replaces a draft.
 - Resume point. Leaving a session saves its selection, pin, inspected pane,
   scroll and whether the workspace layout was open beside it, and `/resume`
   reopens them after a restart instead of starting from the top. The resume names the last journaled turn and its stop,
