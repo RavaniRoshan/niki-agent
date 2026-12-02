@@ -139,6 +139,7 @@ fn the_agent_audits_the_registry_it_dispatches_through() {
     let config = AgentConfig {
         model: "test-model".to_owned(),
         system: "abcdefgh".to_owned(),
+        environment: false,
         ..AgentConfig::default()
     };
     let registry = registry_with_stubs();
@@ -181,4 +182,24 @@ fn a_text_only_message_costs_what_it_always_did() {
         1,
         "four characters, one token"
     );
+}
+
+#[test]
+fn the_audit_counts_the_environment_section_the_request_carries() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = AgentConfig {
+        model: "test-model".to_owned(),
+        system: "abcdefgh".to_owned(),
+        ..AgentConfig::default()
+    };
+    let agent = Agent::new(
+        Box::new(Silent),
+        ToolContext::new(dir.path()).expect("workspace"),
+        config,
+    );
+    let environment =
+        niki_agent::environment::describe(&std::fs::canonicalize(dir.path()).expect("canonical"));
+    let expected = audit_context(&format!("abcdefgh\n\n{environment}"), &[], &Registry::new());
+    assert_eq!(agent.context_audit().system_tokens, expected.system_tokens);
+    assert!(agent.context_audit().system_tokens > 2);
 }

@@ -16,6 +16,10 @@ impl Tool for ReadFile {
         "read_file"
     }
 
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "Read a text file from the workspace, or look at an image it names. \
          Lines come back numbered as `<number><TAB><text>`; the number is not \

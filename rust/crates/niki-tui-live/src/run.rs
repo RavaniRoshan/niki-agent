@@ -328,7 +328,7 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
                     }
                 }
                 Some(Command::SelectModel(spec)) => {
-                    app.status.model.clone_from(&spec);
+                    app.status.set_model(&spec);
                     worker.select_model(spec);
                 }
                 Some(Command::Compact) => {

@@ -982,6 +982,7 @@ name = "niki-agent"
 version = "2.9.0"
 dependencies = [
  "futures-util",
+ "niki-exec",
  "niki-hooks",
  "niki-policy",
  "niki-provider",

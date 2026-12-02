@@ -102,6 +102,44 @@ model, and leaves the history untouched if the provider fails or answers
 nothing. The session store keeps every message either way, so `/resume`
 restores the transcript as it was written, not as it was compacted.
 
+### Keeping a turn inside the model's limits
+
+Before each request the loop estimates the prompt: the provider's input count
+for the previous request plus what was added since, or a character estimate of
+the system prompt, the tool schemas and the conversation when there is no count.
+When the model's context window is known, from `AgentConfig::context_window`
+or from the published figure for its name in `niki_provider::models`, and the
+estimate passes four fifths of the room the answer leaves, the loop shrinks the
+conversation, cheapest step first:
+
+1. it clears the text of older tool results, keeping the newest four, while each
+   call keeps a result;
+2. it asks the model to summarise the turns before the current one;
+3. it clears every tool result but the newest.
+
+A request the provider refuses as too long runs every step and is sent once
+more. A notice names what was cleared or summarised. A history with a tool call
+and no result, left by a cancel or rebuilt from the store, gets a result saying
+the call did not finish, so every provider accepts it.
+
+`read_file`, `list_dir`, `grep` and `glob` change nothing, so consecutive calls
+to them in one model response run at the same time, up to eight. Their events
+are reported in order once all of them are back. Every other tool runs alone, in
+the order the model sent it.
+
+A model stream that broke after it began, before any text or tool call was
+shown, is sent again twice, after 2 and 6 seconds; an overloaded answer (HTTP
+529) is too. A failure to connect is not resent by the loop, because the
+provider client retried it already: four attempts, backoff up to 8 seconds, and
+a `Retry-After` of up to 20 seconds honoured.
+
+The Anthropic adapter marks the system prompt, the tool list and the newest
+message as cache breakpoints, and counts cached input as input.
+
+The system prompt ends with an environment section read once per agent: the
+workspace root, the platform and shell, the date and the git branch with the
+number of changed tracked files.
+
 ## Entry points
 
 | Surface | Owns |

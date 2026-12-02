@@ -16,17 +16,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::error::ProviderError;
 
 /// Total attempts, including the first.
-pub const MAX_ATTEMPTS: u32 = 3;
+pub const MAX_ATTEMPTS: u32 = 4;
 
 /// First backoff, before jitter.
 pub const BASE_DELAY_MS: u64 = 300;
 
-/// Longest backoff between attempts.
-pub const MAX_DELAY_MS: u64 = 2_000;
+/// Longest backoff between attempts. A free-tier rate limit usually clears
+/// within seconds, so the last wait is long enough to outlast one.
+pub const MAX_DELAY_MS: u64 = 8_000;
 
 /// Longest `Retry-After` the client honours, so a header cannot park a turn for
 /// minutes.
-pub const RETRY_AFTER_CAP_MS: u64 = 10_000;
+pub const RETRY_AFTER_CAP_MS: u64 = 20_000;
 
 /// Jitter applied to each backoff, as a percentage of the nominal delay.
 pub const JITTER_PERCENT: u64 = 20;
@@ -41,7 +42,7 @@ pub struct RetryPolicy {
 }
 
 impl RetryPolicy {
-    /// The default: three attempts starting at 300 ms.
+    /// The default: four attempts starting at 300 ms.
     #[must_use]
     pub const fn default_policy() -> Self {
         Self {
@@ -60,11 +61,12 @@ impl Default for RetryPolicy {
 /// Whether a response status is worth another attempt.
 ///
 /// 408, 409 and 425 mean the request did not complete; 429 means slow down;
-/// 500, 502, 503 and 504 are the transient server failures. Everything else,
-/// including 501, is the provider's permanent answer.
+/// 500, 502, 503 and 504 are the transient server failures, and 529 is an
+/// overloaded server. Everything else, including 501, is the provider's
+/// permanent answer.
 #[must_use]
 pub fn is_retryable_status(status: u16) -> bool {
-    matches!(status, 408 | 409 | 425 | 429 | 500 | 502 | 503 | 504)
+    matches!(status, 408 | 409 | 425 | 429 | 500 | 502 | 503 | 504 | 529)
 }
 
 /// Whether another attempt could succeed for `error`.
@@ -197,7 +199,7 @@ mod tests {
 
     #[test]
     fn statuses_are_classified() {
-        for status in [408, 409, 425, 429, 500, 502, 503, 504] {
+        for status in [408, 409, 425, 429, 500, 502, 503, 504, 529] {
             assert!(is_retryable_status(status), "{status} should be retryable");
         }
         for status in [400, 401, 403, 404, 422, 501] {
@@ -217,20 +219,21 @@ mod tests {
     }
 
     #[test]
-    fn attempts_stop_at_three() {
+    fn attempts_stop_at_four() {
         let policy = RetryPolicy::default();
         assert_eq!(policy.attempts, MAX_ATTEMPTS);
         let error = http(503);
         assert!(may_retry(policy, 1, &error));
         assert!(may_retry(policy, 2, &error));
-        assert!(!may_retry(policy, 3, &error));
+        assert!(may_retry(policy, 3, &error));
+        assert!(!may_retry(policy, 4, &error));
         assert!(!may_retry(policy, 1, &http(400)));
         assert!(!may_retry(
             RetryPolicy {
                 attempts: 9,
                 base_delay_ms: BASE_DELAY_MS,
             },
-            3,
+            4,
             &error
         ));
     }
@@ -246,15 +249,17 @@ mod tests {
         assert_eq!(backoff_ms(policy, 1, 0.5), 900);
         assert_eq!(backoff_ms(policy, 0, 0.0), 240);
         assert_eq!(backoff_ms(policy, 0, 1.0), 360);
-        assert_eq!(backoff_ms(policy, 2, 0.0), MAX_DELAY_MS);
-        assert_eq!(backoff_ms(policy, 2, 0.5), MAX_DELAY_MS);
+        assert_eq!(backoff_ms(policy, 2, 0.5), 2_700);
+        assert_eq!(backoff_ms(policy, 3, 0.0), 6_480);
+        assert_eq!(backoff_ms(policy, 3, 0.5), MAX_DELAY_MS);
     }
 
     #[test]
     fn retry_after_is_seconds_capped_and_ignores_dates() {
         assert_eq!(retry_after_ms("3"), Some(3_000));
         assert_eq!(retry_after_ms(" 0 "), Some(0));
-        assert_eq!(retry_after_ms("10"), Some(RETRY_AFTER_CAP_MS));
+        assert_eq!(retry_after_ms("10"), Some(10_000));
+        assert_eq!(retry_after_ms("20"), Some(RETRY_AFTER_CAP_MS));
         assert_eq!(retry_after_ms("120"), Some(RETRY_AFTER_CAP_MS));
         assert_eq!(retry_after_ms("Wed, 21 Oct 2015 07:28:00 GMT"), None);
         assert_eq!(retry_after_ms("1.5"), None);
@@ -262,7 +267,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn loop_stops_after_three_attempts_and_returns_the_last_status() {
+    async fn loop_stops_after_four_attempts_and_returns_the_last_status() {
         let calls = Cell::new(0);
         let waits = RefCell::new(Vec::new());
         let error = with_retries(
@@ -279,8 +284,8 @@ mod tests {
         .await
         .expect_err("every attempt failed");
 
-        assert_eq!(calls.get(), 3);
-        assert_eq!(waits.borrow().len(), 2);
+        assert_eq!(calls.get(), 4);
+        assert_eq!(waits.borrow().len(), 3);
         assert!(matches!(error, ProviderError::Http { status: 503, .. }));
 
         let waits = waits.borrow();

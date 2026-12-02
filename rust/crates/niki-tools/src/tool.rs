@@ -45,6 +45,17 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Whether calls to this tool may run at the same time as other calls of
+    /// tools that also answer `true`.
+    ///
+    /// Only tools that read the workspace and change nothing answer `true`:
+    /// `read_file`, `list_dir`, `grep` and `glob`. A tool that asks for
+    /// approval, starts a process, or talks to a server keeps the default, so
+    /// its calls run one at a time in the order the model sent them.
+    fn parallel_safe(&self) -> bool {
+        false
+    }
+
     /// Execute one call. Arguments are the model's JSON object.
     fn run(
         &self,

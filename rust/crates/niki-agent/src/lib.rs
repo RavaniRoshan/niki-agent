@@ -46,6 +46,7 @@
 mod approval;
 mod cancel;
 mod context;
+pub mod environment;
 mod error;
 mod event;
 pub mod history;

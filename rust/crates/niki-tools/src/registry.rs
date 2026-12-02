@@ -15,6 +15,7 @@ trait ErasedTool: Send + Sync {
     fn schema(&self) -> Value;
     fn requires_approval(&self) -> bool;
     fn auto_allows_workspace_write(&self) -> bool;
+    fn parallel_safe(&self) -> bool;
     fn run<'a>(&'a self, args: Value, ctx: &'a ToolContext) -> ToolFuture<'a>;
 }
 
@@ -37,6 +38,10 @@ impl<T: Tool> ErasedTool for T {
 
     fn auto_allows_workspace_write(&self) -> bool {
         Tool::auto_allows_workspace_write(self)
+    }
+
+    fn parallel_safe(&self) -> bool {
+        Tool::parallel_safe(self)
     }
 
     fn run<'a>(&'a self, args: Value, ctx: &'a ToolContext) -> ToolFuture<'a> {
@@ -74,6 +79,11 @@ impl ToolHandle<'_> {
     /// See [`Tool::auto_allows_workspace_write`].
     pub fn auto_allows_workspace_write(&self) -> bool {
         self.tool.auto_allows_workspace_write()
+    }
+
+    /// See [`Tool::parallel_safe`].
+    pub fn parallel_safe(&self) -> bool {
+        self.tool.parallel_safe()
     }
 
     /// See [`Tool::run`].
