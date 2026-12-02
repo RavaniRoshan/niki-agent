@@ -74,15 +74,28 @@ impl HelpOverlay {
     }
 
     /// An overlay listing the chords in force.
+    ///
+    /// An action reached by more than one chord is one row, its chords joined
+    /// with `, ` in keymap order (`f5, alt+w`), so an alternative never pushes
+    /// the rest of the list off the screen.
     #[must_use]
     pub fn with_bindings(bindings: &[Binding]) -> Self {
-        Self {
-            offset: 0,
-            rows: bindings
-                .iter()
-                .map(|binding| (chord_label(binding), describe(binding.action)))
-                .collect(),
+        let mut rows: Vec<(String, &'static str)> = Vec::new();
+        let mut actions: Vec<Action> = Vec::new();
+        for binding in bindings {
+            let label = chord_label(binding);
+            match actions.iter().position(|action| *action == binding.action) {
+                Some(index) => {
+                    rows[index].0.push_str(", ");
+                    rows[index].0.push_str(&label);
+                }
+                None => {
+                    actions.push(binding.action);
+                    rows.push((label, describe(binding.action)));
+                }
+            }
         }
+        Self { offset: 0, rows }
     }
 
     /// The chords and descriptions in force, in keymap order.
@@ -197,15 +210,27 @@ mod tests {
             overlay
                 .rows()
                 .iter()
-                .any(|(chord, text)| chord == "f2" && text.contains("session")),
+                .any(|(chord, text)| chord == "ctrl+r, f2" && text.contains("session")),
             "{:?}",
             overlay.rows()
         );
-        for (chord, text) in overlay.rows() {
-            let (code, modifiers) = niki_tui::parse_chord(chord).expect(chord);
-            let action = map.action_for(KeyEvent::new(code, modifiers));
-            assert!(action.is_some(), "{chord} resolves for {text}");
+        for (chords, text) in overlay.rows() {
+            let mut actions = Vec::new();
+            for chord in chords.split(", ") {
+                let (code, modifiers) = niki_tui::parse_chord(chord).expect(chord);
+                let action = map.action_for(KeyEvent::new(code, modifiers));
+                assert!(action.is_some(), "{chord} resolves for {text}");
+                actions.push(action);
+            }
+            actions.dedup();
+            assert_eq!(actions.len(), 1, "one row is one action: {chords}");
         }
+        let workspace = overlay
+            .rows()
+            .iter()
+            .find(|(_, text)| *text == describe(Action::Workspace))
+            .expect("workspace row");
+        assert_eq!(workspace.0, "f5, alt+w", "an alternative shares its row");
     }
 
     #[test]

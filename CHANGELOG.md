@@ -10,6 +10,10 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Every workspace review key has an `Alt` chord beside its function key:
+  `Alt+W` workspace, `Alt+C` changes, `Alt+S` scope, `Alt+N` next pane,
+  `Alt+I` inspect, `Alt+P` pin, `Alt+A` attach, `Alt+M` maximize, `Alt+T`
+  checks, `Alt+J` processes. The review loop no longer needs `F3`–`F12`.
 - `/undo` puts back every file the newest turn with edits changed, and removes
   a file that turn created. A file that changed after the turn wrote it is
   left alone and named, so an undo never overwrites later work. The next

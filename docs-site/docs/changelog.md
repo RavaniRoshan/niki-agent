@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: acfcfe54ad0c17ac0c5852eab9124ae0cc2495f79d167422266d4e42a50fb1cb
+  source-sha256: b1469f8f36a72201baeef659cc4d06939881b2e7f196eecfb89e40cd165c6f05
 -->
 # Changelog
 
@@ -15,6 +15,10 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Every workspace review key has an `Alt` chord beside its function key:
+  `Alt+W` workspace, `Alt+C` changes, `Alt+S` scope, `Alt+N` next pane,
+  `Alt+I` inspect, `Alt+P` pin, `Alt+A` attach, `Alt+M` maximize, `Alt+T`
+  checks, `Alt+J` processes. The review loop no longer needs `F3`–`F12`.
 - `/undo` puts back every file the newest turn with edits changed, and removes
   a file that turn created. A file that changed after the turn wrote it is
   left alone and named, so an undo never overwrites later work. The next

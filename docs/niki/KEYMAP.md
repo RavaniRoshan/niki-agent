@@ -28,16 +28,16 @@ These apply when no dialog is open.
 | `Ctrl+V` | Attach the image on the clipboard to the next prompt. |
 | `Ctrl+Y` | Copy the newest answer to the terminal clipboard (OSC 52). `NIKI_NO_CLIPBOARD=1` turns it off. |
 | `F1` | Open the key list. `?` does the same from an empty composer. |
-| `F3` | In the change view, switch scope between `changed this turn`, `working tree` and `all files`. |
-| `F4` | Open the change view: the files the current turn wrote, the owner of each hunk and its lines. |
-| `F5` | Open or close the workspace layout. |
-| `F6` | Move focus to the next workspace pane the width can show. |
-| `F7` | Open the inspector on the selected row, expand the selected `all files` entry, or collect the change view's current scope again. |
-| `F8` | Pin the inspected row or hunk so new output cannot move it. |
-| `F9` | Put the inspected row or hunk in the draft, at the caret. |
-| `F10` | Let the inspector fill the body, or give it back. |
-| `F11` | Show the checks pane: what each shell call did, its exit, bounded output and whether a later edit made it stale. |
-| `F12` | Show the processes pane: background shell work, its id, state and bounded stdout/stderr tails. |
+| `F3` / `Alt+S` | In the change view, switch scope between `changed this turn`, `working tree` and `all files`. |
+| `F4` / `Alt+C` | Open the change view: the files the current turn wrote, the owner of each hunk and its lines. |
+| `F5` / `Alt+W` | Open or close the workspace layout. |
+| `F6` / `Alt+N` | Move focus to the next workspace pane the width can show. |
+| `F7` / `Alt+I` | Open the inspector on the selected row, expand the selected `all files` entry, or collect the change view's current scope again. |
+| `F8` / `Alt+P` | Pin the inspected row or hunk so new output cannot move it. |
+| `F9` / `Alt+A` | Put the inspected row or hunk in the draft, at the caret. |
+| `F10` / `Alt+M` | Let the inspector fill the body, or give it back. |
+| `F11` / `Alt+T` | Show the checks pane: what each shell call did, its exit, bounded output and whether a later edit made it stale. |
+| `F12` / `Alt+J` | Show the processes pane: background shell work, its id, state and bounded stdout/stderr tails. |
 | `Ctrl+X` | Stop the process selected in the processes pane. No other process is touched. |
 | `Ctrl+Z` | Undo the last run of edits in the draft. A word typed in one go, or a run of backspaces, comes back in one press. |
 | `Ctrl+Shift+Z` / `Alt+Z` | Redo the last undone run. `Alt+Z` is there for terminals that do not report the shift bit with `Ctrl`. |
@@ -48,6 +48,12 @@ These apply when no dialog is open.
 | `Home` / `End` | Move the cursor to the start or end of its line. |
 | `Backspace` / `Delete` | Delete the character before or after the cursor. |
 | Mouse wheel | Scroll the transcript. |
+
+Each review key has an `Alt` chord beside its function key, for keyboards that
+send `F3`–`F12` only with `Fn` held and terminals that keep them. On macOS,
+turn on "Use Option as Meta key" (Terminal) or set Option to send `Esc+`
+(iTerm2) for the `Alt` chords to reach Niki. Any chord can be added under
+`[keys]` in `config.toml`.
 
 A modal is answered before the app keys: while a dialog is open, every key goes
 to it except `Ctrl+C` (close it and cancel the turn) and `Ctrl+D` (leave the

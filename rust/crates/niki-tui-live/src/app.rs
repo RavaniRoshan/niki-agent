@@ -8148,6 +8148,26 @@ mod tests {
     }
 
     #[test]
+    fn the_alt_chords_drive_the_review_loop_without_function_keys() {
+        let alt = |app: &mut App, character: char| {
+            app.handle_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::ALT))
+        };
+        let mut app = app();
+        app.transcript.push_user("fix the test".to_owned());
+        app.apply(AgentEvent::Text("the test now passes".to_owned()));
+        type_text(&mut app, "keep this");
+
+        let _ = alt(&mut app, 'w');
+        assert!(app.workspace_open(), "alt+w opens the workspace");
+        assert_eq!(app.composer.text(), "keep this", "no letter was typed");
+        let _ = alt(&mut app, 'i');
+        assert_eq!(app.workspace().focus, Pane::Inspector, "alt+i inspects");
+        let _ = alt(&mut app, 'w');
+        assert!(!app.workspace_open(), "alt+w closes it again");
+        assert_eq!(app.composer.text(), "keep this");
+    }
+
+    #[test]
     fn the_inspection_chords_pin_and_attach_the_selected_row() {
         let mut app = app();
         app.transcript.push_user("fix the test".to_owned());

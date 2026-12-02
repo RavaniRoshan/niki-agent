@@ -250,6 +250,19 @@ const LIVE_KEYS: &[(&str, Action)] = &[
     ("f11", Action::Checks),
     ("f12", Action::Processes),
     ("ctrl+x", Action::StopProcess),
+    // Many laptop keyboards send F3–F12 only with Fn held, and some terminals
+    // keep them for themselves, so every review step also has an Alt chord.
+    // Alt+B, Alt+F and Alt+D stay free for readline word motion.
+    ("alt+s", Action::Scope),
+    ("alt+c", Action::Changes),
+    ("alt+w", Action::Workspace),
+    ("alt+n", Action::FocusNext),
+    ("alt+i", Action::Inspect),
+    ("alt+p", Action::Pin),
+    ("alt+a", Action::AttachEvidence),
+    ("alt+m", Action::Maximize),
+    ("alt+t", Action::Checks),
+    ("alt+j", Action::Processes),
 ];
 
 /// The live app's key table, replaceable per chord from `[keys]`.
@@ -726,7 +739,21 @@ mod tests {
         ] {
             assert_eq!(keys(&map, label), Some(action), "{label}");
         }
-        assert_eq!(map.bindings().len(), 24);
+        for (label, action) in [
+            ("alt+s", Action::Scope),
+            ("alt+c", Action::Changes),
+            ("alt+w", Action::Workspace),
+            ("alt+n", Action::FocusNext),
+            ("alt+i", Action::Inspect),
+            ("alt+p", Action::Pin),
+            ("alt+a", Action::AttachEvidence),
+            ("alt+m", Action::Maximize),
+            ("alt+t", Action::Checks),
+            ("alt+j", Action::Processes),
+        ] {
+            assert_eq!(keys(&map, label), Some(action), "{label}");
+        }
+        assert_eq!(map.bindings().len(), 34);
         assert_eq!(
             map.binding_for(Action::Workspace)
                 .map(|binding| binding.key),
