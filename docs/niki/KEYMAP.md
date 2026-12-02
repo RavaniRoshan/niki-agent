@@ -312,7 +312,7 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/recap` | Summarise the conversation so far in a few sentences, written by the model. It is one notice row; nothing is added to the conversation. |
 | `/receipt` | Show what the draft will send, item by item: each reference it still contains, each image, the pinned revision and a rough estimate of the prompt. `d` removes the selected item; run it from `Ctrl+P` so the draft stays in the composer. |
 | `/rename` | Name the current session; with no argument, report the current name. |
-| `/resume` | List saved sessions, or resume one by id or one-based index. |
+| `/resume` | List saved sessions, or resume one by id or one-based index. A restart puts back the saved selection, pin, inspected pane and scroll, and the resume names the last journaled turn, the newest check and whether the tree changed while Niki was closed. |
 | `/settings` | Change the `[ui]` settings: theme, motion, glyphs and the effects. |
 | `/skills` | List the skills discovery found. |
 | `/status` | Show the running session's model, mode, paths and counts. |

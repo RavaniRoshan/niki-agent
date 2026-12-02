@@ -85,6 +85,8 @@ const WORKSPACE_MEMORY: usize = 32;
 /// `moved` or `stale` rather than silently pointing at a different line.
 #[derive(Debug, Clone)]
 struct WorkspaceSnapshot {
+    /// Whether the workspace layout was open when the person left.
+    open: bool,
     anchor: Option<Anchor>,
     selected: Option<usize>,
     pinned: Option<usize>,
@@ -95,6 +97,167 @@ struct WorkspaceSnapshot {
     hunk: usize,
     change_scroll: usize,
     transcript_scroll: usize,
+}
+
+/// The display state a session reopens with, and the facts resume reports.
+///
+/// This is view state, never model history. It is stored as one opaque JSON row
+/// beside the session so a restart can put the selection and the latest check
+/// back without replaying or re-running anything.
+#[derive(Debug, Clone)]
+struct SavedView {
+    snapshot: WorkspaceSnapshot,
+    /// Command and exit word of the newest check when the view was saved.
+    check: Option<(String, String)>,
+    /// Digest of the change view the check belongs to, when one was collected.
+    revision: Option<String>,
+    /// `git HEAD` plus `git status` digest when the view was saved.
+    tree: Option<String>,
+}
+
+impl SavedView {
+    fn parse(value: &serde_json::Value) -> Option<Self> {
+        if value.get("v")?.as_u64()? != 1 {
+            return None;
+        }
+        let inspector = match value.get("inspector")?.as_str()? {
+            "row" => Inspector::Row,
+            "changes" => Inspector::Changes,
+            "checks" => Inspector::Checks,
+            "processes" => Inspector::Processes,
+            _ => return None,
+        };
+        let scope = match value.get("scope")?.as_str()? {
+            "this-turn" => Scope::ThisTurn,
+            "working-tree" => Scope::WorkingTree,
+            "all-files" => Scope::AllFiles,
+            _ => return None,
+        };
+        let anchor = match value.get("anchor") {
+            Some(serde_json::Value::Null) | None => None,
+            Some(anchor) => Some(Anchor {
+                path: anchor.get("path")?.as_str()?.to_owned(),
+                fingerprint: anchor.get("fingerprint")?.as_str()?.to_owned(),
+                old_start: u32::try_from(anchor.get("old_start")?.as_u64()?).ok()?,
+                new_start: u32::try_from(anchor.get("new_start")?.as_u64()?).ok()?,
+                new_end: u32::try_from(anchor.get("new_end")?.as_u64()?).ok()?,
+            }),
+        };
+        let open = value
+            .get("open")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let selected = value
+            .get("selected")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|index| usize::try_from(index).ok());
+        let pinned = value
+            .get("pinned")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|index| usize::try_from(index).ok());
+        let expanded = value
+            .get("expanded")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let check = match value.get("check") {
+            Some(serde_json::Value::Null) | None => None,
+            Some(check) => Some((
+                check.get("command")?.as_str()?.to_owned(),
+                check.get("word")?.as_str()?.to_owned(),
+            )),
+        };
+        Some(Self {
+            snapshot: WorkspaceSnapshot {
+                open,
+                anchor,
+                selected,
+                pinned,
+                inspector,
+                scope,
+                expanded,
+                file: usize::try_from(value.get("file")?.as_u64()?).ok()?,
+                hunk: usize::try_from(value.get("hunk")?.as_u64()?).ok()?,
+                change_scroll: usize::try_from(value.get("change_scroll")?.as_u64()?).ok()?,
+                transcript_scroll: usize::try_from(value.get("transcript_scroll")?.as_u64()?)
+                    .ok()?,
+            },
+            check,
+            revision: value
+                .get("revision")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            tree: value
+                .get("tree")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+        })
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        let snapshot = &self.snapshot;
+        serde_json::json!({
+            "v": 1,
+            "open": snapshot.open,
+            "anchor": snapshot.anchor.as_ref().map(|anchor| serde_json::json!({
+                "path": anchor.path,
+                "fingerprint": anchor.fingerprint,
+                "old_start": anchor.old_start,
+                "new_start": anchor.new_start,
+                "new_end": anchor.new_end,
+            })),
+            "selected": snapshot.selected,
+            "pinned": snapshot.pinned,
+            "inspector": match snapshot.inspector {
+                Inspector::Row => "row",
+                Inspector::Changes => "changes",
+                Inspector::Checks => "checks",
+                Inspector::Processes => "processes",
+            },
+            "scope": match snapshot.scope {
+                Scope::ThisTurn => "this-turn",
+                Scope::WorkingTree => "working-tree",
+                Scope::AllFiles => "all-files",
+            },
+            "expanded": snapshot.expanded,
+            "file": snapshot.file,
+            "hunk": snapshot.hunk,
+            "change_scroll": snapshot.change_scroll,
+            "transcript_scroll": snapshot.transcript_scroll,
+            "check": self.check.as_ref().map(|(command, word)| serde_json::json!({
+                "command": command,
+                "word": word,
+            })),
+            "revision": self.revision,
+            "tree": self.tree,
+        })
+    }
+}
+
+/// A digest of `git HEAD` and `git status` for `root`, when it is a repository.
+///
+/// The value is compared across restarts to say whether the tree moved while
+/// Niki was closed. A non-repository, or a host without `git`, yields `None`
+/// and the resume line stays silent rather than guessing.
+fn tree_stamp(root: &str) -> Option<String> {
+    let head = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()?;
+    if !head.status.success() {
+        return None;
+    }
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["status", "--porcelain", "-z"])
+        .output()
+        .ok()?;
+    let mut bytes = head.stdout;
+    bytes.push(0);
+    bytes.extend_from_slice(&status.stdout);
+    Some(niki_session::digest(&bytes))
 }
 
 /// One configured MCP server and what became of it.
@@ -389,6 +552,8 @@ pub struct App {
     pub(crate) workspace: WorkspaceState,
     /// What each session had selected and pinned when the person left it.
     workspace_memory: BTreeMap<String, WorkspaceSnapshot>,
+    /// Whether a failed view save has already been reported this session.
+    view_warned: bool,
     /// Attention markers the person folded, by `<session>:<marker>`.
     dismissed_attention: BTreeSet<String>,
     /// The last page the preview inspector captured, kept until replaced.
@@ -495,6 +660,7 @@ impl App {
             viewport: (80, 24),
             workspace: WorkspaceState::default(),
             workspace_memory: BTreeMap::new(),
+            view_warned: false,
             dismissed_attention: BTreeSet::new(),
             preview_capture: None,
             preview_screenshot: None,
@@ -2009,11 +2175,31 @@ impl App {
     }
 
     /// Save the selection, pin, scroll and scope of the session being left.
-    fn remember_workspace(&mut self) {
+    ///
+    /// The in-memory copy serves switches inside this process; the store copy
+    /// is what a restart reads. A failed write is reported once and never
+    /// blocks the switch. The tree digest is left for [`Self::remember_for_exit`]:
+    /// a rail switch must not wait on `git status`.
+    pub(crate) fn remember_workspace(&mut self) {
+        self.save_workspace(None);
+    }
+
+    /// Save the view one last time, with the digest a resume compares.
+    ///
+    /// Only the exit path pays for the two `git` calls; a crash before this
+    /// point leaves the tree digest unset, so the resume stays silent rather
+    /// than claiming the tree was unchanged.
+    pub(crate) fn remember_for_exit(&mut self) {
+        let tree = tree_stamp(&self.status.cwd);
+        self.save_workspace(tree);
+    }
+
+    fn save_workspace(&mut self, tree: Option<String>) {
         let Some(id) = self.session_id().map(str::to_owned) else {
             return;
         };
         let snapshot = WorkspaceSnapshot {
+            open: self.workspace.open,
             anchor: self.workspace.anchor.clone(),
             selected: self.workspace.selected,
             pinned: self.workspace.pinned,
@@ -2025,6 +2211,29 @@ impl App {
             change_scroll: self.workspace.scroll,
             transcript_scroll: self.scroll.offset(),
         };
+        let view = SavedView {
+            snapshot: snapshot.clone(),
+            check: self
+                .checks
+                .last()
+                .map(|check| (check.command.clone(), check.exit.word())),
+            revision: self.changes.as_ref().map(ChangeSet::revision),
+            tree,
+        };
+        let mut failure = None;
+        if let (Some(store), Some(session)) = (&self.sessions, self.session.as_ref()) {
+            if let Err(error) = store.save_view(session, &view.to_json().to_string()) {
+                failure = Some(error.to_string());
+            }
+        }
+        if let Some(error) = failure
+            && !self.view_warned
+        {
+            self.view_warned = true;
+            self.transcript.push_notice(format!(
+                "warning: the view will not be restored after a restart: {error}"
+            ));
+        }
         if self.workspace_memory.len() >= WORKSPACE_MEMORY
             && !self.workspace_memory.contains_key(&id)
         {
@@ -2037,13 +2246,26 @@ impl App {
 
     /// Put a returning session's selection and pin back.
     ///
+    /// An in-process switch uses the copy made on the way out. A restart has no
+    /// such copy, so it reads the view saved beside the session; a session
+    /// without one opens exactly as it does today.
+    ///
     /// The change view is re-collected rather than reused: the pinned anchor
     /// is matched against fresh bytes, so a hunk that moved reports `moved`
     /// and one that changed reports `stale` instead of pointing elsewhere.
     fn restore_workspace(&mut self, id: &str) {
-        let Some(snapshot) = self.workspace_memory.get(id).cloned() else {
+        let snapshot = self.workspace_memory.get(id).cloned().or_else(|| {
+            let store = self.sessions.as_ref()?;
+            let payload = store.load_view(&SessionId::from_text(id)).ok().flatten()?;
+            let value: serde_json::Value = serde_json::from_str(&payload).ok()?;
+            SavedView::parse(&value).map(|view| view.snapshot)
+        });
+        let Some(snapshot) = snapshot else {
             return;
         };
+        self.workspace_memory
+            .insert(id.to_owned(), snapshot.clone());
+        self.workspace.open = snapshot.open;
         self.workspace.anchor = snapshot.anchor;
         self.workspace.selected = snapshot.selected;
         self.workspace.pinned = snapshot.pinned;
@@ -2057,6 +2279,78 @@ impl App {
         self.scroll.restore(snapshot.transcript_scroll);
         if self.workspace.inspector == Inspector::Changes {
             self.inspect(snapshot.scope);
+        }
+    }
+
+    /// Say what the stored session last did and what this restart restored.
+    ///
+    /// Every line is a stored fact: the last journaled turn, the newest check
+    /// that was recorded before the restart, and whether the tree moved while
+    /// Niki was closed. Nothing here claims a check is still fresh; the check
+    /// line says to re-run it, and the ordinary `stale` badge takes over once
+    /// the checks pane has a new result.
+    fn resume_notice(&mut self, id: &str) {
+        let session = SessionId::from_text(id);
+        let Some(store) = self.sessions.as_ref() else {
+            return;
+        };
+        let events = store.events(&session).unwrap_or_default();
+        let view = store
+            .load_view(&session)
+            .ok()
+            .flatten()
+            .and_then(|payload| serde_json::from_str::<serde_json::Value>(&payload).ok())
+            .and_then(|value| SavedView::parse(&value));
+        let last_turn = events.iter().map(|event| event.turn).max();
+        let stop = events
+            .iter()
+            .rev()
+            .find(|event| event.kind == "turn_end")
+            .and_then(|event| serde_json::from_str::<serde_json::Value>(&event.payload).ok())
+            .and_then(|payload| payload.get("reason")?.as_str().map(str::to_owned));
+        let stamp = tree_stamp(&self.status.cwd);
+        let current_revision = self.changes.as_ref().map(ChangeSet::revision);
+        let mut notices = Vec::new();
+        if let Some(turn) = last_turn {
+            let stopped = match stop.as_deref() {
+                Some("end_turn") => " · finished".to_owned(),
+                Some("cancelled") => " · cancelled".to_owned(),
+                Some("error") => " · failed".to_owned(),
+                Some(other) => format!(" · {other}"),
+                None => String::new(),
+            };
+            notices.push(format!("left after turn {turn}{stopped}"));
+        }
+        if let Some(view) = &view {
+            if let Some((command, word)) = &view.check {
+                let stale = view
+                    .revision
+                    .as_ref()
+                    .zip(current_revision.as_ref())
+                    .is_some_and(|(saved, now)| saved != now);
+                let state = if stale {
+                    "stale: the tree changed since that check"
+                } else {
+                    "recorded before this restart; re-run to confirm"
+                };
+                notices.push(format!("last check: {command} · {word} · {state}"));
+            }
+            if let (Some(saved), Some(now)) = (view.tree.as_ref(), stamp.as_ref()) {
+                notices.push(if saved == now {
+                    "the tree is unchanged since you left".to_owned()
+                } else {
+                    "the tree changed since you left".to_owned()
+                });
+            }
+        }
+        if let Some(anchor) = &self.workspace.anchor {
+            notices.push(format!(
+                "pinned {} is open from last time",
+                anchor.range_label()
+            ));
+        }
+        for notice in notices {
+            self.transcript.push_notice(notice);
         }
     }
 
@@ -4850,6 +5144,7 @@ impl App {
                 self.restore_draft();
                 self.warn_unfinished();
                 self.restore_workspace(&returning);
+                self.resume_notice(&returning);
                 Some(Command::LoadHistory(history))
             }
             Err(error) => {
@@ -8385,9 +8680,66 @@ mod tests {
             "{rows:?}"
         );
         assert!(
-            rows.last().expect("notice").text.contains("resumed"),
-            "{}",
-            rows.last().expect("notice").text
+            rows.iter()
+                .any(|row| row.kind == RowKind::Notice && row.text.contains("resumed")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.text.contains("left after turn 1 · finished")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_restart_reopens_the_saved_selection_and_last_check() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().canonicalize().expect("root");
+        let mut earlier = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        earlier.attach_sessions(store(&temp));
+        let id = earlier.session_id().expect("session").to_owned();
+        earlier.workspace.open = true;
+        earlier.workspace.inspector = Inspector::Checks;
+        earlier.workspace.scope = Scope::AllFiles;
+        earlier.checks.push(CheckRecord::from_error(
+            1,
+            "1.1".to_owned(),
+            "cargo test".to_owned(),
+            root.clone(),
+            "boom",
+            0,
+        ));
+        earlier.remember_workspace();
+
+        let mut next = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root,
+        });
+        next.attach_sessions(store(&temp));
+        assert!(next.workspace_memory.is_empty(), "a restart starts cold");
+        type_text(&mut next, &format!("/resume {id}"));
+        assert!(matches!(
+            press(&mut next, KeyCode::Enter),
+            Some(Command::LoadHistory(_))
+        ));
+        assert!(next.workspace.open, "the layout reopens with the session");
+        assert_eq!(next.workspace.inspector, Inspector::Checks);
+        assert_eq!(next.workspace.scope, Scope::AllFiles);
+        let rows = next.transcript.rows();
+        assert!(
+            rows.iter()
+                .any(|row| row.text.contains("last check: cargo test · error")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.text.contains("recorded before this restart")),
+            "{rows:?}"
         );
     }
 
@@ -10157,9 +10509,17 @@ mod tests {
             press(&mut app, KeyCode::Enter),
             Some(Command::LoadHistory(Vec::new()))
         );
-        let last = app.transcript.rows().last().expect("a notice");
-        assert!(last.text.contains("outcome is unknown"), "{}", last.text);
-        assert!(last.text.contains("shell"), "{}", last.text);
+        let rows = app.transcript.rows();
+        assert!(
+            rows.iter()
+                .any(|row| row.text.contains("outcome is unknown") && row.text.contains("shell")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.text.contains("left after turn 1")),
+            "{rows:?}"
+        );
     }
 
     fn config_app(path: &std::path::Path) -> App {

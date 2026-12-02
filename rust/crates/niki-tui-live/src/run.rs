@@ -371,7 +371,10 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
                     // The editor owned the terminal; rewrite the title next draw.
                     title.clear();
                 }
-                Some(Command::Quit) => return Ok(exit_code(app)),
+                Some(Command::Quit) => {
+                    app.remember_for_exit();
+                    return Ok(exit_code(app));
+                }
                 None => {}
             },
             Event::Mouse(mouse) => match mouse.kind {

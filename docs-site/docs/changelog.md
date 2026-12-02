@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: eec1cf52e6b67ef600792dc75529f20a5c9bc05ada0a0b47ff830a9c52e0900f
+  source-sha256: 56279888cc475fb20c0ad7830ff267e861df03803ce35276778a801b1d5c3e19
 -->
 # Changelog
 
@@ -15,6 +15,12 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Resume point. Leaving a session saves its selection, pin, inspected pane,
+  scroll and whether the workspace layout was open beside it, and `/resume`
+  reopens them after a restart instead of starting from the top. The resume names the last journaled turn and its stop,
+  the newest check recorded before the restart (`re-run to confirm`, or stale
+  when the tree moved), and whether the working tree changed since the last
+  visit. No approval is offered for a turn that is gone.
 - Prompt receipt. `/receipt` lists what the draft will send — each tracked
   reference, each image with its size and format, the pinned revision and a
   rough local token estimate. `d` removes the selected item; an edited

@@ -10,6 +10,12 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Resume point. Leaving a session saves its selection, pin, inspected pane,
+  scroll and whether the workspace layout was open beside it, and `/resume`
+  reopens them after a restart instead of starting from the top. The resume names the last journaled turn and its stop,
+  the newest check recorded before the restart (`re-run to confirm`, or stale
+  when the tree moved), and whether the working tree changed since the last
+  visit. No approval is offered for a turn that is gone.
 - Prompt receipt. `/receipt` lists what the draft will send — each tracked
   reference, each image with its size and format, the pinned revision and a
   rough local token estimate. `d` removes the selected item; an edited

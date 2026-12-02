@@ -74,6 +74,11 @@ CREATE TABLE IF NOT EXISTS drafts (
     updated_at INTEGER NOT NULL,
     UNIQUE (cwd, name)
 );
+CREATE TABLE IF NOT EXISTS session_views (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+    payload TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 ";
 
 /// Opaque session identifier, generated at [`SessionStore::create`].
@@ -84,6 +89,15 @@ impl SessionId {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Carry an id the caller read back as text.
+    ///
+    /// This does not validate anything: the store still refuses an id it never
+    /// issued, so a caller may use it to look one up.
+    #[must_use]
+    pub fn from_text(text: impl Into<String>) -> Self {
+        Self(text.into())
     }
 }
 
@@ -463,6 +477,11 @@ impl SessionStore {
              FROM edits WHERE session_id = ?2",
             params![id.as_str(), session.as_str()],
         )?;
+        transaction.execute(
+            "INSERT INTO session_views (session_id, payload, updated_at)
+             SELECT ?1, payload, updated_at FROM session_views WHERE session_id = ?2",
+            params![id.as_str(), session.as_str()],
+        )?;
         transaction.commit()?;
         Ok(id)
     }
@@ -682,6 +701,43 @@ impl SessionStore {
             events.push(event?);
         }
         Ok(events)
+    }
+
+    /// Save the view a session should reopen with.
+    ///
+    /// This is display state — the selection, pin, inspector and scroll — not
+    /// model history, so it lives in its own row instead of the journal. The
+    /// payload is opaque to the store; the caller owns its version and shape.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::UnknownSession`] for an id this store did not
+    /// create, and [`SessionError::Sqlite`] when the write fails.
+    pub fn save_view(&self, session: &SessionId, payload: &str) -> Result<(), SessionError> {
+        self.ensure_session(session)?;
+        self.connection.execute(
+            "INSERT INTO session_views (session_id, payload, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(session_id) DO UPDATE
+             SET payload = excluded.payload, updated_at = excluded.updated_at",
+            params![session.as_str(), payload, now()?],
+        )?;
+        Ok(())
+    }
+
+    /// The last saved view for a session, when one was saved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Sqlite`] when the query fails.
+    pub fn load_view(&self, session: &SessionId) -> Result<Option<String>, SessionError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT payload FROM session_views WHERE session_id = ?1",
+                params![session.as_str()],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     /// The turn number a new turn should take: one past the newest journaled.
@@ -1782,6 +1838,53 @@ mod tests {
             "source untouched"
         );
         assert_eq!(store.events(&forked).expect("events").len(), 3);
+    }
+
+    #[test]
+    fn a_saved_view_round_trips_and_the_fork_copies_it() {
+        let temp = TempDir::new().expect("temp");
+        let store = open(&temp);
+        let session = store.create(temp.path()).expect("create");
+        assert_eq!(
+            store.load_view(&session).expect("load"),
+            None,
+            "nothing is remembered before a view is saved"
+        );
+
+        store
+            .save_view(&session, r#"{"v":1,"file":2}"#)
+            .expect("save");
+        assert_eq!(
+            store.load_view(&session).expect("load").as_deref(),
+            Some(r#"{"v":1,"file":2}"#)
+        );
+
+        let forked = store.fork(&session).expect("fork");
+        assert_eq!(
+            store.load_view(&forked).expect("load").as_deref(),
+            Some(r#"{"v":1,"file":2}"#),
+            "the copy opens on the same selection"
+        );
+
+        store
+            .save_view(&session, r#"{"v":1,"file":3}"#)
+            .expect("save");
+        assert_eq!(
+            store.load_view(&forked).expect("load").as_deref(),
+            Some(r#"{"v":1,"file":2}"#),
+            "the source's later save does not move the copy"
+        );
+    }
+
+    #[test]
+    fn saving_a_view_for_an_unknown_session_is_refused() {
+        let temp = TempDir::new().expect("temp");
+        let store = open(&temp);
+        let missing = super::SessionId("missing".to_owned());
+        assert!(matches!(
+            store.save_view(&missing, "{}"),
+            Err(SessionError::UnknownSession { .. })
+        ));
     }
 }
 

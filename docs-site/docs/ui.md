@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 670606ec6a55c8d75610cddc86efec473773cb3669301e41af0d3075850d5e85
+  source-sha256: 0fb4e996ace84b036cc0d8b277782f8dc0f9212e77fc9f90ad0f704db4803ce6
 -->
 # Niki Agent — the interface
 
@@ -143,6 +143,25 @@ the evidence shows: `working`, `needs input: <command>`, `failed`,
 `cancelled`, `unfinished: <call>` from the journal, or nothing for a stored
 session. `Ctrl+X` folds an attention marker while leaving the request pending;
 the row then reads `attention hidden` until a different request arrives.
+
+A restart reopens the same view. Leaving a session saves its selection, pin,
+scroll, inspected pane and whether the workspace layout was open beside it, so
+`/resume` puts those back without a replay. The resume adds one factual line per stored fact: `left after turn N ·
+finished|cancelled|failed` from the journal, `last check: <command> · <exit
+word>` when a check was recorded, and `the tree changed since you left` /
+`the tree is unchanged since you left` when the workspace is a Git repository.
+A check recorded before the restart says `recorded before this restart; re-run
+to confirm`, or `stale: the tree changed since that check` when the saved
+revision and the re-collected one differ; it never shows a fresh badge until a
+new result exists. A pending approval cannot survive a restart because the turn
+that asked is gone, so the resume reports nothing to answer rather than
+offering one.
+
+The pinned hunk is the return point: `restore_workspace` matches its
+fingerprint against the freshly collected bytes, so a hunk that moved shows
+`moved` in its old context and one that changed shows `stale` instead of
+silently pointing at a different line. If the tree no longer has the hunk, the
+inspector says so; the saved pin is not applied elsewhere.
 
 The inspector shows the row's label, the pinned note when it is pinned, and at
 most 200 lines of its text. With no row selected it says `Nothing selected.`
