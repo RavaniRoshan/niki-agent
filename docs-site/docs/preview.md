@@ -74,6 +74,10 @@ running a turn spawn no browser. A capture starts a Chromium-based browser
 headless with a temporary profile in the system temp directory:
 
 - It never uses your browser profile, cookies, extensions or saved passwords.
+- The browser's own sandbox stays on. On Ubuntu 23.10+ and in most containers,
+  Chromium cannot start it and reports "No usable sandbox"; that message is
+  shown verbatim. `NIKI_PREVIEW_NO_SANDBOX=1` opts out of the sandbox for CI or
+  a disposable container, keeping the temporary profile and cleanup.
 - The profile and the whole process group are removed when the capture ends,
   including on failure; a capture leaves no browser process behind.
 - The page is read once at a fixed 1280×800 viewport. Dynamic fixtures are

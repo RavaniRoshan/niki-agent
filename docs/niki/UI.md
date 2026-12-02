@@ -242,6 +242,14 @@ profile under the system temp directory, never the person's browser profile:
 no cookies, extensions or saved credentials are read. The profile and the
 process group are removed when the capture ends, including when it fails.
 
+The browser's own sandbox stays on. On a host that disables unprivileged user
+namespaces — Ubuntu 23.10 and later with AppArmor, and most containers — Chromium
+exits with "No usable sandbox", and that message is reported verbatim instead of
+a bare protocol error. `NIKI_PREVIEW_NO_SANDBOX=1` starts it with
+`--no-sandbox`; the temporary profile and process-group cleanup still apply, but
+the browser's process sandbox does not. Use that only where the trade-off is
+acceptable, such as CI or a disposable container.
+
 Nothing from the page enters the draft on its own. The notice row reports the
 counts and the capture id; `/preview attach` is the explicit second action that
 writes the outline — URL, headings and control names — into the draft at the

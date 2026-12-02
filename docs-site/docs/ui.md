@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 60c5f83fc513260be243f401e6b0275c443706e816435af3450c1032f8e036e3
+  source-sha256: 1bc5157e5055d595e913d5aeb37b983af9237dd0cf1e865b43258e4116b17810
 -->
 # Niki Agent — the interface
 
@@ -246,6 +246,14 @@ settings screen and a turn never spawn one. The browser runs with a temporary
 profile under the system temp directory, never the person's browser profile:
 no cookies, extensions or saved credentials are read. The profile and the
 process group are removed when the capture ends, including when it fails.
+
+The browser's own sandbox stays on. On a host that disables unprivileged user
+namespaces — Ubuntu 23.10 and later with AppArmor, and most containers — Chromium
+exits with "No usable sandbox", and that message is reported verbatim instead of
+a bare protocol error. `NIKI_PREVIEW_NO_SANDBOX=1` starts it with
+`--no-sandbox`; the temporary profile and process-group cleanup still apply, but
+the browser's process sandbox does not. Use that only where the trade-off is
+acceptable, such as CI or a disposable container.
 
 Nothing from the page enters the draft on its own. The notice row reports the
 counts and the capture id; `/preview attach` is the explicit second action that

@@ -384,6 +384,10 @@ fn validate_scheme(url: &str) -> Result<(), PreviewError> {
     }
 }
 
+fn no_sandbox_requested() -> bool {
+    std::env::var_os("NIKI_PREVIEW_NO_SANDBOX").is_some_and(|value| !value.is_empty())
+}
+
 fn open_page(options: &Options) -> Result<Page, PreviewError> {
     let browser = match &options.browser {
         Some(path) => path.clone(),
@@ -481,7 +485,15 @@ impl Page {
                 "--metrics-recording-only",
                 "--remote-debugging-pipe",
                 "--mute-audio",
-            ])
+            ]);
+        // Ubuntu 23.10+ and most containers disable unprivileged user
+        // namespaces, which Chromium's sandbox needs. The product stays
+        // sandboxed by default; an explicit opt-in covers CI and disposable
+        // containers, where the browser's stderr otherwise explains the exit.
+        if no_sandbox_requested() {
+            command.arg("--no-sandbox");
+        }
+        command
             .arg(format!(
                 "--window-size={},{}",
                 viewport.width, viewport.height
