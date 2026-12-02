@@ -1,10 +1,11 @@
 # Niki Agent
 
-**One binary. No runtime. A terminal coding agent that starts instantly.**
+**A coding agent you can review and steer, in your terminal.**
 
 Niki is an independent terminal coding agent written in Rust: one native
-executable that runs a real agent loop, edits your files, runs commands, and puts
-an approval card in front of every change. Sessions live on your disk, eleven
+executable that runs a real agent loop, edits your files, runs commands, shows
+every change beside the conversation while it works, and puts an approval card
+in front of every command and write. Sessions live on your disk, eleven
 providers are built in, and any OpenAI-compatible endpoint works. There is no
 language runtime to install, no virtual environment to create, and no packages
 to resolve on first run. Linux and WSL share one archive, Windows has its own,
@@ -40,6 +41,56 @@ niki
 No key is needed to look around — `niki` boots to a working composer.
 
 The full guides are at **<https://niki-docs.vercel.app>**.
+
+## What changed in 2.10.0
+
+**Watch it work, and steer it.** Press `F4` (or `Alt+C`) and the change view
+opens beside the conversation: every file the turn touched, each hunk marked as
+the agent's, already there, or mixed, and every shell check with its real exit
+code. Pin a hunk, attach it to your next line, and `Alt+Enter` sends the
+correction into the turn that is still running. Every review key now has an
+`Alt` chord, so a laptop without easy function keys can drive it.
+
+**Undo a turn, or try it twice.** `/undo` puts back the files the last turn
+changed and leaves alone any file you edited since. `/takes <prompt>` runs the
+prompt two or three times in separate git worktrees; compare the takes and
+`/takes keep <n>` the one you want. It lands only if your tree has not changed
+since the takes started.
+
+**A sharper agent.** The instructions were rewritten, and the model now knows
+the platform, shell, date and git branch. File reads are numbered, edits
+tolerate line-ending and indentation differences and say where the closest
+text is when they miss, several edits to one file apply together or not at
+all, and search honours `.gitignore` as git does. Reads in one answer run at
+the same time. Long sessions shrink their own history before they overflow the
+model's context, a request refused as too long is shrunk and retried, a broken
+stream is resent, and Anthropic requests use prompt caching. Resuming a
+session gives the model back its tool calls and results. With a free local
+model through Ollama, Niki tells you when the server's context window is too
+small for the request and which setting fixes it.
+
+**Easier to read.** Answers render their Markdown in the transcript: tables
+with aligned columns and fenced code coloured by language. Colours fit the
+terminal: 24-bit where it is reported, 256 colours elsewhere, and none under
+`NO_COLOR`. Quitting leaves a plain copy of the conversation in the terminal's
+scrollback, ending with the `/resume` line that brings the session back.
+
+**Steadier on free Groq and NVIDIA keys.** Token counts are no longer
+doubled. A turn that Groq cut off with an error, because it refused a tool
+call or output the model wrote, is reported and sent again instead of ending
+silently with nothing, and tool calls no longer trip Groq's schema checks on
+numeric ranges. A spent daily token budget ends the turn at once with Groq's
+own note on when to try again, and a bare rate limit, as NVIDIA's free
+endpoints send, is waited out for about 26 seconds instead of four. `/connect`
+suggests models free keys can still use, `openai/gpt-oss-120b` on Groq and
+`nvidia/nemotron-3-ultra-550b-a55b` on NVIDIA, and a retired model says so in
+one sentence.
+
+**Safer by default.** `web_fetch` refuses local and private addresses, the
+Linux sandbox hides API keys and credential files from commands, a Windows
+allow-list rule can no longer be chained through `cmd.exe`, and every archive
+carries a signed build-provenance attestation:
+`gh attestation verify <archive> -R RavaniRoshan/niki-agent`.
 
 ## What changed in 2.9.0
 
