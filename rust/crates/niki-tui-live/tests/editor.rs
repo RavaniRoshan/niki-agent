@@ -70,7 +70,7 @@ fn the_list_puts_prefix_matches_before_substring_matches() {
     // shortest first, plus `/cost` through its `/tokens` alias.
     assert_eq!(
         names(&app),
-        ["/tour", "/theme", "/tools", "/threads", "/cost"]
+        ["/tour", "/takes", "/theme", "/tools", "/threads", "/cost"]
     );
     assert_eq!(
         highlighted(&app),
@@ -80,6 +80,7 @@ fn the_list_puts_prefix_matches_before_substring_matches() {
 
     let mut kept = self::app();
     type_text(&mut kept, "/t");
+    stroke(&mut kept, KeyCode::Down);
     stroke(&mut kept, KeyCode::Down);
     stroke(&mut kept, KeyCode::Down);
     assert_eq!(highlighted(&kept), "/tools");

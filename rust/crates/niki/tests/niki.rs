@@ -3,7 +3,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1299,4 +1299,95 @@ fn continue_gives_the_model_back_the_tool_call_and_its_result() {
     );
     assert!(resumed.contains("\"tool_calls\""), "{resumed}");
     assert!(resumed.contains("what was in it?"), "{resumed}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_take_runs_the_real_binary_in_a_worktree_and_keep_applies_it() {
+    use niki_tui_live::takes::{TakeRunner, TakeSet, TakeState};
+
+    let workspace = tempfile::tempdir().expect("workspace");
+    let home = tempfile::tempdir().expect("home");
+    let repo = workspace.path();
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(status.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&status.stdout).into_owned()
+    };
+    git(&["init", "-q"]);
+    std::fs::write(repo.join("README.md"), "demo\n").expect("readme");
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "init"]);
+
+    let (base_url, seen) = serve(vec![tool_call_turn(), answer_turn()]);
+    let config = home.path().join("config.toml");
+    write_config(&config, &base_url);
+    let runner = TakeRunner {
+        program: PathBuf::from(env!("CARGO_BIN_EXE_niki")),
+        config: Some(config),
+        allow: None,
+        sandbox: None,
+        env: vec![
+            ("NIKI_TEST_KEY".to_owned(), "test-key".to_owned()),
+            ("NIKI_HOME".to_owned(), home.path().display().to_string()),
+        ],
+    };
+    let mut set = TakeSet::start(
+        &runner,
+        repo,
+        "create hello.txt",
+        "mock:mock-model",
+        "auto",
+        Some("be brief"),
+        1,
+    )
+    .expect("start");
+    for _ in 0..400 {
+        set.poll();
+        if !set.running() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    match &set.takes[0].state {
+        TakeState::Done(summary) => {
+            assert_eq!(summary.reason, "end_turn", "{summary:?}");
+            assert_eq!(summary.files, 1, "{summary:?}");
+            assert_eq!(summary.tool_calls, 1, "{summary:?}");
+            assert_eq!(summary.answer, "Wrote hello.txt.");
+        }
+        other => panic!("the take did not finish cleanly: {other:?}"),
+    }
+    assert!(
+        !repo.join("hello.txt").exists(),
+        "the take wrote in its own worktree"
+    );
+    let first = seen.lock().expect("lock")[0].clone();
+    assert!(
+        first.contains("be brief"),
+        "the session's instructions reach the take: {first}"
+    );
+
+    let kept = set.keep(1).expect("keep");
+    assert!(kept.starts_with("kept take 1"), "{kept}");
+    assert_eq!(
+        std::fs::read_to_string(repo.join("hello.txt")).expect("kept file"),
+        "hello from rust"
+    );
+    assert_eq!(git(&["worktree", "list"]).lines().count(), 1);
+    assert!(
+        !home.path().join("sessions.db").exists()
+            || niki_session::SessionStore::open(home.path().join("sessions.db"))
+                .expect("store")
+                .list_active()
+                .expect("list")
+                .is_empty(),
+        "an ephemeral take saves no session"
+    );
 }

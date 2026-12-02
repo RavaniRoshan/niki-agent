@@ -27,6 +27,7 @@ mod run;
 mod scroll;
 mod status;
 mod status_script;
+pub mod takes;
 mod transcript;
 mod transcript_overlay;
 mod ui;

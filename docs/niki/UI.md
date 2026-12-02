@@ -477,6 +477,34 @@ an exercise saved before any check ran says it has no verification command.
 Exercises are local rows in the session store: no model call and no comparison
 state are involved.
 
+## Takes
+
+`/takes <prompt>` tries one prompt twice (or `/takes 3 <prompt>` three times)
+without touching your working tree. Each take is a separate headless run of
+Niki in its own git worktree, started from a snapshot of the tree as it is now:
+uncommitted edits and untracked files are included, ignored files are not. The
+takes use the session's model, instructions, allow-list and sandbox, and run in
+Auto mode when the session is in Manual, because a background run has nobody
+to ask; a shell command that is not allow-listed is refused, not run. Each take
+spends its own tokens, so two takes cost about twice one turn.
+
+A finished take reports one line: how it ended, the files and lines it changed,
+its steps and tool calls, and the end of its answer. `/takes` lists them again,
+`/takes diff <n>` draws one take's change in the transcript, `/takes keep <n>`
+applies it, and `/takes drop` stops and removes them all.
+
+`keep` applies a take only while the working tree still matches the snapshot
+exactly. If anything changed since the takes started, it refuses and applies
+nothing, so a keep never overwrites work done in the meantime; the take stays
+for `/takes diff`. After a keep every take is removed, and the next prompt
+tells the model that files changed under it.
+
+The worktrees live under the repository's git directory (`.git/niki-takes/`),
+so they never appear as untracked files. They are removed on keep, on drop,
+when a new set starts, and when the app exits. If the app is killed instead,
+`git worktree list` shows what was left, and
+`git worktree remove --force <path>` clears it. Takes need a git repository.
+
 ## Settings
 
 All of it is configuration, in `$NIKI_HOME/config.toml` (or `~/.niki/config.toml`):

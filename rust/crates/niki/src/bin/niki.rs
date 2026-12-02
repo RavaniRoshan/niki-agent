@@ -92,6 +92,7 @@ OPTIONS:
     --max-steps <N>       Model turns allowed (default: 40)
     --image <PATH>        Attach an image to the -n prompt; repeat for more
     --system <TEXT>       Override the system prompt
+    --system-file <PATH>  Override the system prompt with a file's text
     --quiet               Do not report tool calls on stderr
     --output-format <text|json|jsonl>
                           text streams the answer (default); json prints one
@@ -101,6 +102,7 @@ OPTIONS:
     --output <FORMAT>     Alias for --output-format
     --resume <ID|last>    Continue a saved session by id, or the newest one
     --continue            Continue the newest session for this workspace
+    --ephemeral           -n: save no session for this run
     --json                sessions: list as an array, fork as one object; preview:
                           the full capture as one JSON object
     --screenshot <PATH>   preview: write a PNG of the viewport (or --selector)
@@ -1168,6 +1170,16 @@ struct Resumed {
 /// user and assistant turns as history; tool rows stay in the store but are
 /// not resent, because a stored row carries no tool-call id to answer.
 fn open_session(options: &Options, root: &Path) -> Result<Resumed> {
+    if options.ephemeral {
+        if options.resume.is_some() || options.continue_session {
+            bail!("--ephemeral saves no session, so it cannot resume one");
+        }
+        return Ok(Resumed {
+            store: None,
+            session: None,
+            history: Vec::new(),
+        });
+    }
     let home = config_home();
     let store = match open_store(&home) {
         Ok(store) => store,
@@ -1414,6 +1426,9 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
     app.set_tools(tool_names);
 
     let notify = notifier(&config);
+    let take_config = options.config.clone();
+    let take_allow = options.allow.clone();
+    let take_sandbox = options.sandbox.clone();
     let build_config = config;
     let compact_config = build_config.clone();
     let build_system = Arc::clone(&compose);
@@ -1483,6 +1498,15 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         provider_builder,
     );
     app.set_processes(worker.processes());
+    if let Ok(program) = std::env::current_exe() {
+        app.set_take_runner(niki_tui_live::takes::TakeRunner {
+            program,
+            config: take_config,
+            allow: take_allow,
+            sandbox: take_sandbox,
+            env: Vec::new(),
+        });
+    }
 
     run_screen(&mut app, &mut worker).context("run the full-screen app")
 }
@@ -1782,6 +1806,7 @@ struct Options {
     output: OutputFormat,
     resume: Option<String>,
     continue_session: bool,
+    ephemeral: bool,
 }
 
 /// The verb of the `sessions` family.
@@ -1847,7 +1872,14 @@ fn parse_options(args: Vec<String>) -> Result<Parsed> {
                 };
             }
             "--resume" => options.resume = Some(value(&argument, iter.next())?),
+            "--system-file" => {
+                let path = PathBuf::from(value(&argument, iter.next())?);
+                let text = std::fs::read_to_string(&path)
+                    .with_context(|| format!("read --system-file {}", path.display()))?;
+                options.system = Some(text);
+            }
             "--continue" => options.continue_session = true,
+            "--ephemeral" => options.ephemeral = true,
             "--quiet" | "-q" => options.quiet = true,
             "--help" | "-h" => return Ok(Parsed::Help),
             "--version" | "-V" => return Ok(Parsed::Version),

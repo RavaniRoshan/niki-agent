@@ -126,6 +126,7 @@ const SLASH_COMMANDS = [
   '/skills',
   '/status',
   '/stop',
+  '/takes',
   '/theme',
   '/threads',
   '/tools',

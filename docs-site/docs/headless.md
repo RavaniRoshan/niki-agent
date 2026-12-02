@@ -22,6 +22,8 @@ niki: unexpected argument "summarise the failures"; the prompt is passed with -n
 `--mode`, `--allow`, `--read-only`, `--max-steps` (default 40), `--system` and
 `--model` shape the turn exactly as they do in the app. `--resume` and
 `--continue` append the new turn to a saved session; see [Sessions](/sessions).
+`--ephemeral` saves nothing to the session store, and `--system-file <PATH>`
+reads the system prompt from a file.
 
 ## What goes where
 

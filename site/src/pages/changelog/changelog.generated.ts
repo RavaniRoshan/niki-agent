@@ -22,6 +22,8 @@ export const CHANGELOG: ChangelogRelease[] = [
       {
         "title": "Added",
         "items": [
+          "Takes. `/takes <prompt>` (or `/takes 3 <prompt>`) runs the prompt two or three times as separate headless runs, each in its own git worktree started from the current working tree, uncommitted and untracked files included. Each finished take reports its result, files and lines changed, steps and tool calls; `/takes diff <n>` shows one, `/takes keep <n>` applies it only while the working tree still matches the snapshot, and `/takes drop` removes them. The person's tree is never touched before a keep.",
+          "`niki -n --ephemeral` saves no session, and `--system-file <PATH>` reads the system prompt from a file.",
           "Answers in the transcript are drawn from their Markdown, as the `Ctrl+T` overlay already was. Pipe tables get aligned columns, and a table too wide for the screen becomes one `header: value` line per cell. Fenced code that names its language (Rust, Python, JavaScript and TypeScript, Go, C-family and Java, shell, SQL, Ruby, JSON, TOML and YAML) is coloured by keyword, string, comment and number.",
           "Every workspace review key has an `Alt` chord beside its function key: `Alt+W` workspace, `Alt+C` changes, `Alt+S` scope, `Alt+N` next pane, `Alt+I` inspect, `Alt+P` pin, `Alt+A` attach, `Alt+M` maximize, `Alt+T` checks, `Alt+J` processes. The review loop no longer needs `F3`–`F12`.",
           "`/undo` puts back every file the newest turn with edits changed, and removes a file that turn created. A file that changed after the turn wrote it is left alone and named, so an undo never overwrites later work. The next prompt tells the model which files went back.",

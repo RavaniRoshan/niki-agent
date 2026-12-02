@@ -402,6 +402,15 @@ fn diff_files(
         .collect())
 }
 
+/// Render a whole `git diff` text, one [`FileChange`] per file it names.
+#[must_use]
+pub fn file_changes(text: &str, width: usize, theme: &DiffTheme) -> Vec<FileChange> {
+    split_chunks(text)
+        .into_iter()
+        .map(|chunk| file_change(chunk, width, theme))
+        .collect()
+}
+
 /// Split one `git diff` run into one chunk per file.
 fn split_chunks(text: &str) -> Vec<&str> {
     let mut starts = Vec::new();

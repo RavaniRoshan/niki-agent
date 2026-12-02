@@ -529,6 +529,10 @@ pub struct App {
     /// A line the next prompt carries for the model, such as what `/undo` put
     /// back, so the model does not assume its edits are still there.
     model_note: Option<String>,
+    /// How `/takes` starts a headless run; `None` where takes are unavailable.
+    take_runner: Option<crate::takes::TakeRunner>,
+    /// The takes of the newest `/takes` prompt.
+    takes: Option<crate::takes::TakeSet>,
     /// Shell calls this session recorded, for the checks pane. The list
     /// survives turns and is cleared when the session changes.
     checks: Vec<CheckRecord>,
@@ -659,6 +663,8 @@ impl App {
             undoable: Vec::new(),
             undo_fresh: false,
             model_note: None,
+            take_runner: None,
+            takes: None,
             checks: Vec::new(),
             next_check_id: 0,
             edit_serial: 0,
@@ -782,6 +788,44 @@ impl App {
     /// The size the footer program is told about in `COLUMNS` and `LINES`.
     pub fn set_viewport(&mut self, columns: u16, lines: u16) {
         self.viewport = (columns, lines);
+    }
+
+    /// Let `/takes` start headless runs through `runner`.
+    pub fn set_take_runner(&mut self, runner: crate::takes::TakeRunner) {
+        self.take_runner = Some(runner);
+    }
+
+    /// Whether a `/takes` run is still going, so the loop polls it often.
+    #[must_use]
+    pub fn takes_running(&self) -> bool {
+        self.takes
+            .as_ref()
+            .is_some_and(crate::takes::TakeSet::running)
+    }
+
+    /// Report takes that finished since the last poll; `true` when one did.
+    pub fn poll_takes(&mut self) -> bool {
+        let Some(set) = self.takes.as_mut() else {
+            return false;
+        };
+        let finished = set.poll();
+        if finished.is_empty() {
+            return false;
+        }
+        let lines = set.lines();
+        let all_done = !set.running();
+        for number in finished {
+            if let Some(line) = lines.get(number) {
+                self.transcript.push_notice(line.clone());
+            }
+        }
+        if all_done {
+            self.transcript.push_notice(
+                "every take finished: /takes diff <n> shows one, /takes keep <n> applies it, \
+                 /takes drop removes them",
+            );
+        }
+        true
     }
 
     /// Run the footer program when the state it describes has changed.
@@ -4875,6 +4919,10 @@ impl App {
                     .push_notice("issues: https://github.com/RavaniRoshan/niki-agent/issues");
                 None
             }
+            SlashCommand::Takes(argument) => {
+                self.takes_command(argument.as_deref());
+                None
+            }
             SlashCommand::Undo => {
                 if self.refuse_while_busy("/undo") {
                     return None;
@@ -5831,6 +5879,154 @@ impl App {
             "Niki Agent {} (Rust client)",
             env!("CARGO_PKG_VERSION")
         ));
+    }
+
+    /// `/takes`: start takes of a prompt, list them, show or keep one, or
+    /// drop them.
+    fn takes_command(&mut self, argument: Option<&str>) {
+        let argument = argument.map(str::trim).unwrap_or("");
+        let mut words = argument.splitn(2, char::is_whitespace);
+        let verb = words.next().unwrap_or("");
+        let rest = words.next().unwrap_or("").trim();
+        let number = || rest.parse::<usize>().ok();
+        match verb {
+            "" => match &self.takes {
+                Some(set) => {
+                    for line in set.lines() {
+                        self.transcript.push_notice(line);
+                    }
+                }
+                None => self.transcript.push_notice(
+                    "usage: /takes [2|3] <prompt> runs the prompt in separate worktrees; \
+                     /takes lists them, /takes diff <n>, /takes keep <n>, /takes drop",
+                ),
+            },
+            "drop" => match self.takes.take() {
+                Some(mut set) => {
+                    set.discard();
+                    self.transcript
+                        .push_notice("dropped the takes and removed their worktrees");
+                }
+                None => self.transcript.push_notice("there are no takes to drop"),
+            },
+            "diff" => {
+                let Some(set) = &self.takes else {
+                    self.transcript
+                        .push_notice("there are no takes; /takes <prompt> starts some");
+                    return;
+                };
+                let Some(number) = number() else {
+                    self.transcript.push_notice("usage: /takes diff <n>");
+                    return;
+                };
+                match set.patch(number) {
+                    Ok(patch) if patch.trim().is_empty() => self
+                        .transcript
+                        .push_notice(format!("take {number} changed nothing")),
+                    Ok(patch) => {
+                        let width = usize::from(self.viewport.0.max(40)).saturating_sub(4);
+                        let files =
+                            diff_source::file_changes(&patch, width, &diff_theme(self.palette));
+                        self.transcript
+                            .push_notice(format!("take {number}: {}", plural(files.len(), "file")));
+                        for file in files {
+                            match file.note {
+                                Some(note) => self
+                                    .transcript
+                                    .push_notice(format!("{}: {note}", file.path)),
+                                None => self.transcript.push_diff(&file.path, file.rendered),
+                            }
+                        }
+                    }
+                    Err(error) => self.transcript.push_notice(error),
+                }
+            }
+            "keep" => {
+                if self.refuse_while_busy("/takes keep") {
+                    return;
+                }
+                let Some(number) = number() else {
+                    self.transcript.push_notice("usage: /takes keep <n>");
+                    return;
+                };
+                let Some(set) = self.takes.as_mut() else {
+                    self.transcript.push_notice("there are no takes to keep");
+                    return;
+                };
+                let prompt = set.prompt.clone();
+                match set.keep(number) {
+                    Ok(line) => {
+                        self.takes = None;
+                        self.edit_serial = self.edit_serial.saturating_add(1);
+                        self.changes = None;
+                        self.model_note = Some(format!(
+                            "[The person applied take {number} of a separate attempt at \"{}\" \
+                             to the working tree. Files may differ from what you last read; read \
+                             them again before relying on them.]",
+                            prompt.replace('"', "'")
+                        ));
+                        self.transcript.push_notice(line);
+                    }
+                    Err(error) => self.transcript.push_notice(error),
+                }
+            }
+            _ => {
+                let (count, prompt) = match verb.parse::<usize>() {
+                    Ok(count) => (count, rest),
+                    Err(_) => (2, argument),
+                };
+                if prompt.is_empty() {
+                    self.transcript.push_notice("usage: /takes [2|3] <prompt>");
+                    return;
+                }
+                if !(2..=crate::takes::MAX_TAKES).contains(&count) {
+                    self.transcript
+                        .push_notice(format!("takes run 2 or 3 attempts, not {count}"));
+                    return;
+                }
+                if self.takes_running() {
+                    self.transcript.push_notice(
+                        "takes are still running; /takes drop stops them before starting more",
+                    );
+                    return;
+                }
+                let Some(runner) = self.take_runner.clone() else {
+                    self.transcript
+                        .push_notice("takes are not available in this build");
+                    return;
+                };
+                // Older takes go first, so their worktrees never outlive the
+                // set that replaces them.
+                if let Some(mut old) = self.takes.take() {
+                    old.discard();
+                }
+                let mode = match self.status.mode {
+                    Mode::Manual => "auto",
+                    other => other.label(),
+                };
+                let system = self.refresh_system.as_ref().map(|compose| compose());
+                match crate::takes::TakeSet::start(
+                    &runner,
+                    Path::new(&self.status.cwd),
+                    prompt,
+                    &self.status.model,
+                    mode,
+                    system.as_deref(),
+                    count,
+                ) {
+                    Ok(set) => {
+                        self.transcript.push_notice(format!(
+                            "started {count} takes in separate worktrees with {} in {mode} mode; \
+                             each runs the prompt once, so this costs about {count}× the tokens. \
+                             Your working tree is not touched until /takes keep <n>",
+                            self.status.model
+                        ));
+                        self.takes = Some(set);
+                    }
+                    Err(error) => self.transcript.push_notice(error),
+                }
+            }
+        }
     }
 
     /// Put back every file the newest editing turn changed.
@@ -11006,6 +11202,41 @@ mod tests {
             .find(|row| row.kind == RowKind::Notice)
             .map(|row| row.text.clone())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn takes_explains_itself_and_refuses_what_it_cannot_do() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = app_at(&root);
+
+        app.slash("/takes");
+        assert!(last_notice(&app).starts_with("usage: /takes [2|3] <prompt>"));
+        app.slash("/takes diff 1");
+        assert!(last_notice(&app).starts_with("there are no takes"));
+        app.slash("/takes keep 1");
+        assert!(last_notice(&app).starts_with("there are no takes"));
+        app.slash("/takes drop");
+        assert_eq!(last_notice(&app), "there are no takes to drop");
+        app.slash("/takes 5 fix it");
+        assert_eq!(last_notice(&app), "takes run 2 or 3 attempts, not 5");
+        app.slash("/takes fix it");
+        assert_eq!(last_notice(&app), "takes are not available in this build");
+
+        app.set_take_runner(crate::takes::TakeRunner {
+            program: PathBuf::from("niki"),
+            config: None,
+            allow: None,
+            sandbox: None,
+            env: Vec::new(),
+        });
+        app.slash("/takes fix it");
+        assert!(
+            last_notice(&app).contains("need a git repository"),
+            "{}",
+            last_notice(&app)
+        );
+        assert!(!app.takes_running());
     }
 
     #[test]

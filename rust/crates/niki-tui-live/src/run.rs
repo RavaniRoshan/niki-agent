@@ -260,6 +260,9 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
         if app.poll_diff() {
             changed = true;
         }
+        if app.poll_takes() {
+            changed = true;
+        }
         if changed {
             let draw = std::time::Instant::now();
             screen.terminal.draw(|frame| ui::draw(frame, app))?;
@@ -274,7 +277,7 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
         // usually done in milliseconds and the result should paint then.
         let wait = if busy {
             motion::LOADING_INTERVAL
-        } else if app.diff_pending() {
+        } else if app.diff_pending() || app.takes_running() {
             DIFF_WAIT
         } else if app.status_script_pending() {
             STATUS_SCRIPT_WAIT

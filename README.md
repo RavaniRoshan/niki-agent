@@ -76,6 +76,7 @@ what a long session actually costs you: attention, trust, and startup time.
 | --- | --- |
 | **See what changed, as it changes** | `F4` puts the turn's files and hunks beside the conversation. Ownership comes from digests taken at the moment of each write, not from `git status`, so a hunk that was already there is never labelled as the agent's. |
 | **Steer mid-turn** | `F8` pins a hunk, `F9` attaches it to the draft, and `Alt+Enter` sends the correction into the turn that is running; `Enter` queues it for the next one. |
+| **Try it twice, keep one** | `/takes <prompt>` runs the prompt two or three times in separate git worktrees. Compare the takes, `/takes keep <n>` the best one; it lands only if your tree has not changed since. |
 | **Undo a turn** | `/undo` restores every file the last editing turn changed and removes the ones it created, unless you changed them since, and tells the model what went back. |
 | **Long sessions keep working** | Before a request would overflow the model's context, Niki clears older tool output and summarises earlier turns on its own, and says so. |
 | **The gate is the product** | Every gated action arrives as a card that names the command or the absolute path, says whether it resolves inside the workspace, offers *allow once / allow for this session / refuse*, and keeps the conversation on screen behind it. |

@@ -10,6 +10,15 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Takes. `/takes <prompt>` (or `/takes 3 <prompt>`) runs the prompt two or
+  three times as separate headless runs, each in its own git worktree started
+  from the current working tree, uncommitted and untracked files included.
+  Each finished take reports its result, files and lines changed, steps and
+  tool calls; `/takes diff <n>` shows one, `/takes keep <n>` applies it only
+  while the working tree still matches the snapshot, and `/takes drop` removes
+  them. The person's tree is never touched before a keep.
+- `niki -n --ephemeral` saves no session, and `--system-file <PATH>` reads the
+  system prompt from a file.
 - Answers in the transcript are drawn from their Markdown, as the `Ctrl+T`
   overlay already was. Pipe tables get aligned columns, and a table too wide
   for the screen becomes one `header: value` line per cell. Fenced code that
