@@ -100,8 +100,8 @@ are safe to run while a turn is working.
 for focus, `F4` and `F3` for the change view and its scope, `F8` and `F9` for
 pinning and attaching a hunk, `Alt+Enter` to steer the running turn, and `F11`,
 `F12` and `Ctrl+X` for checks, processes and stopping one. `/whats-new` names
-the workspace, live hunk review, honest checks, `/review` and `/preview`, and
-points at `CHANGELOG.md` for the full record.
+the workspace, live hunk review, honest checks, `/review`, `/preview` and the
+draft shelf, and points at `CHANGELOG.md` for the full record.
 
 ## Workspace mode
 

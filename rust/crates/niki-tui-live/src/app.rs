@@ -4245,6 +4245,7 @@ impl App {
             "- live hunk review: pin a change with F8 and steer the running turn with Alt+Enter",
             "- checks that stay honest: a command's exit code is never painted green as a passing test",
             "- /review writes a local Markdown summary of the chosen changes and checks",
+            "- /park sets the composer aside under a name; /drafts brings it back with its caret and images",
             "- /preview inspects a local dev page in a headless browser, on request only",
             "the full record is in CHANGELOG.md under Unreleased",
         ] {
@@ -6206,6 +6207,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("/review"), "{text}");
+        assert!(text.contains("/park"), "{text}");
+        assert!(text.contains("/drafts"), "{text}");
         assert!(text.contains("Unreleased"), "{text}");
         assert!(app.composer.is_empty());
     }

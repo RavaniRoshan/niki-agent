@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 9ade5a78a19e494e434d45daac889229a9e09604e24325a4c31fbbe7740b0d8c
+  source-sha256: dec65a6c730323e35bd489adbe586ccbab0615323b4a15bef33501d7c42549fe
 -->
 # Niki Agent — the interface
 
@@ -105,8 +105,8 @@ are safe to run while a turn is working.
 for focus, `F4` and `F3` for the change view and its scope, `F8` and `F9` for
 pinning and attaching a hunk, `Alt+Enter` to steer the running turn, and `F11`,
 `F12` and `Ctrl+X` for checks, processes and stopping one. `/whats-new` names
-the workspace, live hunk review, honest checks, `/review` and `/preview`, and
-points at `CHANGELOG.md` for the full record.
+the workspace, live hunk review, honest checks, `/review`, `/preview` and the
+draft shelf, and points at `CHANGELOG.md` for the full record.
 
 ## Workspace mode
 
