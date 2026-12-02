@@ -10,6 +10,10 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Draft shelf. `/park` files the composer under a name and `/drafts` lists the
+  drafts parked for this workspace. A recalled draft keeps its caret and
+  images, `Ctrl+R` renames a row, `Delete` removes it, and the shelf survives a
+  restart without leaking into another workspace.
 - Settings page. `/settings` now has appearance, effects and a read-only keys
   category, laid out as a rail on wide terminals and a header row on narrow
   ones. The keys category lists every action with its effective chord and

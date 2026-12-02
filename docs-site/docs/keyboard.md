@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/KEYMAP.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: a1fb50f0d7acc0464cdc5a62f7c429ae424604368c24890d90db4552c67d95c9
+  source-sha256: fd5454bc766a9683b8f5a1fb0cfb9a6f00b38b6223b13d981e6fca1135ce91e8
 -->
 # Niki Agent -- Keymap
 
@@ -309,6 +309,8 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/mcp` | List the configured MCP servers and their state. |
 | `/model` | Choose a model, or name one with `/model provider:model`. |
 | `/new` | Start a fresh session; the same reset `/clear` performs, under the name people reach for. |
+| `/park` | Keep the composer on the draft shelf under a name, or the first line when no name is given. Run it from `Ctrl+P` so the composer text is what gets parked. Nothing is sent. |
+| `/drafts` | List the drafts parked for this workspace; `Enter` recalls one with its caret and images, `Ctrl+R` renames it, `Delete` removes it. |
 | `/preview` | Read a local page's structure — title, headings, controls and console errors — in a headless browser. `/preview shot <url> [--selector <css>]` takes a PNG; `/preview attach` puts the outline in the draft, `/preview attach-image` adds the PNG, and `/preview compare` reads the newest two shots as identical, differ or unmatched. With no argument, report the last result. Nothing starts until this command runs. |
 | `/ps` | List the background shell commands this session started: id, state, how long it has run and the command line. |
 | `/quit` | Leave the app. `/exit` is an alias. |

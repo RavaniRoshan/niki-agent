@@ -440,6 +440,72 @@ pub(crate) fn threads(
     render(frame, area, "Sessions", lines, palette, glyphs, height);
 }
 
+pub(crate) fn drafts(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &crate::DraftPicker,
+    palette: &Palette,
+    glyphs: GlyphMode,
+) {
+    let mut lines = Vec::new();
+    if let Some(name) = modal.editing() {
+        lines.push(Line::from(Span::styled(
+            format!("rename: {name}"),
+            palette.accent_style(),
+        )));
+    } else if !modal.filter().is_empty() {
+        lines.push(Line::from(Span::styled(
+            format!("filter: {}", modal.filter()),
+            palette.accent_style(),
+        )));
+    }
+    if modal.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "no drafts are parked yet; /park saves the composer",
+            palette.muted_style(),
+        )));
+    } else if modal.is_filtered_empty() {
+        lines.push(Line::from(Span::styled(
+            "no draft matches that filter",
+            palette.muted_style(),
+        )));
+    }
+    for index in modal.window() {
+        let Some(entry) = modal.row(index) else {
+            continue;
+        };
+        let chosen = index == modal.selected();
+        let lead = if chosen { "> " } else { "  " };
+        let style = if chosen {
+            palette.accent_style()
+        } else {
+            palette.body_style()
+        };
+        let images = entry.image_label();
+        let detail = if images.is_empty() {
+            String::new()
+        } else {
+            format!("  {images}")
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{lead}{}", entry.name), style),
+            Span::styled(
+                format!("  {}{detail}", entry.preview),
+                palette.muted_style(),
+            ),
+        ]));
+    }
+    lines.push(Line::default());
+    let footer = if modal.editing().is_some() {
+        "enter saves the name | escape cancels"
+    } else {
+        "enter recall | type to filter | ctrl+r renames | delete removes | up and down move | escape cancel"
+    };
+    lines.push(Line::from(Span::styled(footer, palette.muted_style())));
+    let height = u16::try_from(lines.len()).unwrap_or(u16::MAX) + 2;
+    render(frame, area, "Drafts", lines, palette, glyphs, height);
+}
+
 pub(crate) fn help(
     frame: &mut Frame,
     area: Rect,

@@ -101,6 +101,8 @@ Type these in the composer. This is a short list; `/help` and the
 | `/model` | Choose a model, or name one with `/model provider:model`. |
 | `/quit` | Leave the app. |
 | `/resume` | List saved sessions, or resume one by id or index. |
+| `/park` | Keep the composer on the draft shelf under a name. |
+| `/drafts` | Recall or remove a parked draft. |
 | `/skills` | List project and user skills. |
 | `/theme` | Choose a palette, or cycle to the next one. |
 | `/tools` | List the registered tools. |

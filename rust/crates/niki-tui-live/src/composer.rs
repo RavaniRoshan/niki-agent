@@ -44,6 +44,22 @@ impl Composer {
         &self.text
     }
 
+    /// The caret as a character index into the text.
+    #[must_use]
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// Replace the text and place the caret, as one undo step.
+    ///
+    /// Used when a parked draft is recalled: the previous composer text is one
+    /// `Ctrl+Z` away, and the restored caret cannot point past the new text.
+    pub fn restore_draft(&mut self, text: &str, cursor: usize) {
+        self.record(Run::None);
+        self.text = text.to_owned();
+        self.cursor = cursor.min(text.chars().count());
+    }
+
     /// Whether there is anything to send.
     #[must_use]
     pub fn is_empty(&self) -> bool {

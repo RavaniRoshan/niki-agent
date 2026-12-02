@@ -95,8 +95,12 @@ pub enum SlashCommand {
     Workspace,
     /// Walk through the workspace layout and its review keys.
     Tour,
+    /// Park the composer under a name, or list parked drafts.
+    Park(Option<String>),
     /// Summarise what this release added.
     WhatsNew,
+    /// List the parked drafts and recall one.
+    Drafts,
 }
 
 /// A command name and what it does, in words for the help overlay.
@@ -173,6 +177,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         aliases: &[],
     },
     CommandInfo {
+        name: "/drafts",
+        summary: "List parked drafts and put one back in the composer",
+        aliases: &[],
+    },
+    CommandInfo {
         name: "/editor",
         summary: "Compose the prompt in $EDITOR",
         aliases: &[],
@@ -225,6 +234,11 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/new",
         summary: "Start a fresh session",
+        aliases: &[],
+    },
+    CommandInfo {
+        name: "/park",
+        summary: "Park the composer under a name so it survives the turn",
         aliases: &[],
     },
     CommandInfo {
@@ -486,6 +500,8 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/init" => SlashCommand::Init,
         "/version" | "/about" => SlashCommand::Version,
         "/workspace" => SlashCommand::Workspace,
+        "/park" => SlashCommand::Park(remainder(text)),
+        "/drafts" => SlashCommand::Drafts,
         "/tour" => SlashCommand::Tour,
         "/whats-new" => SlashCommand::WhatsNew,
         other => {
@@ -553,6 +569,8 @@ mod tests {
             (SlashCommand::Version, "/version"),
             (SlashCommand::Workspace, "/workspace"),
             (SlashCommand::Tour, "/tour"),
+            (SlashCommand::Park(None), "/park"),
+            (SlashCommand::Drafts, "/drafts"),
             (SlashCommand::WhatsNew, "/whats-new"),
             (SlashCommand::Mode(Mode::Yolo), "/yolo"),
         ];
@@ -589,7 +607,7 @@ mod tests {
     #[test]
     fn the_command_list_and_the_parser_agree() {
         let listed: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(listed.len(), 43);
+        assert_eq!(listed.len(), 45);
         for (index, info) in COMMANDS.iter().enumerate() {
             assert!(parse(info.name).is_ok(), "{} does not parse", info.name);
             assert!(!info.summary.is_empty(), "{} has no summary", info.name);

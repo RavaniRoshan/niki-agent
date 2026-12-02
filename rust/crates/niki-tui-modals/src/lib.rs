@@ -12,6 +12,7 @@
 
 mod approval;
 mod connect;
+mod drafts;
 mod help;
 mod model;
 mod overlay;
@@ -24,6 +25,7 @@ mod trust;
 
 pub use approval::{ApprovalModal, ellipsize};
 pub use connect::{CatalogEntry, ConnectModal, ConnectRequest, Stage};
+pub use drafts::{DraftEntry, DraftPicker};
 pub use help::{HelpOverlay, describe};
 pub use model::{ModelChoice, ModelPicker};
 pub use palette::{PaletteChoice, PaletteEntry, PaletteKind, PaletteModal};
@@ -60,6 +62,8 @@ pub enum Modal {
     Status(StatusCard),
     /// The one-time workspace trust question.
     Trust(TrustModal),
+    /// The parked-draft shelf.
+    Drafts(DraftPicker),
     /// Search over the commands and the workspace actions.
     Palette(PaletteModal),
 }
@@ -81,6 +85,12 @@ pub enum Outcome {
     Connected(ConnectRequest),
     /// The person chose a session to resume.
     Session(String),
+    /// The person recalled a parked draft.
+    Draft(i64),
+    /// The person removed a parked draft.
+    DeleteDraft(i64),
+    /// The person renamed a parked draft.
+    Rename(i64, String),
     /// The settings screen staged a change; apply its whole preview live but
     /// write nothing yet.
     Sync,
@@ -106,6 +116,7 @@ impl Modal {
             Self::Models(_) => "Model",
             Self::Connect(_) => "Connect a provider",
             Self::Threads(_) => "Sessions",
+            Self::Drafts(_) => "Drafts",
             Self::Settings(_) => "Settings",
             Self::Help(_) => "Keys",
             Self::Status(_) => "Status",
@@ -122,6 +133,7 @@ impl Modal {
             Self::Models(modal) => modal.handle_key(key),
             Self::Connect(modal) => modal.handle_key(key),
             Self::Threads(modal) => modal.handle_key(key),
+            Self::Drafts(modal) => modal.handle_key(key),
             Self::Settings(modal) => modal.handle_key(key),
             Self::Help(modal) => modal.handle_key(key),
             Self::Status(modal) => modal.handle_key(key),
@@ -138,6 +150,7 @@ impl Modal {
             Self::Models(modal) => overlay::models(frame, area, modal, palette, glyphs),
             Self::Connect(modal) => overlay::connect(frame, area, modal, palette, glyphs),
             Self::Threads(modal) => overlay::threads(frame, area, modal, palette, glyphs),
+            Self::Drafts(modal) => overlay::drafts(frame, area, modal, palette, glyphs),
             Self::Settings(modal) => overlay::settings(frame, area, modal, palette, glyphs),
             Self::Help(modal) => overlay::help(frame, area, modal, palette, glyphs),
             Self::Status(modal) => overlay::status(frame, area, modal, palette, glyphs),

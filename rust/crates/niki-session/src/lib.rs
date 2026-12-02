@@ -63,6 +63,17 @@ CREATE TABLE IF NOT EXISTS edits (
     created_at INTEGER NOT NULL,
     PRIMARY KEY (session_id, call_id, path)
 );
+CREATE TABLE IF NOT EXISTS drafts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cwd TEXT NOT NULL,
+    name TEXT NOT NULL,
+    text TEXT NOT NULL,
+    cursor INTEGER NOT NULL DEFAULT 0,
+    images TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (cwd, name)
+);
 ";
 
 /// Opaque session identifier, generated at [`SessionStore::create`].
@@ -209,6 +220,25 @@ impl SavedImage {
         };
         format!("{}.{extension}", self.digest)
     }
+}
+
+/// A draft the person parked, with the caret and attachments it had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftRecord {
+    /// Row id, which removal and recall take.
+    pub id: i64,
+    /// The name the person gave it.
+    pub name: String,
+    /// The prompt text.
+    pub text: String,
+    /// Caret as a character index into `text`.
+    pub cursor: usize,
+    /// Images the draft carried, by digest.
+    pub images: Vec<SavedImage>,
+    /// When it was first parked.
+    pub created_at: i64,
+    /// When it was last parked over.
+    pub updated_at: i64,
 }
 
 /// A session as the `--resume` list shows it.
@@ -967,6 +997,162 @@ impl SessionStore {
         self.messages(session, None)
     }
 
+    /// Park a draft under a name, replacing an earlier draft with that name.
+    ///
+    /// The images are written once under their digests, the same way a message
+    /// stores them, so a recalled draft still finds its media after a restart.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NonUtf8Path`] when `cwd` cannot be stored, or
+    /// [`SessionError::Sqlite`] / [`SessionError::Media`] when the write fails.
+    pub fn park_draft(
+        &self,
+        cwd: &Path,
+        name: &str,
+        text: &str,
+        cursor: usize,
+        images: &[Image],
+    ) -> Result<i64, SessionError> {
+        let cwd = cwd.to_str().ok_or(SessionError::NonUtf8Path)?;
+        let mut saved = Vec::with_capacity(images.len());
+        for image in images {
+            saved.push(self.put_media(image)?);
+        }
+        let record = images_json(&saved);
+        let stamp = now()?;
+        let existing: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT id FROM drafts WHERE cwd = ?1 AND name = ?2",
+                params![cwd, name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match existing {
+            Some(id) => {
+                self.connection.execute(
+                    "UPDATE drafts SET text = ?1, cursor = ?2, images = ?3, updated_at = ?4
+                     WHERE id = ?5",
+                    params![text, cursor as i64, record, stamp, id],
+                )?;
+                Ok(id)
+            }
+            None => {
+                self.connection.execute(
+                    "INSERT INTO drafts (cwd, name, text, cursor, images, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                    params![cwd, name, text, cursor as i64, record, stamp],
+                )?;
+                Ok(self.connection.last_insert_rowid())
+            }
+        }
+    }
+
+    /// The drafts parked for a workspace, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NonUtf8Path`] when `cwd` cannot be matched, or
+    /// [`SessionError::Sqlite`] when the query fails.
+    pub fn drafts(&self, cwd: &Path) -> Result<Vec<DraftRecord>, SessionError> {
+        let cwd = cwd.to_str().ok_or(SessionError::NonUtf8Path)?;
+        let mut statement = self.connection.prepare(
+            "SELECT id, name, text, cursor, images, created_at, updated_at
+             FROM drafts WHERE cwd = ?1 ORDER BY updated_at DESC, id DESC",
+        )?;
+        let rows = statement.query_map(params![cwd], |row| {
+            let images: Option<String> = row.get(4)?;
+            Ok(DraftRecord {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                text: row.get(2)?,
+                cursor: usize::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                images: images.as_deref().map(parse_images).unwrap_or_default(),
+                created_at: row.get(5)?,
+                updated_at: row.get(6)?,
+            })
+        })?;
+        let mut drafts = Vec::new();
+        for row in rows {
+            drafts.push(row?);
+        }
+        Ok(drafts)
+    }
+
+    /// One draft by id, when it still exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Sqlite`] when the query fails.
+    pub fn draft(&self, id: i64) -> Result<Option<DraftRecord>, SessionError> {
+        let record = self
+            .connection
+            .query_row(
+                "SELECT id, name, text, cursor, images, created_at, updated_at
+                 FROM drafts WHERE id = ?1",
+                params![id],
+                |row| {
+                    let images: Option<String> = row.get(4)?;
+                    Ok(DraftRecord {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        text: row.get(2)?,
+                        cursor: usize::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                        images: images.as_deref().map(parse_images).unwrap_or_default(),
+                        created_at: row.get(5)?,
+                        updated_at: row.get(6)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(record)
+    }
+
+    /// Remove a draft; `false` when no row had that id.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Sqlite`] when the delete fails.
+    pub fn remove_draft(&self, id: i64) -> Result<bool, SessionError> {
+        let removed = self
+            .connection
+            .execute("DELETE FROM drafts WHERE id = ?1", params![id])?;
+        Ok(removed > 0)
+    }
+
+    /// Rename a parked draft, replacing a draft that already has that name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Sqlite`] when the rename fails.
+    pub fn rename_draft(&self, id: i64, name: &str) -> Result<bool, SessionError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Ok(false);
+        }
+        let transaction = self.connection.unchecked_transaction()?;
+        let cwd: Option<String> = transaction
+            .query_row("SELECT cwd FROM drafts WHERE id = ?1", params![id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let Some(cwd) = cwd else {
+            return Ok(false);
+        };
+        transaction.execute(
+            "DELETE FROM drafts WHERE cwd = ?1 AND name = ?2 AND id <> ?3",
+            params![cwd, name, id],
+        )?;
+        let stamp = now()?;
+        transaction.execute(
+            "UPDATE drafts SET name = ?1, updated_at = ?2 WHERE id = ?3",
+            params![name, stamp, id],
+        )?;
+        transaction.commit()?;
+        Ok(true)
+    }
+
     /// Record a checkpoint after the latest message and return its watermark.
     ///
     /// Re-using a label moves that checkpoint forward to the current end of the
@@ -1604,7 +1790,7 @@ mod image_tests {
     use super::*;
     use tempfile::TempDir;
 
-    fn png(width: u32, height: u32) -> Image {
+    pub(crate) fn png(width: u32, height: u32) -> Image {
         let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
         bytes.extend_from_slice(&13u32.to_be_bytes());
         bytes.extend_from_slice(b"IHDR");
@@ -1841,5 +2027,85 @@ mod edit_tests {
         let forked = store.fork(&session).expect("fork");
         assert_eq!(store.edits(&forked).expect("edits").len(), 1);
         assert_eq!(store.edits(&session).expect("edits").len(), 1);
+    }
+
+    #[test]
+    fn a_draft_keeps_its_caret_and_images_across_reopen() {
+        let temp = TempDir::new().expect("temp");
+        let path = temp.path().join("sessions.db");
+        let store = SessionStore::open(&path).expect("store");
+        let cwd = temp.path().join("project");
+        std::fs::create_dir_all(&cwd).expect("cwd");
+        let image = super::image_tests::png(2, 1);
+        let id = store
+            .park_draft(&cwd, "shorter error", "keep this", 4, &[image])
+            .expect("park");
+        let drafts = store.drafts(&cwd).expect("drafts");
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].name, "shorter error");
+        assert_eq!(drafts[0].cursor, 4);
+        assert_eq!(drafts[0].images.len(), 1);
+
+        drop(store);
+        let store = SessionStore::open(&path).expect("reopen");
+        let drafts = store.drafts(&cwd).expect("drafts");
+        assert_eq!(drafts[0].id, id);
+        assert_eq!(drafts[0].text, "keep this");
+        assert!(store.remove_draft(id).expect("remove"));
+        assert!(store.drafts(&cwd).expect("drafts").is_empty());
+        assert!(!store.remove_draft(id).expect("remove again"));
+    }
+
+    #[test]
+    fn parking_the_same_name_replaces_the_older_draft() {
+        let temp = TempDir::new().expect("temp");
+        let (store, _session) = store(&temp);
+        let cwd = temp.path().join("project");
+        let first = store.park_draft(&cwd, "idea", "one", 0, &[]).expect("park");
+        let second = store.park_draft(&cwd, "idea", "two", 3, &[]).expect("park");
+        assert_eq!(first, second);
+        let drafts = store.drafts(&cwd).expect("drafts");
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].text, "two");
+    }
+
+    #[test]
+    fn renaming_takes_the_name_and_replaces_its_older_holder() {
+        let temp = TempDir::new().expect("temp");
+        let (store, _session) = store(&temp);
+        let cwd = temp.path().join("project");
+        let first = store.park_draft(&cwd, "idea", "one", 2, &[]).expect("park");
+        store
+            .park_draft(&cwd, "other", "two", 0, &[])
+            .expect("park");
+        assert!(store.rename_draft(first, "renamed").expect("rename"));
+        let drafts = store.drafts(&cwd).expect("drafts");
+        assert_eq!(drafts.len(), 2);
+        assert!(drafts.iter().any(|draft| draft.name == "renamed"));
+        assert!(
+            store
+                .rename_draft(first, "other")
+                .expect("rename onto other")
+        );
+        let drafts = store.drafts(&cwd).expect("drafts");
+        assert_eq!(drafts.len(), 1, "the name is the key");
+        assert_eq!(drafts[0].id, first);
+        assert_eq!(drafts[0].name, "other");
+        assert_eq!(drafts[0].text, "one", "the renamed draft keeps its text");
+    }
+
+    #[test]
+    fn drafts_are_scoped_to_their_workspace() {
+        let temp = TempDir::new().expect("temp");
+        let (store, _session) = store(&temp);
+        store
+            .park_draft(&temp.path().join("a"), "idea", "a", 0, &[])
+            .expect("park a");
+        store
+            .park_draft(&temp.path().join("b"), "idea", "b", 0, &[])
+            .expect("park b");
+        let a = store.drafts(&temp.path().join("a")).expect("a");
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].text, "a");
     }
 }

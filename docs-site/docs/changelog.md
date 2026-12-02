@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 05fbe87467b75fe4310d2034fa33c7f7698985a3a69b3737a39f9d9e80c9f0d9
+  source-sha256: 5adc1c44973abce237129e4d2c5df512a8a55dcaad4205c505ee35cf0147f204
 -->
 # Changelog
 
@@ -15,6 +15,10 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Draft shelf. `/park` files the composer under a name and `/drafts` lists the
+  drafts parked for this workspace. A recalled draft keeps its caret and
+  images, `Ctrl+R` renames a row, `Delete` removes it, and the shelf survives a
+  restart without leaking into another workspace.
 - Settings page. `/settings` now has appearance, effects and a read-only keys
   category, laid out as a rail on wide terminals and a header row on narrow
   ones. The keys category lists every action with its effective chord and

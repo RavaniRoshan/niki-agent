@@ -25,9 +25,10 @@ use niki_skills::SkillCatalog;
 use niki_tools::{AskRequest, CommandOutcome, ProcessInfo, Processes, StopOutcome};
 use niki_tui::{Action, Keymap, chord_label};
 use niki_tui_modals::{
-    ApprovalModal, ConnectModal, ConnectRequest, HelpOverlay, Modal, ModelPicker, Outcome,
-    PaletteEntry, PaletteKind, PaletteModal, QuestionModal, QuestionReply, Setting, SettingsModal,
-    SettingsState, StatusCard, StatusField, ThreadEntry, ThreadPicker, TrustModal, describe,
+    ApprovalModal, ConnectModal, ConnectRequest, DraftEntry, DraftPicker, HelpOverlay, Modal,
+    ModelPicker, Outcome, PaletteEntry, PaletteKind, PaletteModal, QuestionModal, QuestionReply,
+    Setting, SettingsModal, SettingsState, StatusCard, StatusField, ThreadEntry, ThreadPicker,
+    TrustModal, describe,
 };
 use niki_tui_themes::{Effects, GlyphMode, Motion, NIKI, PALETTES, Palette, next_palette, palette};
 
@@ -1733,6 +1734,156 @@ impl App {
         self.modal = Some(Modal::Threads(ThreadPicker::new(entries)));
     }
 
+    /// `/park [name]`: keep the composer on the draft shelf.
+    ///
+    /// The name defaults to the first line, shortened to fit a row. Parking
+    /// writes only to the local store, so it is safe during a running turn and
+    /// never sends anything. The text and images are passed in because the
+    /// command line has already cleared the composer by the time it dispatches.
+    pub fn park_draft(&mut self, name: Option<&str>, text: &str, cursor: usize, images: &[Image]) {
+        let Some(store) = &self.sessions else {
+            self.transcript
+                .push_notice("no session store is open; the draft was not parked");
+            return;
+        };
+        if text.trim().is_empty() && images.is_empty() {
+            self.transcript
+                .push_notice("nothing to park: the composer is empty");
+            return;
+        }
+        let name = name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| draft_name(text));
+        match store.park_draft(Path::new(&self.status.cwd), &name, text, cursor, images) {
+            Ok(_) => {
+                self.transcript.push_notice(format!(
+                    "parked `{name}` with {} image(s); /drafts recalls it",
+                    images.len()
+                ));
+            }
+            Err(error) => self
+                .transcript
+                .push_notice(format!("could not park `{name}`: {error}")),
+        }
+    }
+
+    /// `/drafts`: list the parked drafts for this workspace.
+    pub fn open_drafts(&mut self) {
+        let Some(store) = &self.sessions else {
+            self.transcript
+                .push_notice("no session store is open; drafts are unavailable");
+            return;
+        };
+        let drafts = match store.drafts(Path::new(&self.status.cwd)) {
+            Ok(drafts) => drafts,
+            Err(error) => {
+                self.transcript
+                    .push_notice(format!("could not list the drafts: {error}"));
+                return;
+            }
+        };
+        if drafts.is_empty() {
+            self.transcript
+                .push_notice("no drafts are parked yet; /park saves the composer");
+            return;
+        }
+        let entries = drafts
+            .iter()
+            .map(|draft| DraftEntry::new(draft.id, &draft.name, &draft.text, draft.images.len()))
+            .collect();
+        self.modal = Some(Modal::Drafts(DraftPicker::new(entries)));
+    }
+
+    /// Recall a parked draft: text, caret and the images it still has.
+    fn recall_draft(&mut self, id: i64) {
+        self.modal = None;
+        let Some(store) = &self.sessions else {
+            return;
+        };
+        let record = match store.draft(id) {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                self.transcript.push_notice("that draft is no longer saved");
+                return;
+            }
+            Err(error) => {
+                self.transcript
+                    .push_notice(format!("could not read the draft: {error}"));
+                return;
+            }
+        };
+        self.composer.restore_draft(&record.text, record.cursor);
+        self.images.clear();
+        self.attach_serial = 0;
+        if let Some(dir) = store.media_dir() {
+            for saved in &record.images {
+                if let Some(image) = SessionStore::image(&dir, saved) {
+                    self.attach_serial += 1;
+                    let number = self.attach_serial;
+                    self.images.push(Attached { number, image });
+                }
+            }
+        }
+        let missing = record.images.len().saturating_sub(self.images.len());
+        self.transcript.push_notice(if missing == 0 {
+            format!(
+                "recalled `{}`; ctrl+z restores the previous draft",
+                record.name
+            )
+        } else {
+            format!(
+                "recalled `{}` with {missing} missing image(s); ctrl+z restores the previous draft",
+                record.name
+            )
+        });
+    }
+
+    /// Rename one parked draft and reopen the shelf on the new label.
+    fn rename_draft(&mut self, id: i64, name: &str) {
+        let Some(store) = &self.sessions else {
+            return;
+        };
+        match store.rename_draft(id, name) {
+            Ok(true) => {
+                self.transcript.push_notice(format!("renamed to `{name}`"));
+                self.open_drafts();
+            }
+            Ok(false) => {
+                self.modal = None;
+                self.transcript.push_notice("that draft is no longer saved");
+            }
+            Err(error) => {
+                self.modal = None;
+                self.transcript
+                    .push_notice(format!("could not rename the draft: {error}"));
+            }
+        }
+    }
+
+    /// Remove one parked draft and reopen the shelf on what is left.
+    fn delete_draft(&mut self, id: i64) {
+        let Some(store) = &self.sessions else {
+            return;
+        };
+        match store.remove_draft(id) {
+            Ok(true) => {
+                self.transcript.push_notice("draft removed");
+                self.open_drafts();
+            }
+            Ok(false) => {
+                self.modal = None;
+                self.transcript.push_notice("that draft is no longer saved");
+            }
+            Err(error) => {
+                self.modal = None;
+                self.transcript
+                    .push_notice(format!("could not remove the draft: {error}"));
+            }
+        }
+    }
+
     /// Open or close the workspace layout.
     ///
     /// Opening caches the live sessions the rail lists and puts the conversation
@@ -2763,6 +2914,18 @@ impl App {
                 self.modal = None;
                 self.resume(Some(&id))
             }
+            Outcome::Draft(id) => {
+                self.recall_draft(id);
+                None
+            }
+            Outcome::DeleteDraft(id) => {
+                self.delete_draft(id);
+                None
+            }
+            Outcome::Rename(id, name) => {
+                self.rename_draft(id, &name);
+                None
+            }
             Outcome::Trust => {
                 self.modal = None;
                 self.grant_trust()
@@ -3689,6 +3852,16 @@ impl App {
     }
 
     fn slash(&mut self, text: &str) -> Option<Command> {
+        let parked = if matches!(niki_commands::parse(text), Ok(SlashCommand::Park(_))) {
+            let images: Vec<Image> = self.images.iter().map(|held| held.image.clone()).collect();
+            Some((
+                self.composer.text().to_owned(),
+                self.composer.cursor(),
+                images,
+            ))
+        } else {
+            None
+        };
         self.composer.clear();
         let command = match niki_commands::parse(text) {
             Ok(command) => {
@@ -4028,6 +4201,15 @@ impl App {
             }
             SlashCommand::Tour => {
                 self.show_tour();
+                None
+            }
+            SlashCommand::Park(name) => {
+                let (text, cursor, images) = parked.unwrap_or_default();
+                self.park_draft(name.as_deref(), &text, cursor, &images);
+                None
+            }
+            SlashCommand::Drafts => {
+                self.open_drafts();
                 None
             }
             SlashCommand::WhatsNew => {
@@ -5329,6 +5511,20 @@ fn diff_theme(palette: &Palette) -> DiffTheme {
 /// The worker is started once with one root, so a session under a different
 /// root cannot be resumed in this process; the rail says so instead of
 /// pretending it switched.
+/// A shelf name from the draft's first line, short enough for one row.
+fn draft_name(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("untitled draft");
+    let mut name: String = line.chars().take(40).collect();
+    if line.chars().count() > 40 {
+        name.push('…');
+    }
+    name
+}
+
 fn same_root(left: &str, right: &str) -> bool {
     let canon = |path: &str| {
         Path::new(path)
@@ -5400,6 +5596,126 @@ mod tests {
             mode: Mode::Manual,
             cwd: PathBuf::from("/work"),
         })
+    }
+
+    #[test]
+    fn park_keeps_the_composer_and_recall_restores_it() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        type_text(&mut app, "keep this\nand this");
+        app.slash("/park shorter error");
+
+        let drafts = app
+            .sessions
+            .as_ref()
+            .expect("store")
+            .drafts(&root)
+            .expect("drafts");
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].name, "shorter error");
+        assert_eq!(drafts[0].text, "keep this\nand this");
+        assert_eq!(drafts[0].cursor, 18, "the caret is where it was parked");
+
+        app.composer.clear();
+        app.slash("/drafts");
+        assert!(matches!(app.modal, Some(Modal::Drafts(_))));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.composer.text(), "keep this\nand this");
+        assert_eq!(app.composer.cursor(), 18);
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn parking_the_same_name_replaces_the_old_row_and_d_removes_it() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        type_text(&mut app, "one");
+        app.slash("/park idea");
+        app.composer.clear();
+        type_text(&mut app, "two");
+        app.slash("/park idea");
+        let drafts = app
+            .sessions
+            .as_ref()
+            .expect("store")
+            .drafts(&root)
+            .expect("drafts");
+        assert_eq!(drafts.len(), 1, "the name is the key");
+        assert_eq!(drafts[0].text, "two");
+
+        app.slash("/drafts");
+        press(&mut app, KeyCode::Delete);
+        assert!(
+            app.sessions
+                .as_ref()
+                .expect("store")
+                .drafts(&root)
+                .expect("drafts")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn ctrl_r_in_the_shelf_renames_the_parked_draft() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        type_text(&mut app, "one");
+        app.slash("/park idea");
+        app.slash("/drafts");
+        press_ctrl(&mut app, 'r');
+        for _ in 0.."idea".len() {
+            press(&mut app, KeyCode::Backspace);
+        }
+        type_text(&mut app, "short");
+        press(&mut app, KeyCode::Enter);
+        let drafts = app
+            .sessions
+            .as_ref()
+            .expect("store")
+            .drafts(&root)
+            .expect("drafts");
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].name, "short");
+        assert_eq!(drafts[0].text, "one");
+    }
+
+    #[test]
+    fn parking_an_empty_composer_writes_nothing() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        app.slash("/park nothing");
+        assert!(
+            app.sessions
+                .as_ref()
+                .expect("store")
+                .drafts(&root)
+                .expect("drafts")
+                .is_empty()
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: fc8f151cfad5652e3467eee291a294897a39a2318a63136017aba50c12a5972f
+  source-sha256: 9ade5a78a19e494e434d45daac889229a9e09604e24325a4c31fbbe7740b0d8c
 -->
 # Niki Agent — the interface
 
@@ -391,6 +391,21 @@ turn waits for an answer the title leads with a `●`/`○` marker that blinks e
 half second, so an unfocused terminal still says it needs you. ASCII mode uses
 ` - ` and `*`/`o`. Control characters are stripped from the project name, so a
 path cannot inject a terminal escape. The title is cleared when the app leaves.
+
+## The draft shelf
+
+A draft that is nearly ready should survive the interruption that replaces it
+with something else. `/park` files the composer under a name — the first line
+when none is given — and `/drafts` lists what this workspace has filed.
+
+Run both from the command palette (`Ctrl+P`) while the composer holds the text;
+typing `/park` into a non-empty composer appends it to the prompt instead. The
+shelf is per workspace: another project's drafts do not appear, and the rows
+survive a restart. A row shows the name, the first line and how many images it
+carries. `Enter` puts the draft back with its caret where it was parked and
+re-attaches its images, `Ctrl+R` renames the highlighted row, `Delete` removes
+it, and typing filters. Recall is a composer change, not a send: nothing reaches
+the model until the person presses Enter themselves.
 
 ## Settings
 
