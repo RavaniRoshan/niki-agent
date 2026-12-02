@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 1bc5157e5055d595e913d5aeb37b983af9237dd0cf1e865b43258e4116b17810
+  source-sha256: 4f76d61d0cd7d99089e0c874c69d300c9f291915d49138cce9cdd5600e976b2a
 -->
 # Niki Agent — the interface
 
@@ -127,6 +127,13 @@ draft at the caret, and `F10` lets the inspector fill the body. A pinned
 inspector stays on its row while new output arrives, so a review is never
 pulled away by the next event; nothing in the workspace writes to the
 composer except `F9`, and a resize changes only the panes, never the draft.
+
+`Enter` with an empty composer while the inspector is focused opens a short
+action sheet for what is under the cursor: attach the row, hunk or check, pin
+it, maximize the pane, switch to another inspector, or go `Back`. The rows
+carry the same effective chords and the same disabled reasons as the command
+palette, so the sheet can be searched by ordinary vocabulary. Opening or
+closing it writes nothing; only choosing the attach action reaches the draft.
 
 On the `Sessions` rail, `Enter` opens the selected session when it shares this
 process's root and restores its draft, selection, pin, scroll and inspected

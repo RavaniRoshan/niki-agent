@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 5adc1c44973abce237129e4d2c5df512a8a55dcaad4205c505ee35cf0147f204
+  source-sha256: 5424410481aff703420e648fddde6a402324f59318bf639f1f47cd2e523251d5
 -->
 # Changelog
 
@@ -15,6 +15,11 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Context actions. `Enter` on a focused workspace inspector with an empty
+  composer opens a short action sheet for the selected row, hunk or check:
+  attach it to the draft, pin it, maximize the pane, switch inspectors or go
+  back. The rows carry the live chords and the reason an action cannot run;
+  opening or closing the sheet leaves the draft and the selection untouched.
 - Draft shelf. `/park` files the composer under a name and `/drafts` lists the
   drafts parked for this workspace. A recalled draft keeps its caret and
   images, `Ctrl+R` renames a row, `Delete` removes it, and the shelf survives a

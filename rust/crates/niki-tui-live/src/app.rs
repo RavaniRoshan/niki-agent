@@ -1079,6 +1079,12 @@ impl App {
             if let Some(chord) = chord(Action::FocusNext) {
                 items.push((chord, "focus"));
             }
+            if self.workspace.focus == Pane::Inspector
+                && self.workspace.inspector_open
+                && self.composer.is_empty()
+            {
+                items.push(("enter".to_owned(), "actions"));
+            }
         }
         if let Some(chord) = chord(Action::Transcript) {
             items.push((chord, "transcript"));
@@ -2524,6 +2530,50 @@ impl App {
         self.modal = Some(Modal::Palette(PaletteModal::new(entries)));
     }
 
+    /// Open the actions that apply to the evidence under the inspector.
+    ///
+    /// This is the palette again, over a context-sized list: the same ranking,
+    /// the same live chords and the same disabled reasons. It exists so Enter
+    /// on a row, a hunk or a check does something useful, and so that action
+    /// stays one keystroke away when the chord is forgotten. Opening or closing
+    /// the sheet never touches the draft or the selection; only choosing the
+    /// attach action writes to the composer.
+    pub fn open_context_actions(&mut self) {
+        let actions: &[Action] = match self.workspace.inspector {
+            Inspector::Row => &[
+                Action::AttachEvidence,
+                Action::Pin,
+                Action::Maximize,
+                Action::Changes,
+                Action::Checks,
+                Action::Processes,
+                Action::Back,
+            ],
+            Inspector::Changes => &[
+                Action::AttachEvidence,
+                Action::Pin,
+                Action::Scope,
+                Action::Maximize,
+                Action::Checks,
+            ],
+            Inspector::Checks => &[Action::AttachEvidence, Action::Processes, Action::Back],
+            Inspector::Processes => &[Action::StopProcess, Action::Checks, Action::Back],
+        };
+        let entries = actions
+            .iter()
+            .copied()
+            .map(|action| PaletteEntry {
+                kind: PaletteKind::Action,
+                key: action.as_str().to_owned(),
+                label: context_label(self.workspace.inspector, action).to_owned(),
+                detail: describe(action).to_owned(),
+                chord: self.keymap.binding_for(action).map(chord_label),
+                disabled: self.palette_disabled(action),
+            })
+            .collect();
+        self.modal = Some(Modal::Palette(PaletteModal::new(entries)));
+    }
+
     /// Why a workspace action cannot run yet, when it cannot.
     fn palette_disabled(&self, action: Action) -> Option<String> {
         let needs_workspace = matches!(
@@ -2552,6 +2602,12 @@ impl App {
                 return Some("no change view collected".to_owned());
             }
             return None;
+        }
+        if self.workspace.inspector == Inspector::Checks
+            && action == Action::AttachEvidence
+            && self.checks.is_empty()
+        {
+            return Some("no checks recorded yet".to_owned());
         }
         let needs_row = matches!(action, Action::Inspect | Action::Pin);
         if needs_row && self.workspace.selected.is_none() {
@@ -3257,6 +3313,16 @@ impl App {
             && self.workspace.focus == Pane::Rail
         {
             return self.activate_rail();
+        }
+        if modifiers.is_empty()
+            && self.composer.is_empty()
+            && self.completion.is_none()
+            && self.workspace.open
+            && self.workspace.inspector_open
+            && self.workspace.focus == Pane::Inspector
+        {
+            self.open_context_actions();
+            return None;
         }
         if modifiers.intersects(KeyModifiers::ALT | KeyModifiers::CONTROL) {
             if self.status.turn.is_busy() {
@@ -5527,6 +5593,26 @@ fn draft_name(text: &str) -> String {
     name
 }
 
+/// What an action is called when it is offered beside the evidence it acts on.
+///
+/// The key stays the action's `[keys]` name so ordinary vocabulary finds it;
+/// only the label carries the context, because "attach evidence" says less than
+/// "put this row in the draft" when the row is already under the cursor.
+fn context_label(inspector: Inspector, action: Action) -> &'static str {
+    match (inspector, action) {
+        (Inspector::Row, Action::AttachEvidence) => "put this row in the draft",
+        (Inspector::Changes, Action::AttachEvidence) => "ask about these lines",
+        (Inspector::Checks, Action::AttachEvidence) => "use this output in prompt",
+        (Inspector::Row, Action::Pin) => "pin this row",
+        (Inspector::Changes, Action::Pin) => "pin this hunk",
+        (Inspector::Row, Action::Back) => "back to the conversation",
+        (Inspector::Checks, Action::Back) | (Inspector::Processes, Action::Back) => {
+            "back to the conversation"
+        }
+        _ => action.as_str(),
+    }
+}
+
 fn same_root(left: &str, right: &str) -> bool {
     let canon = |path: &str| {
         Path::new(path)
@@ -7085,6 +7171,133 @@ mod tests {
             app.composer.text()
         );
         assert!(app.composer.text().contains("the test now passes"));
+    }
+
+    fn context_entries(app: &App) -> Vec<PaletteEntry> {
+        let Some(Modal::Palette(palette)) = app.modal.as_ref() else {
+            panic!("the context sheet is open");
+        };
+        palette
+            .matches()
+            .into_iter()
+            .map(|(entry, _)| entry.clone())
+            .collect()
+    }
+
+    #[test]
+    fn enter_on_the_inspector_offers_the_actions_for_the_selected_row() {
+        let mut app = app();
+        app.transcript.push_user("fix the test".to_owned());
+        app.apply(AgentEvent::Text("the test now passes".to_owned()));
+        stroke(&mut app, KeyCode::F(5));
+        stroke(&mut app, KeyCode::F(7));
+        assert_eq!(app.workspace().focus, Pane::Inspector);
+        assert!(
+            app.hints(160).contains("enter actions"),
+            "the footer names the sheet: {}",
+            app.hints(160)
+        );
+
+        stroke(&mut app, KeyCode::Enter);
+        let entries = context_entries(&app);
+        let attach = entries
+            .iter()
+            .find(|entry| entry.key == "attach")
+            .expect("the attach action");
+        assert_eq!(attach.label, "put this row in the draft");
+        assert_eq!(attach.chord.as_deref(), Some("f9"));
+        assert!(attach.disabled.is_none());
+        let pin = entries
+            .iter()
+            .find(|entry| entry.key == "pin")
+            .expect("the pin action");
+        assert_eq!(pin.label, "pin this row");
+        assert_eq!(pin.chord.as_deref(), Some("f8"));
+        assert!(
+            entries.iter().all(|entry| entry.key != "workspace"),
+            "the sheet holds the actions for the row, not the whole registry"
+        );
+        assert_eq!(app.composer.text(), "", "opening writes nothing");
+
+        stroke(&mut app, KeyCode::Esc);
+        assert!(app.modal.is_none(), "escape closes the sheet");
+        assert_eq!(app.composer.text(), "", "closing leaves the draft alone");
+        assert_eq!(
+            app.workspace().selected,
+            Some(1),
+            "and the cursor stays put"
+        );
+    }
+
+    #[test]
+    fn choosing_attach_in_the_context_sheet_writes_the_same_reference_as_f9() {
+        let mut app = app();
+        app.transcript.push_user("fix the test".to_owned());
+        app.apply(AgentEvent::Text("the test now passes".to_owned()));
+        stroke(&mut app, KeyCode::F(5));
+        stroke(&mut app, KeyCode::F(7));
+
+        stroke(&mut app, KeyCode::Enter);
+        stroke(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none(), "choosing a row closes the sheet");
+        assert!(
+            app.composer.text().starts_with("[row 1 · answer]"),
+            "{}",
+            app.composer.text()
+        );
+        assert!(app.composer.text().contains("the test now passes"));
+    }
+
+    #[test]
+    fn the_checks_sheet_explains_an_empty_list_and_enter_does_nothing() {
+        let mut app = app();
+        stroke(&mut app, KeyCode::F(11));
+        assert_eq!(app.workspace().inspector, Inspector::Checks);
+
+        stroke(&mut app, KeyCode::Enter);
+        let entries = context_entries(&app);
+        let attach = entries
+            .iter()
+            .find(|entry| entry.key == "attach")
+            .expect("the attach action");
+        assert_eq!(attach.label, "use this output in prompt");
+        assert_eq!(
+            attach.disabled.as_deref(),
+            Some("no checks recorded yet"),
+            "an empty list is a reason, not a silent no-op"
+        );
+
+        stroke(&mut app, KeyCode::Enter);
+        assert!(
+            app.modal.is_some(),
+            "enter on a disabled row leaves the sheet open"
+        );
+        assert_eq!(app.composer.text(), "");
+    }
+
+    #[test]
+    fn the_change_sheet_speaks_about_hunks_and_offers_the_scope_switch() {
+        let mut app = app();
+        stroke(&mut app, KeyCode::F(4));
+        let _ = app.wait_for_diff(Duration::from_secs(5));
+        stroke(&mut app, KeyCode::Enter);
+
+        let entries = context_entries(&app);
+        let attach = entries
+            .iter()
+            .find(|entry| entry.key == "attach")
+            .expect("the attach action");
+        assert_eq!(attach.label, "ask about these lines");
+        let pin = entries
+            .iter()
+            .find(|entry| entry.key == "pin")
+            .expect("the pin action");
+        assert_eq!(pin.label, "pin this hunk");
+        let scope = entries
+            .iter()
+            .find(|entry| entry.key == "scope")
+            .expect("the scope action");
+        assert!(scope.disabled.is_none(), "the change view is collected");
     }
 
     #[test]

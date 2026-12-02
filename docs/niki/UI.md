@@ -123,6 +123,13 @@ inspector stays on its row while new output arrives, so a review is never
 pulled away by the next event; nothing in the workspace writes to the
 composer except `F9`, and a resize changes only the panes, never the draft.
 
+`Enter` with an empty composer while the inspector is focused opens a short
+action sheet for what is under the cursor: attach the row, hunk or check, pin
+it, maximize the pane, switch to another inspector, or go `Back`. The rows
+carry the same effective chords and the same disabled reasons as the command
+palette, so the sheet can be searched by ordinary vocabulary. Opening or
+closing it writes nothing; only choosing the attach action reaches the draft.
+
 On the `Sessions` rail, `Enter` opens the selected session when it shares this
 process's root and restores its draft, selection, pin, scroll and inspected
 pane; a row under another root names that root and the `niki --root <path>`

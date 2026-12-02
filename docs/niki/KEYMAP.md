@@ -11,7 +11,7 @@ These apply when no dialog is open.
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Send the prompt. While a turn runs, queue it for when that turn ends. |
+| `Enter` | Send the prompt. While a turn runs, queue it for when that turn ends. With the workspace inspector focused and an empty composer, open the actions for the selected row, hunk or check. |
 | `Alt+Enter` | Insert a newline. While a turn runs, steer that turn with the draft instead. |
 | `Ctrl+Enter` | Steer the running turn, when the terminal reports the chord. |
 | `Shift+Enter` | Insert a newline instead of sending. |
@@ -87,7 +87,7 @@ keys: "f2": unknown action `teleport`
 
 | Key | What it does |
 | --- | --- |
-| `Enter` | Send the prompt. While a turn runs, queue it for when that turn ends. |
+| `Enter` | Send the prompt. While a turn runs, queue it for when that turn ends. With the workspace inspector focused and the composer empty, open the actions for the selected row, hunk or check. |
 | `Alt+Enter` | Insert a newline. While a turn runs, steer that turn with the draft instead. |
 | `Ctrl+Enter` | Steer the running turn, when the terminal reports the chord. |
 | `Shift+Enter` | Insert a newline. |

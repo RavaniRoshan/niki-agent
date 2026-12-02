@@ -10,6 +10,11 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Context actions. `Enter` on a focused workspace inspector with an empty
+  composer opens a short action sheet for the selected row, hunk or check:
+  attach it to the draft, pin it, maximize the pane, switch inspectors or go
+  back. The rows carry the live chords and the reason an action cannot run;
+  opening or closing the sheet leaves the draft and the selection untouched.
 - Draft shelf. `/park` files the composer under a name and `/drafts` lists the
   drafts parked for this workspace. A recalled draft keeps its caret and
   images, `Ctrl+R` renames a row, `Delete` removes it, and the shelf survives a

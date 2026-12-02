@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/KEYMAP.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: fd5454bc766a9683b8f5a1fb0cfb9a6f00b38b6223b13d981e6fca1135ce91e8
+  source-sha256: 6a8a3c9359ede9f5e5e96e5cc52b9e8a4c298c9c7cf1e1a7a0e52585256ee345
 -->
 # Niki Agent -- Keymap
 
@@ -16,7 +16,7 @@ These apply when no dialog is open.
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Send the prompt. While a turn runs, queue it for when that turn ends. |
+| `Enter` | Send the prompt. While a turn runs, queue it for when that turn ends. With the workspace inspector focused and an empty composer, open the actions for the selected row, hunk or check. |
 | `Alt+Enter` | Insert a newline. While a turn runs, steer that turn with the draft instead. |
 | `Ctrl+Enter` | Steer the running turn, when the terminal reports the chord. |
 | `Shift+Enter` | Insert a newline instead of sending. |
@@ -92,7 +92,7 @@ keys: "f2": unknown action `teleport`
 
 | Key | What it does |
 | --- | --- |
-| `Enter` | Send the prompt. While a turn runs, queue it for when that turn ends. |
+| `Enter` | Send the prompt. While a turn runs, queue it for when that turn ends. With the workspace inspector focused and the composer empty, open the actions for the selected row, hunk or check. |
 | `Alt+Enter` | Insert a newline. While a turn runs, steer that turn with the draft instead. |
 | `Ctrl+Enter` | Steer the running turn, when the terminal reports the chord. |
 | `Shift+Enter` | Insert a newline. |
