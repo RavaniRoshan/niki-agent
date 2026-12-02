@@ -4232,6 +4232,7 @@ impl App {
             "4. Alt+Enter steers the running turn with what is attached; Enter queues it for the next",
             "5. F11 checks, F12 processes, Ctrl+X stops the selected one. Esc closes overlays",
             "more: /resume reopens a session, /review exports a summary, /preview inspects a local page",
+            "nearly-ready text waits at /park (or Ctrl+P -> park); /drafts brings it back with its caret",
         ] {
             self.transcript.push_notice(line);
         }
