@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 5424410481aff703420e648fddde6a402324f59318bf639f1f47cd2e523251d5
+  source-sha256: eec1cf52e6b67ef600792dc75529f20a5c9bc05ada0a0b47ff830a9c52e0900f
 -->
 # Changelog
 
@@ -15,6 +15,11 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Prompt receipt. `/receipt` lists what the draft will send — each tracked
+  reference, each image with its size and format, the pinned revision and a
+  rough local token estimate. `d` removes the selected item; an edited
+  reference is refused rather than half-deleted, and provider-managed context
+  is named as not shown.
 - Context actions. `Enter` on a focused workspace inspector with an empty
   composer opens a short action sheet for the selected row, hunk or check:
   attach it to the draft, pin it, maximize the pane, switch inspectors or go

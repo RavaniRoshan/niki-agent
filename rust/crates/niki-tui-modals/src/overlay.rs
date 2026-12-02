@@ -9,6 +9,7 @@ use crate::help::HelpOverlay;
 use crate::model::ModelPicker;
 use crate::palette::PaletteModal;
 use crate::question::{QuestionModal, QuestionRow};
+use crate::receipt::ReceiptModal;
 use crate::settings::{Category, SettingsModal};
 use crate::status::StatusCard;
 use crate::threads::ThreadPicker;
@@ -908,6 +909,91 @@ pub(crate) fn palette(
     )));
     let height = u16::try_from(lines.len()).unwrap_or(u16::MAX) + 2;
     render(frame, area, "Commands", lines, palette, glyphs, height);
+}
+
+/// What the draft will send: the facts, each attached item, and the selected
+/// item's first lines. `d` removes the selected item and the sheet reopens on
+/// what is left.
+pub(crate) fn receipt(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &ReceiptModal,
+    palette: &Palette,
+    glyphs: GlyphMode,
+) {
+    let width = usize::from(area.width.min(MAX_WIDTH).saturating_sub(2));
+    let mut lines: Vec<Line> = Vec::new();
+    for fact in modal.facts() {
+        lines.push(Line::from(Span::styled(
+            ellipsize(fact, width),
+            palette.muted_style(),
+        )));
+    }
+    lines.push(Line::default());
+    if modal.items().is_empty() {
+        lines.push(Line::from(Span::styled(
+            "nothing is attached; the typed words are the whole request",
+            palette.body_style(),
+        )));
+    }
+    for index in modal.window() {
+        let item = &modal.items()[index];
+        let chosen = index == modal.selected();
+        let mut spans = vec![Span::styled(
+            format!("{}{}", if chosen { "> " } else { "  " }, item.label),
+            if chosen {
+                palette.accent_style()
+            } else {
+                palette.body_style()
+            },
+        )];
+        if !item.detail.is_empty() {
+            spans.push(Span::styled(
+                format!("  {}", item.detail),
+                palette.muted_style(),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+    lines.push(Line::default());
+    if let Some(item) = modal.selected_item() {
+        if item.preview.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "(no preview)",
+                palette.muted_style(),
+            )));
+        }
+        for line in modal.preview() {
+            lines.push(Line::from(Span::styled(
+                ellipsize(&line, width),
+                palette.body_style(),
+            )));
+        }
+        if item.preview.len() > crate::receipt::PREVIEW_ROWS {
+            lines.push(Line::from(Span::styled(
+                "page down reads the rest",
+                palette.muted_style(),
+            )));
+        }
+    }
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled(
+        ellipsize(
+            "d remove | up and down choose | page up and page down read | escape close",
+            width,
+        ),
+        palette.muted_style(),
+    )));
+    let height = u16::try_from(lines.len()).unwrap_or(u16::MAX) + 2;
+    render(
+        frame,
+        area,
+        "Prompt receipt",
+        lines,
+        palette,
+        glyphs,
+        height,
+    );
 }
 
 pub(crate) fn trust(

@@ -310,6 +310,7 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/ps` | List the background shell commands this session started: id, state, how long it has run and the command line. |
 | `/quit` | Leave the app. `/exit` is an alias. |
 | `/recap` | Summarise the conversation so far in a few sentences, written by the model. It is one notice row; nothing is added to the conversation. |
+| `/receipt` | Show what the draft will send, item by item: each reference it still contains, each image, the pinned revision and a rough estimate of the prompt. `d` removes the selected item; run it from `Ctrl+P` so the draft stays in the composer. |
 | `/rename` | Name the current session; with no argument, report the current name. |
 | `/resume` | List saved sessions, or resume one by id or one-based index. |
 | `/settings` | Change the `[ui]` settings: theme, motion, glyphs and the effects. |

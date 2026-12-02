@@ -101,6 +101,8 @@ pub enum SlashCommand {
     WhatsNew,
     /// List the parked drafts and recall one.
     Drafts,
+    /// Show what the draft will send, and remove one attached item.
+    Receipt,
 }
 
 /// A command name and what it does, in words for the help overlay.
@@ -259,6 +261,11 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/recap",
         summary: "Summarise the conversation so far in a few sentences",
+        aliases: &[],
+    },
+    CommandInfo {
+        name: "/receipt",
+        summary: "Show what the draft will send, item by item, and remove one attachment",
         aliases: &[],
     },
     CommandInfo {
@@ -482,6 +489,7 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/resume" => SlashCommand::Resume(argument),
         "/fork" => SlashCommand::Fork(argument),
         "/recap" => SlashCommand::Recap,
+        "/receipt" => SlashCommand::Receipt,
         "/preview" => SlashCommand::Preview(remainder(text)),
         "/ps" => SlashCommand::Ps,
         "/stop" => SlashCommand::Stop(argument),
@@ -555,6 +563,7 @@ mod tests {
             (SlashCommand::Preview(None), "/preview"),
             (SlashCommand::Quit, "/quit"),
             (SlashCommand::Recap, "/recap"),
+            (SlashCommand::Receipt, "/receipt"),
             (SlashCommand::Rename(None), "/rename"),
             (SlashCommand::Image(None), "/image"),
             (SlashCommand::Resume(None), "/resume"),
@@ -607,7 +616,7 @@ mod tests {
     #[test]
     fn the_command_list_and_the_parser_agree() {
         let listed: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(listed.len(), 45);
+        assert_eq!(listed.len(), 46);
         for (index, info) in COMMANDS.iter().enumerate() {
             assert!(parse(info.name).is_ok(), "{} does not parse", info.name);
             assert!(!info.summary.is_empty(), "{} has no summary", info.name);

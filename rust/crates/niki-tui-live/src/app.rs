@@ -27,8 +27,8 @@ use niki_tui::{Action, Keymap, chord_label};
 use niki_tui_modals::{
     ApprovalModal, ConnectModal, ConnectRequest, DraftEntry, DraftPicker, HelpOverlay, Modal,
     ModelPicker, Outcome, PaletteEntry, PaletteKind, PaletteModal, QuestionModal, QuestionReply,
-    Setting, SettingsModal, SettingsState, StatusCard, StatusField, ThreadEntry, ThreadPicker,
-    TrustModal, describe,
+    ReceiptItem, ReceiptModal, ReceiptTarget, Setting, SettingsModal, SettingsState, StatusCard,
+    StatusField, ThreadEntry, ThreadPicker, TrustModal, describe,
 };
 use niki_tui_themes::{Effects, GlyphMode, Motion, NIKI, PALETTES, Palette, next_palette, palette};
 
@@ -345,6 +345,10 @@ pub struct App {
     /// The number the next attachment takes. It never repeats, so deleting a
     /// chip leaves a gap rather than renumbering a surviving one.
     attach_serial: usize,
+    /// References attached in this session, with the exact text each one put
+    /// in the draft. The receipt uses the text to show and remove an item; a
+    /// reference the person edited no longer matches and is left alone.
+    evidence: Vec<Evidence>,
     /// The images the turn in flight was given, kept until the row is stored.
     turn_images: Vec<Image>,
     /// The files the running turn wrote, with the digests its write boundary
@@ -392,6 +396,20 @@ pub struct App {
     preview_screenshot: Option<niki_preview::Screenshot>,
     previous_screenshot: Option<niki_preview::Screenshot>,
     shot_serial: u64,
+}
+
+/// One reference attached to the draft, as the receipt lists it.
+struct Evidence {
+    /// The exact text the attach action inserted, newline included.
+    text: String,
+    /// The header line, for the receipt row.
+    label: String,
+    /// How many lines and characters the reference occupies.
+    lines: usize,
+    chars: usize,
+    /// The edit serial when it was attached, so the receipt can say how old
+    /// the evidence is.
+    revision: u64,
 }
 
 /// One image attached to the draft, under the number its chip shows.
@@ -457,6 +475,7 @@ impl App {
             pastes: Vec::new(),
             images: Vec::new(),
             attach_serial: 0,
+            evidence: Vec::new(),
             turn_images: Vec::new(),
             turn_edits: Vec::new(),
             checks: Vec::new(),
@@ -1823,6 +1842,7 @@ impl App {
         self.composer.restore_draft(&record.text, record.cursor);
         self.images.clear();
         self.attach_serial = 0;
+        self.evidence.clear();
         if let Some(dir) = store.media_dir() {
             for saved in &record.images {
                 if let Some(image) = SessionStore::image(&dir, saved) {
@@ -2265,9 +2285,24 @@ impl App {
             return;
         };
         let reference = attachment_reference(index, row);
-        self.composer.insert_str(&reference);
+        self.attach_text(reference);
+    }
+
+    /// Insert one attached reference and remember it for the receipt.
+    fn attach_text(&mut self, text: String) {
+        let label = text.lines().next().unwrap_or_default().to_owned();
+        let lines = text.lines().count();
+        let chars = text.chars().count();
+        self.composer.insert_str(&text);
         self.history.reset();
         self.refresh_completion();
+        self.evidence.push(Evidence {
+            text,
+            label,
+            lines,
+            chars,
+            revision: self.edit_serial,
+        });
     }
 
     /// Attach the pinned hunk, or the selected one when nothing is pinned.
@@ -2336,9 +2371,87 @@ impl App {
                 change::attachment_text(entry, change)
             }
         };
-        self.composer.insert_str(&reference);
-        self.history.reset();
-        self.refresh_completion();
+        self.attach_text(reference);
+    }
+
+    /// Open the receipt for the draft as it stands.
+    ///
+    /// Only items whose exact text is still in the draft are listed, so an
+    /// edited or deleted reference simply stops appearing. The facts name the
+    /// limits too: token counts are a rough local estimate and provider-managed
+    /// context is not visible here.
+    pub fn open_receipt(&mut self) {
+        let text = self.composer.text().to_owned();
+        let mut items = Vec::new();
+        let mut references = 0;
+        for evidence in &self.evidence {
+            if !text.contains(&evidence.text) {
+                continue;
+            }
+            references += 1;
+            items.push(ReceiptItem {
+                label: evidence.label.clone(),
+                detail: format!(
+                    "{} · {} · edit {}",
+                    plural(evidence.lines, "line"),
+                    plural(evidence.chars, "char"),
+                    evidence.revision
+                ),
+                preview: evidence.text.lines().take(40).map(str::to_owned).collect(),
+                target: ReceiptTarget::Text(evidence.text.clone()),
+            });
+        }
+        let mut images = 0;
+        for attached in &self.images {
+            let chip = image_chip(attached.number, &attached.image.name);
+            if !text.contains(&chip) {
+                continue;
+            }
+            images += 1;
+            let image = &attached.image;
+            items.push(ReceiptItem {
+                label: chip.clone(),
+                detail: format!(
+                    "{}×{} {} · {}",
+                    image.width,
+                    image.height,
+                    image.media_type.extension(),
+                    human_bytes(image.byte_size())
+                ),
+                preview: Vec::new(),
+                target: ReceiptTarget::Image(chip),
+            });
+        }
+        let chars = text.chars().count();
+        let lines = text.lines().count();
+        let mut facts = vec![
+            format!(
+                "next request: {} · {} · about {} tokens (rough local estimate)",
+                plural(lines, "line"),
+                plural(chars, "char"),
+                chars / 4
+            ),
+            format!(
+                "attached: {} · {} (image bytes are sent beside the text)",
+                plural(references, "reference"),
+                plural(images, "image")
+            ),
+        ];
+        let pinned = match self.workspace.anchor.as_ref() {
+            Some(anchor) => {
+                let state = self.changes.as_ref().map_or("not collected", |changes| {
+                    self.workspace.anchor_state(changes).word()
+                });
+                format!("pinned: {} · {state}", anchor.range_label())
+            }
+            None => "pinned: nothing".to_owned(),
+        };
+        facts.push(pinned);
+        facts.push(format!("model: {}", self.status.model));
+        facts.push(
+            "not shown: provider-managed context, tool schemas and the system prompt".to_owned(),
+        );
+        self.modal = Some(Modal::Receipt(ReceiptModal::new(items, facts)));
     }
 
     /// Whether the all-files list is showing with nothing expanded, so there is
@@ -2455,9 +2568,7 @@ impl App {
             return;
         };
         let reference = check.attachment_text(self.edit_serial);
-        self.composer.insert_str(&reference);
-        self.history.reset();
-        self.refresh_completion();
+        self.attach_text(reference);
     }
 
     /// Scroll the checks detail by `delta` lines.
@@ -2995,6 +3106,36 @@ impl App {
                     }
                 }
             }
+            Outcome::ReceiptRemove(target) => {
+                match target {
+                    ReceiptTarget::Text(text) => {
+                        let label = text.lines().next().unwrap_or_default().to_owned();
+                        if self.composer.remove(&text) {
+                            self.evidence.retain(|evidence| evidence.text != text);
+                            self.transcript
+                                .push_notice(format!("removed {label} from the draft"));
+                        } else {
+                            self.transcript.push_notice(
+                                "the reference changed or is gone; edit it in the composer",
+                            );
+                        }
+                    }
+                    ReceiptTarget::Image(chip) => {
+                        if self.composer.remove(&chip) {
+                            self.images.retain(|attached| {
+                                image_chip(attached.number, &attached.image.name) != chip
+                            });
+                            self.transcript
+                                .push_notice(format!("removed {chip} from the draft"));
+                        } else {
+                            self.transcript
+                                .push_notice("the image chip is no longer in the draft");
+                        }
+                    }
+                }
+                self.open_receipt();
+                None
+            }
         }
     }
 
@@ -3447,6 +3588,7 @@ impl App {
         }
         self.history.record(&text);
         let images = self.take_images(&text);
+        self.evidence.clear();
         Some(self.begin_turn(text, images))
     }
 
@@ -3497,6 +3639,7 @@ impl App {
     /// Hold a prompt until the turn in flight ends.
     fn queue(&mut self, text: String) -> Option<Command> {
         self.composer.clear();
+        self.evidence.clear();
         self.history.record(&text);
         self.queued.push_back(text);
         self.scroll.reset();
@@ -3514,6 +3657,7 @@ impl App {
             return None;
         }
         self.composer.clear();
+        self.evidence.clear();
         self.history.reset();
         self.transcript.push_user(text.clone());
         self.scroll.reset();
@@ -3928,6 +4072,12 @@ impl App {
         } else {
             None
         };
+        // `/receipt` is run from the palette over a draft that is still in the
+        // composer. A typed `/receipt` is the whole draft, so there is nothing
+        // to put back; a marker, not an empty string, tells the two apart.
+        let receipt = (matches!(niki_commands::parse(text), Ok(SlashCommand::Receipt))
+            && self.composer.text().trim() != text.trim())
+        .then(|| (self.composer.text().to_owned(), self.composer.cursor()));
         self.composer.clear();
         let command = match niki_commands::parse(text) {
             Ok(command) => {
@@ -4253,6 +4403,13 @@ impl App {
                 self.show_diagnostics();
                 None
             }
+            SlashCommand::Receipt => {
+                if let Some((draft, cursor)) = receipt {
+                    self.composer.restore_draft(&draft, cursor);
+                }
+                self.open_receipt();
+                None
+            }
             SlashCommand::Tools => {
                 self.list_tools();
                 None
@@ -4396,6 +4553,7 @@ impl App {
         self.pastes.clear();
         self.images.clear();
         self.attach_serial = 0;
+        self.evidence.clear();
         self.scroll.reset();
         self.turn_start = None;
         self.queued.clear();
@@ -4500,9 +4658,7 @@ impl App {
             return;
         };
         let outline = preview_outline(capture);
-        self.composer.insert_str(&outline);
-        self.history.reset();
-        self.refresh_completion();
+        self.attach_text(outline);
     }
 
     /// Report one screenshot and keep it for `/preview attach-image` and
@@ -7298,6 +7454,102 @@ mod tests {
             .find(|entry| entry.key == "scope")
             .expect("the scope action");
         assert!(scope.disabled.is_none(), "the change view is collected");
+    }
+
+    #[test]
+    fn the_receipt_lists_the_draft_and_removes_one_reference() {
+        let mut app = app();
+        app.transcript.push_user("fix the test".to_owned());
+        app.apply(AgentEvent::Text("the test now passes".to_owned()));
+        stroke(&mut app, KeyCode::F(5));
+        stroke(&mut app, KeyCode::F(7));
+        stroke(&mut app, KeyCode::F(9));
+        assert!(app.composer.text().starts_with("[row 1"));
+
+        app.slash("/receipt");
+        let Some(Modal::Receipt(receipt)) = app.modal.as_ref() else {
+            panic!("the receipt is open");
+        };
+        assert!(
+            receipt
+                .facts()
+                .iter()
+                .any(|fact| fact.starts_with("next request")),
+            "{:?}",
+            receipt.facts()
+        );
+        assert_eq!(receipt.items().len(), 1);
+        assert!(receipt.items()[0].label.starts_with("[row 1"));
+        assert!(
+            receipt
+                .preview()
+                .iter()
+                .any(|line| line.contains("the test now passes")),
+            "the preview is the bytes the request carries"
+        );
+
+        stroke(&mut app, KeyCode::Char('d'));
+        assert!(
+            matches!(app.modal, Some(Modal::Receipt(_))),
+            "the sheet reopens on what is left"
+        );
+        assert!(app.composer.is_empty(), "the only item was the reference");
+        let Some(Modal::Receipt(receipt)) = app.modal.as_ref() else {
+            panic!("the receipt is still open");
+        };
+        assert!(receipt.items().is_empty());
+        assert!(
+            app.transcript
+                .rows()
+                .iter()
+                .any(|row| row.text.contains("removed [row 1"))
+        );
+    }
+
+    #[test]
+    fn the_receipt_removes_an_image_chip_and_its_bytes() {
+        let mut app = app();
+        let image = Image::from_bytes("shot.png", png(2, 1)).expect("a png header");
+        app.attach(image);
+        assert!(app.composer.text().contains("[image #1: shot.png]"));
+
+        app.slash("/receipt");
+        let Some(Modal::Receipt(receipt)) = app.modal.as_ref() else {
+            panic!("the receipt is open");
+        };
+        assert_eq!(receipt.items().len(), 1);
+        assert_eq!(receipt.items()[0].label, "[image #1: shot.png]");
+        assert!(receipt.items()[0].detail.contains("2×1 png"));
+
+        stroke(&mut app, KeyCode::Char('d'));
+        assert!(app.composer.is_empty());
+        assert!(app.images.is_empty(), "the bytes go with the chip");
+    }
+
+    #[test]
+    fn an_edited_reference_is_not_listed_or_removed() {
+        let mut app = app();
+        app.transcript.push_user("fix the test".to_owned());
+        app.apply(AgentEvent::Text("the test now passes".to_owned()));
+        stroke(&mut app, KeyCode::F(5));
+        stroke(&mut app, KeyCode::F(7));
+        stroke(&mut app, KeyCode::F(9));
+        let edited = app
+            .composer
+            .text()
+            .replace("the test now passes", "I changed this line");
+        app.composer.restore_draft(&edited, edited.chars().count());
+
+        app.slash("/receipt");
+        let Some(Modal::Receipt(receipt)) = app.modal.as_ref() else {
+            panic!("the receipt is open");
+        };
+        assert!(
+            receipt.items().is_empty(),
+            "an edited reference no longer matches its recorded text"
+        );
+        stroke(&mut app, KeyCode::Char('d'));
+        assert_eq!(app.composer.text(), edited, "nothing is half-deleted");
     }
 
     #[test]

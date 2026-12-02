@@ -18,6 +18,7 @@ mod model;
 mod overlay;
 mod palette;
 mod question;
+mod receipt;
 mod settings;
 mod status;
 mod threads;
@@ -30,6 +31,7 @@ pub use help::{HelpOverlay, describe};
 pub use model::{ModelChoice, ModelPicker};
 pub use palette::{PaletteChoice, PaletteEntry, PaletteKind, PaletteModal};
 pub use question::{QuestionModal, QuestionReply, QuestionRow};
+pub use receipt::{ReceiptItem, ReceiptModal, ReceiptTarget};
 pub use settings::{Category, Setting, SettingsModal, SettingsState};
 pub use status::{StatusCard, StatusField};
 pub use threads::{NO_PROMPT, ThreadEntry, ThreadPicker};
@@ -66,6 +68,8 @@ pub enum Modal {
     Drafts(DraftPicker),
     /// Search over the commands and the workspace actions.
     Palette(PaletteModal),
+    /// What the draft will send, item by item.
+    Receipt(ReceiptModal),
 }
 
 /// What a key press did to the modal it reached.
@@ -104,6 +108,8 @@ pub enum Outcome {
     Trust,
     /// The person chose a palette row to run.
     Palette(PaletteChoice),
+    /// The person removed one item from the draft.
+    ReceiptRemove(ReceiptTarget),
 }
 
 impl Modal {
@@ -122,6 +128,7 @@ impl Modal {
             Self::Status(_) => "Status",
             Self::Trust(_) => "Trust this workspace",
             Self::Palette(_) => "Commands",
+            Self::Receipt(_) => "Prompt receipt",
         }
     }
 
@@ -139,6 +146,7 @@ impl Modal {
             Self::Status(modal) => modal.handle_key(key),
             Self::Trust(modal) => modal.handle_key(key),
             Self::Palette(modal) => modal.handle_key(key),
+            Self::Receipt(modal) => modal.handle_key(key),
         }
     }
 
@@ -156,6 +164,7 @@ impl Modal {
             Self::Status(modal) => overlay::status(frame, area, modal, palette, glyphs),
             Self::Trust(modal) => overlay::trust(frame, area, modal, palette, glyphs),
             Self::Palette(modal) => overlay::palette(frame, area, modal, palette, glyphs),
+            Self::Receipt(modal) => overlay::receipt(frame, area, modal, palette, glyphs),
         }
     }
 }

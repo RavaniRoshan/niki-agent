@@ -10,6 +10,11 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Prompt receipt. `/receipt` lists what the draft will send — each tracked
+  reference, each image with its size and format, the pinned revision and a
+  rough local token estimate. `d` removes the selected item; an edited
+  reference is refused rather than half-deleted, and provider-managed context
+  is named as not shown.
 - Context actions. `Enter` on a focused workspace inspector with an empty
   composer opens a short action sheet for the selected row, hunk or check:
   attach it to the draft, pin it, maximize the pane, switch inspectors or go

@@ -417,6 +417,25 @@ re-attaches its images, `Ctrl+R` renames the highlighted row, `Delete` removes
 it, and typing filters. Recall is a composer change, not a send: nothing reaches
 the model until the person presses Enter themselves.
 
+## The prompt receipt
+
+Before sending, `/receipt` shows what the next request will carry. Run it from
+the palette (`Ctrl+P`) while the draft is in the composer; typing `/receipt`
+into a non-empty composer appends it to the prompt instead. The page lists each
+reference still present in the draft, each image with its size and format, the
+pinned revision and one pinned check or hunk, followed by a rough local estimate
+of the prompt (`N lines · N chars · about N tokens`). `Up`/`Down` move, the
+right pane previews the selected item, `PageUp`/`PageDown` scroll the preview,
+and `d` removes it from the draft — an item that was edited in the composer is
+refused with a notice rather than half-deleted. `Esc` closes.
+
+The receipt describes the draft, not the provider: context the provider manages
+itself is named as not shown, and the token count is an estimate from character
+count, not the model's own accounting. The list of references comes from what
+was attached during this session; after a restart the draft text and its images
+survive but the per-reference labels do not, so only images appear until they
+are attached again.
+
 ## Settings
 
 All of it is configuration, in `$NIKI_HOME/config.toml` (or `~/.niki/config.toml`):

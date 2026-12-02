@@ -126,6 +126,24 @@ impl Composer {
         self.cursor += text.chars().count();
     }
 
+    /// Remove one exact run of text, if the draft still holds it.
+    ///
+    /// The prompt receipt drops an attached reference this way. The match is
+    /// exact so an edited reference is refused rather than half-deleted; the
+    /// whole removal is one undo step and the caret moves to where the run
+    /// began.
+    #[must_use]
+    pub fn remove(&mut self, text: &str) -> bool {
+        let Some(at) = self.text.find(text) else {
+            return false;
+        };
+        self.record(Run::None);
+        let start = self.text[..at].chars().count();
+        self.text.replace_range(at..at + text.len(), "");
+        self.cursor = start.min(self.text.chars().count());
+        true
+    }
+
     /// Break the line at the cursor.
     pub fn newline(&mut self) {
         self.record(Run::None);
