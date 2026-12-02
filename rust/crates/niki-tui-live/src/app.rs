@@ -410,6 +410,9 @@ pub struct App {
     pub scroll: Scroll,
     /// Colours in use.
     pub palette: &'static Palette,
+    /// How many colours the terminal shows; the finished frame is repainted
+    /// to fit.
+    pub color_depth: niki_tui_themes::ColorDepth,
     /// Which marker registry to draw with.
     pub glyphs: GlyphMode,
     /// Whether the spinner may animate.
@@ -604,6 +607,7 @@ impl App {
             status: Status::new(info.model, info.mode, info.cwd.display().to_string()),
             scroll: Scroll::default(),
             palette: &NIKI,
+            color_depth: niki_tui_themes::ColorDepth::TrueColor,
             glyphs: GlyphMode::default(),
             motion: Motion::default(),
             effects: Effects::default(),

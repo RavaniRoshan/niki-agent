@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/KEYMAP.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 87f0cac62d601773c3a5898b069bf1871f4fa85c31d98947815117cd89b4430c
+  source-sha256: f689d5d0e62f6ccadc5be183b8a1889dc58d343a3c384a536c193cfa5fabb13b
 -->
 # Niki Agent -- Keymap
 
@@ -358,6 +358,12 @@ the same palettes. `[ui].theme` sets the startup palette.
 
 `NIKI_ASCII=1` draws the app with ASCII characters only.
 `NIKI_REDUCED_MOTION=1` stops the spinner without changing the layout.
+
+Colour follows the terminal. `COLORTERM=truecolor` and terminals known to show
+24-bit colour get the palette as written; any other terminal gets the nearest
+of 256 colours. `NO_COLOR` (any value) or `TERM=dumb` turns colour off and
+draws highlights in reverse video. `NIKI_COLOR=truecolor`, `256` or `none`
+overrides the guess.
 
 ---
 

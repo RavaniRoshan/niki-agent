@@ -309,6 +309,142 @@ pub fn next_palette(current: &str) -> &'static Palette {
     &PALETTES[(index + 1) % PALETTES.len()]
 }
 
+/// How many colours the terminal shows.
+///
+/// Every palette is written in 24-bit colour; a terminal that cannot show it
+/// gets the nearest colour of the 256-colour cube, and one that should show
+/// none (`NO_COLOR`, a `dumb` terminal) gets the terminal's own colours, with
+/// selections drawn in reverse video so they stay visible.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ColorDepth {
+    /// 24-bit colour.
+    #[default]
+    TrueColor,
+    /// The xterm 256-colour palette.
+    Ansi256,
+    /// No colour at all.
+    None,
+}
+
+impl ColorDepth {
+    /// Read the depth from the process environment.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self::detect(|name| std::env::var(name).ok())
+    }
+
+    /// Decide the depth from environment lookups.
+    ///
+    /// `NIKI_COLOR` (`truecolor`, `256`, `none`) wins. Then `NO_COLOR` with any
+    /// value and `TERM=dumb` mean no colour; `COLORTERM=truecolor`, a terminal
+    /// known to support 24-bit colour, or a `TERM` that says so mean 24-bit.
+    /// Anything else, including Apple Terminal and an unknown terminal over
+    /// SSH, gets 256 colours, which every current terminal supports.
+    #[must_use]
+    pub fn detect(env: impl Fn(&str) -> Option<String>) -> Self {
+        let value = |name: &str| env(name).map(|value| value.trim().to_ascii_lowercase());
+        match value("NIKI_COLOR").as_deref() {
+            Some("truecolor" | "24bit" | "24-bit" | "rgb") => return Self::TrueColor,
+            Some("256" | "ansi256" | "256color") => return Self::Ansi256,
+            Some("none" | "off" | "0" | "no" | "mono") => return Self::None,
+            _ => {}
+        }
+        if env("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+            return Self::None;
+        }
+        let term = value("TERM").unwrap_or_default();
+        if term == "dumb" {
+            return Self::None;
+        }
+        if matches!(value("COLORTERM").as_deref(), Some("truecolor" | "24bit")) {
+            return Self::TrueColor;
+        }
+        let program = value("TERM_PROGRAM").unwrap_or_default();
+        if program == "apple_terminal" {
+            return Self::Ansi256;
+        }
+        let known_program = matches!(
+            program.as_str(),
+            "iterm.app" | "wezterm" | "vscode" | "ghostty" | "hyper" | "tabby" | "rio" | "zed"
+        );
+        let known_term = [
+            "direct",
+            "truecolor",
+            "kitty",
+            "alacritty",
+            "foot",
+            "wezterm",
+            "ghostty",
+        ]
+        .iter()
+        .any(|name| term.contains(name));
+        if known_program
+            || known_term
+            || env("WT_SESSION").is_some()
+            || env("KITTY_WINDOW_ID").is_some()
+        {
+            return Self::TrueColor;
+        }
+        Self::Ansi256
+    }
+
+    /// The colour to paint instead of `color` at this depth.
+    #[must_use]
+    pub fn adapt(self, color: Color) -> Color {
+        match (self, color) {
+            (Self::TrueColor, color) => color,
+            (Self::Ansi256, Color::Rgb(r, g, b)) => Color::Indexed(ansi256(r, g, b)),
+            (Self::Ansi256, color) => color,
+            (Self::None, _) => Color::Reset,
+        }
+    }
+
+    /// The word `/status` and `niki doctor` print.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TrueColor => "24-bit",
+            Self::Ansi256 => "256 colours",
+            Self::None => "no colour",
+        }
+    }
+}
+
+/// The xterm 256-colour index nearest to an sRGB colour.
+///
+/// Both the 6×6×6 cube (16–231) and the 24-step grey ramp (232–255) are
+/// tried, and the closer one by squared distance wins.
+#[must_use]
+pub fn ansi256(r: u8, g: u8, b: u8) -> u8 {
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let nearest_level = |channel: u8| -> usize {
+        LEVELS
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, level)| (i32::from(**level) - i32::from(channel)).abs())
+            .map_or(0, |(index, _)| index)
+    };
+    let distance = |a: (u8, u8, u8)| -> i32 {
+        let d = |x: u8, y: u8| (i32::from(x) - i32::from(y)).pow(2);
+        d(a.0, r) + d(a.1, g) + d(a.2, b)
+    };
+    let (ri, gi, bi) = (nearest_level(r), nearest_level(g), nearest_level(b));
+    let cube = (LEVELS[ri], LEVELS[gi], LEVELS[bi]);
+    let cube_index = 16 + 36 * ri + 6 * gi + bi;
+
+    let average = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
+    let step = ((i32::from(average) - 8 + 5) / 10).clamp(0, 23);
+    let grey_level = u8::try_from(8 + step * 10).unwrap_or(238);
+    let grey_index = 232 + usize::try_from(step).unwrap_or(0);
+
+    let index = if distance((grey_level, grey_level, grey_level)) < distance(cube) {
+        grey_index
+    } else {
+        cube_index
+    };
+    u8::try_from(index).unwrap_or(231)
+}
+
 /// Whether the terminal can paint the markers the UI prefers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum GlyphMode {
@@ -644,6 +780,68 @@ mod tests {
                 shimmer: false,
                 title: true,
             }
+        );
+    }
+
+    #[test]
+    fn colour_depth_follows_the_environment() {
+        let with = |pairs: &[(&str, &str)]| {
+            let pairs: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            ColorDepth::detect(move |name| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.clone())
+            })
+        };
+        assert_eq!(with(&[("COLORTERM", "truecolor")]), ColorDepth::TrueColor);
+        assert_eq!(with(&[("TERM", "xterm-256color")]), ColorDepth::Ansi256);
+        assert_eq!(with(&[]), ColorDepth::Ansi256);
+        assert_eq!(
+            with(&[
+                ("TERM_PROGRAM", "Apple_Terminal"),
+                ("TERM", "xterm-256color")
+            ]),
+            ColorDepth::Ansi256
+        );
+        assert_eq!(
+            with(&[("TERM_PROGRAM", "iTerm.app")]),
+            ColorDepth::TrueColor
+        );
+        assert_eq!(with(&[("WT_SESSION", "x")]), ColorDepth::TrueColor);
+        assert_eq!(with(&[("TERM", "xterm-kitty")]), ColorDepth::TrueColor);
+        assert_eq!(
+            with(&[("NO_COLOR", "1"), ("COLORTERM", "truecolor")]),
+            ColorDepth::None
+        );
+        assert_eq!(with(&[("NO_COLOR", "")]), ColorDepth::Ansi256);
+        assert_eq!(with(&[("TERM", "dumb")]), ColorDepth::None);
+        assert_eq!(
+            with(&[("NIKI_COLOR", "truecolor"), ("NO_COLOR", "1")]),
+            ColorDepth::TrueColor
+        );
+        assert_eq!(with(&[("NIKI_COLOR", "none")]), ColorDepth::None);
+    }
+
+    #[test]
+    fn rgb_maps_to_the_nearest_256_colour() {
+        assert_eq!(ansi256(0, 0, 0), 16);
+        assert_eq!(ansi256(255, 255, 255), 231);
+        assert_eq!(ansi256(255, 0, 0), 196);
+        assert_eq!(ansi256(0x80, 0x80, 0x80), 244);
+        assert_eq!(ansi256(0x10, 0x10, 0x14), 233);
+        assert_eq!(
+            ColorDepth::Ansi256.adapt(Color::Rgb(255, 0, 0)),
+            Color::Indexed(196)
+        );
+        assert_eq!(ColorDepth::Ansi256.adapt(Color::Reset), Color::Reset);
+        assert_eq!(ColorDepth::None.adapt(Color::Rgb(1, 2, 3)), Color::Reset);
+        assert_eq!(
+            ColorDepth::TrueColor.adapt(Color::Rgb(1, 2, 3)),
+            Color::Rgb(1, 2, 3)
         );
     }
 }

@@ -60,6 +60,7 @@ export const CHANGELOG: ChangelogRelease[] = [
       {
         "title": "Fixed",
         "items": [
+          "The app no longer assumes 24-bit colour. A terminal that does not report it gets the nearest of 256 colours, `NO_COLOR` or `TERM=dumb` turns colour off with highlights in reverse video, and `NIKI_COLOR` overrides the guess.",
           "`niki` with no config and no model now opens the app; it asks for a model only when a prompt needs inference. `/connect` and `[models].default` work without a restart, and headless runs keep their no-model error.",
           "A shell command that exits nonzero is reported as a failed outcome in text, JSON and JSONL, not only inside the output string.",
           "The UI guide's headings render, `/img` is registered, and saved `[ui].glyphs` is honoured at startup instead of being read only from `NIKI_ASCII`.",
