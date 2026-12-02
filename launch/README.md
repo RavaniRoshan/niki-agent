@@ -29,11 +29,9 @@ assets, the account assessment, and the edit URL. `--check` reports composer
 limits and whether a date is free, but answers "launched recently" once a launch
 exists for the URL, so `--show` is the one to use after submitting.
 
-For the same server inside the client, `~/.kimi-code/mcp.json` holds a
-`producthunt` entry that names `PRODUCT_HUNT_TOKEN` as its bearer source. Start a
-session with that variable set and the tools appear as
-`mcp__producthunt__*`; otherwise run `/mcp-config login producthunt` once in the
-TUI to authorize through the browser.
+Any MCP client can reach the same server: give it a `producthunt` entry whose
+bearer token comes from `PRODUCT_HUNT_TOKEN`, start it with that variable set,
+and the tools appear as `mcp__producthunt__*`.
 
 ## Rebuilding the gallery
 

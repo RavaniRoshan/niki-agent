@@ -31,9 +31,9 @@ const VERSION = (() => {
 const ROUTES = [
   {
     path: '/',
-    title: 'Niki Agent — a terminal coding agent that stays quiet',
+    title: 'Niki Agent — a coding agent you can review and steer, in your terminal',
     description:
-      'Niki Agent reads your repository, edits files, and runs commands with an approval gate in front of every change. One native binary, eleven providers, sessions on your disk, no account, no telemetry.',
+      'Niki Agent edits your code from the terminal and shows every change beside the conversation, hunk by hunk, while it works. Point at a line to redirect it, undo a turn in one command. One native binary, eleven providers, no account, no telemetry.',
     changefreq: 'weekly',
     priority: '1.0',
   },

@@ -44,7 +44,7 @@ detects your platform, gives the one-line installer, and lists every archive and
 its checksum. To verify an archive by hand:
 
 ```bash
-VERSION=2.2.0
+VERSION=2.10.0
 curl -fLO "https://github.com/RavaniRoshan/niki-agent/releases/download/v${VERSION}/niki-${VERSION}-linux-x86_64.tar.gz"
 curl -fLO "https://github.com/RavaniRoshan/niki-agent/releases/download/v${VERSION}/SHA256SUMS"
 grep "niki-${VERSION}-linux-x86_64.tar.gz" SHA256SUMS | sha256sum -c -

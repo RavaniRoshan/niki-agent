@@ -8,15 +8,20 @@ never claim a feature that is still under "Known gaps".
 
 **Name:** Niki Agent
 
-**Release the listing points to:** `v2.4.0` · 2026-11-28
+**Release the listing points to:** `v2.10.0` (not tagged yet; the listing copy
+below describes it and must not go live before the tag does)
 
-**Tagline (48 chars):** Your terminal coding agent, in one Rust binary.
+**Tagline (57 of 60 chars):** A coding agent you can review and steer, in your terminal
+
+**Headline for the gallery and the first slide:** Watch what your coding agent
+changes, and steer it while it works.
 
 **Short description (under 260 chars):**
 
-> A quiet terminal coding agent in one native Rust binary. Eleven providers,
-> sessions on your disk, an approval gate before shell commands and file writes,
-> and one line that closes every turn. No runtime, no account, no telemetry.
+> Niki edits code from your terminal and shows every change beside the
+> conversation, hunk by hunk, while it works. Point at a line to steer it
+> mid-turn, undo a turn in one command. One native binary, eleven providers,
+> no account.
 
 **Topics:** Developer Tools · Artificial Intelligence · Open Source · Productivity
 
@@ -28,52 +33,46 @@ never claim a feature that is still under "Known gaps".
 - Download: https://niki-site.vercel.app/download
 - Changelog: https://niki-site.vercel.app/changelog
 
-**Gallery order and captions:**
+**Gallery order and captions (to be re-captured from 2.10.0):**
 
-1. `gallery/01-hero.png` — Ready before you type. One native binary, no runtime, no account.
-2. `gallery/02-read-before-write.png` — The card names the path: `edit_file`, resolved inside the workspace.
-3. `gallery/03-approval-gate.png` — It asks before it acts. The exact command is on the card.
-4. `gallery/04-proof.png` — Then it proves the change: the tests ran, and the turn closes with what it did.
-5. `gallery/thumbnail-240.png` — Thumbnail.
+1. A 20-second loop: a change appears in the change view, one hunk is pinned,
+   `Alt+Enter` steers a correction, the turn fixes it. Caption: *See it. Point
+   at it. Steer it.*
+2. The change view beside the conversation: files, hunks marked `agent` or
+   `pre-existing`, and a check with its real exit code. Caption: *Every change,
+   as it happens.*
+3. The approval card on a shell command. Caption: *Nothing runs unasked.*
+4. `/undo` putting a turn back, with a file the person edited left alone.
+   Caption: *Undo a turn. Your edits stay.*
+5. Install and a first answer from a free local model (Ollama). Caption: *One
+   line to install. Free to try.*
+6. Thumbnail.
 
-The gallery is captured from the shipped binary against a loopback model and
-composed into a 1270×760 card, so the screenshots are the product, not a mock.
-All four slides were re-captured from a 2.4.0 session: the closing line under
-the turn (`done · 3s · 1.5k out · 1 file changed · 3 tool calls`), the approval
-card at the write, the shell approval, and the test output are visible in them.
-What they do not show: the first-turn trust card, the scripted footer, and a
-`--read-only` session.
+The 2.4.0 slides in `gallery/` predate the change view and must not be the ones
+that go live.
 
 ## Maker comment
 
-> I built Niki because every coding agent I tried made the same trade: a chat box
-> that wants the whole screen, a runtime I had to keep installed, and a trust
-> model that amounted to "hope".
+> I built Niki because I kept losing track of what my coding agent had changed.
+> It would edit six files while I was reading the second, and by the time it
+> said "done" the only way to know what happened was to read a diff from
+> scratch.
 >
-> Niki is the opposite of that. It is one native executable with no language
-> runtime behind it, so startup is a process launch. The screen is quiet: a fresh
-> session draws a welcome line and one composer rule, not a box. Sessions, skills,
-> and credentials stay in `~/.niki` — no account, no sync, no telemetry. And every
-> shell command and file write passes an approval gate that names the exact
-> command or path.
+> So Niki puts the change next to the conversation while it happens. Every file
+> the turn touches, every hunk, marked as the agent's or as code that was
+> already there, and every test run with its real exit code. When something
+> looks wrong, pin that hunk and type the correction: `Alt+Enter` sends it into
+> the turn that is still running. If the whole turn went the wrong way, `/undo`
+> puts the files back and leaves alone anything you edited since.
 >
-> It speaks to the model you already pay for: Anthropic, OpenAI, Gemini, Groq,
-> OpenRouter, Together, DeepSeek, NVIDIA, Mistral, xAI, and Ollama are built in,
-> and any OpenAI-compatible endpoint is one TOML block.
+> The rest is what I wanted from a daily tool: one native binary with nothing
+> to install behind it, eleven providers built in (including free local models
+> through Ollama), an approval card before commands and writes, and sessions
+> that stay on your disk. No account, no telemetry.
 >
-> Since the first draft of this listing the client grew the parts I use every
-> day. Every turn now closes with one line — how it ended, how long it took, how
-> many files it touched — so a long session reads back without scrolling. There
-> is a read-only switch (`--read-only`) for sessions that must not write, a
-> first-turn question before a workspace's hooks and skills load, `/fork`,
-> `/archive` and `/recap` for session housekeeping, `/ps` and `/stop` for shell
-> work a turn leaves behind, and a footer you can replace with a script of your
-> own. Multi-answer questions and separate "may run" and "may write" permissions
-> round it out.
->
-> What I would love from you: install it, run one real task, and tell me where
-> the approval prompt got in the way — or where it should have appeared and
-> didn't. That is the part I care most about getting right.
+> What I would love from you: run it on a real task and tell me the moment you
+> wanted to stop it or redirect it. Did the change view show you that moment in
+> time?
 
 ## First comment
 
@@ -89,23 +88,19 @@ What they do not show: the first-turn trust card, the scripted footer, and a
 > irm https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/install/install.ps1 | iex
 > ```
 >
-> Then run `niki`. You do not need an account or a key to look around; add one
-> when you want a turn:
+> Then run `niki` and press `F4` for the change view. Free ways to try it: a
+> local model with Ollama (`niki --model ollama:qwen2.5-coder:7b`), or a
+> free-tier key from Groq or NVIDIA through `/connect`.
 >
-> ```
-> export ANTHROPIC_API_KEY=sk-ant-...
-> ```
->
-> The docs are at https://niki-docs.vercel.app. Beta builds, known gaps, and how
-> to report something are at https://niki-docs.vercel.app/beta. Niki is MIT
-> licensed, and the whole product is in the open:
+> Docs: https://niki-docs.vercel.app. Known gaps and how to report something:
+> https://niki-docs.vercel.app/beta. MIT licensed:
 > https://github.com/RavaniRoshan/niki-agent
 
 ## FAQ
 
 **Is it free?**
-The client is MIT licensed. You pay your model provider directly; Niki has no
-subscription and no account.
+The client is MIT licensed. You pay your model provider directly, or run a
+local model with Ollama for nothing. There is no subscription and no account.
 
 **What do I need to run it?**
 A 64-bit Linux, macOS, or Windows machine, or WSL. No interpreter, Node, or
@@ -116,29 +111,32 @@ Eleven providers are built in, including local Ollama. Any OpenAI-compatible
 gateway works as a `[providers.<name>]` block in `~/.niki/config.toml`.
 
 **Does it send telemetry?**
-No. The only network requests are the ones your provider and MCP servers make.
+No. Requests go to your model provider, the MCP servers you configure, a page a
+web tool fetches after you approve it, and GitHub's release API when you run
+`niki update`. Nothing else.
 
 **Where are my sessions?**
 In a SQLite database under `~/.niki`. `NIKI_HOME` moves the whole tree. Nothing
 is uploaded.
 
 **Is it a sandbox?**
-No, and the docs say so plainly. Approval modes decide what asks before it runs;
-they do not constrain what an approved command can do. Use a container or a
-dedicated user when you need a hard boundary.
+On Linux, `--sandbox restricted` runs shell commands inside bubblewrap: only the
+workspace is writable, there is no network, and API keys and credential files
+are hidden. On macOS and Windows, approval modes decide what asks before it
+runs but do not constrain an approved command; use a container or a dedicated
+user when you need a hard boundary.
 
 **How is this different from other terminal agents?**
-One native binary, a quiet interface, a real approval gate, workspace trust for
-project hooks and skills, and sessions you can name, fork, archive, and export.
-The README's "Why this one" table is the short version.
+You see the change while it happens, beside the conversation, and you can steer
+a specific hunk into the running turn. It is one native binary, and `/undo`
+never overwrites your own later edits. The README's "Why this one" table is the
+short version.
 
 **What is still missing?**
-There is no sandbox and no classifier: approval modes decide what asks before
-it runs, and do not constrain what an approved command can do. `--read-only`
-refuses the file tools' writes, while a shell command still follows the mode and
-the allow-list. The macOS Intel and Windows archives are built and checksummed
-but have not been run on those platforms. The public roadmap is issue #114, and
-the beta page lists the same gaps.
+The restricted sandbox is Linux-only. The macOS Intel and Windows archives are
+built, checksummed and start-up tested, and their tests run in CI, but a full
+turn has not been exercised on them. The public roadmap is issue #114, and the
+beta page lists the same gaps.
 
 ## Day-of checklist
 
@@ -147,8 +145,8 @@ Before submitting:
 - [ ] `niki --version` and the README badge match the newest tag.
 - [ ] `CHANGELOG.md` has an entry for that tag.
 - [ ] Both install one-liners were run into a fresh `HOME` on Linux.
-- [x] The gallery images are the current UI: all four slides were re-captured
-      from a 2.4.0 session, closing line included.
+- [ ] The gallery images are the current UI: re-captured from the 2.10.0
+      session, change view and steering included.
 - [ ] The site and docs are deployed and the beta/changelog links resolve.
 - [ ] The repo About line and topics match the listing.
 - [ ] A test issue submitted through the beta form reaches the right label.
@@ -174,18 +172,17 @@ comments collected while the listing is live. The day you pick matters less than
 being present for it: a Tuesday pins you against the strongest weekly slate, and
 a Friday wastes the weekend when nobody is browsing.
 
-The plan here is **Tuesday, 2026-12-08, 00:00 America/Los_Angeles** (08:00 UTC).
-Submit no later than the Monday before; the server schedules the launch for its
-`launchDate`, so an early submission costs nothing and removes launch-morning
-risk. If a gate below is not closed by Friday 2026-12-04, move the date to
-Tuesday 2026-12-15 rather than launching half-ready — a first launch is the only
-one you get on that product.
+The date is **Tuesday, 2026-12-15, 00:00 America/Los_Angeles** (08:00 UTC). It
+moved from 2026-12-08 on 2026-12-02 because the release the listing describes
+was not tagged and the gallery predated the change view; a first launch is the
+only one you get on that product.
 
 Gates before the date is booked:
 
-- [x] The release the listing links to is tagged, and every archive installs.
-- [x] The site, docs, changelog, and download pages are live and cross-linked.
-- [x] The gallery images show the shipped binary, not an earlier build.
+- [ ] The release the listing links to (`v2.10.0`) is tagged, and every
+      archive installs.
+- [ ] The site, docs, changelog, and download pages are deployed from it.
+- [ ] The gallery images show that release, not an earlier build.
 - [x] The Product Hunt account is connected to the MCP server (below) so the
       draft can be created and scheduled without a browser form.
 
@@ -193,8 +190,9 @@ Gates before the date is booked:
 
 The listing was filled and submitted through the MCP server on 2026-11-27:
 
-- Launch ID `1333841`, status `scheduled`, `launchDate` 2026-12-08 at 00:00
-  America/Los_Angeles.
+- Launch ID `1333841`, status `scheduled`, `launchDate` 2026-12-15 at 00:00
+  America/Los_Angeles (moved from 2026-12-08 on 2026-12-02). The tagline and
+  gallery on the listing are still the 2.4.0 ones until the release ships.
 - Edit it before launch day at https://www.producthunt.com/posts/niki-agent/edit
   (media and the investor-questions section are the editable parts).
 - Tags: Developer Tools, Artificial Intelligence, Open Source, plus GitHub from
@@ -240,7 +238,7 @@ token from `PRODUCT_HUNT_TOKEN`, and reads only until `--submit` is passed:
 
 ```bash
 export PRODUCT_HUNT_TOKEN=$(node launch/ph-token.mjs)   # refreshes when expired
-node launch/ph-launch.mjs --check 2026-12-08        # limits and date availability
+node launch/ph-launch.mjs --check 2026-12-15        # limits and date availability
 node launch/ph-launch.mjs --draft values.json       # create the draft
 node launch/ph-launch.mjs --assets <id> <url> ...    # stage thumbnail, then gallery
 node launch/ph-launch.mjs --submit <id>              # preview, then schedule

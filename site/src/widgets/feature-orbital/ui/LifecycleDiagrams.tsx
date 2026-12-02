@@ -558,9 +558,9 @@ function ScaleStage() {
 
 function RouteStage() {
   const routes = [
-    { id: 'kimi', name: 'Kimi', mode: 'config.toml', model: 'kimi-k2.7-code', base: 'https://api.moonshot.ai/v1', env: 'MOONSHOT_API_KEY', protocol: 'openai' },
-    { id: 'kilo', name: 'Kilo', mode: 'config.toml', model: 'gpt-5.4-code', base: 'https://api.kilo.ai/api/gateway', env: 'KILO_API_KEY', protocol: 'openai' },
-    { id: 'opencode', name: 'OpenCode Zen', mode: 'config.toml', model: 'deepseek-v4-pro', base: 'https://opencode.ai/zen/v1', env: 'OPENCODE_API_KEY', protocol: 'openai' },
+    { id: 'groq', name: 'Groq', mode: 'built in', model: 'llama-3.3-70b-versatile', base: 'https://api.groq.com/openai/v1', env: 'GROQ_API_KEY', protocol: 'openai' },
+    { id: 'nvidia', name: 'NVIDIA NIM', mode: 'built in', model: 'qwen/qwen3-coder-480b-a35b-instruct', base: 'https://integrate.api.nvidia.com/v1', env: 'NVIDIA_API_KEY', protocol: 'openai' },
+    { id: 'ollama', name: 'Ollama', mode: 'built in, no key', model: 'qwen2.5-coder:7b', base: 'http://localhost:11434/v1', env: 'OLLAMA_API_KEY', protocol: 'openai' },
   ];
   const [activeRoute, setActiveRoute] = useState(1);
 

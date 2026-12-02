@@ -25,10 +25,10 @@ interface HeroSectionProps {
 }
 
 const HERO_LEVEL_LINKS = [
-  { label: '01 · Core Surface Bento', href: '#bento-features', note: 'Composer, Install, Providers, Keymap' },
-  { label: '02 · Scroll Parallax Craft', href: '#parallax-story', note: 'Binary, sessions, themes, approvals' },
-  { label: '03 · 6-Stage Orbital Dial', href: '#lifecycle', note: 'Scroll-scrubbed /theme & CLI stages' },
-  { label: '04 · Verified Baselines', href: '#benchmarks', note: 'Install · sessions · contrast · keymap' },
+  { label: '01 · Features', href: '#bento-features', note: 'Composer, install, providers, keys' },
+  { label: '02 · How it is built', href: '#parallax-story', note: 'Binary, sessions, themes, approvals' },
+  { label: '03 · A turn, step by step', href: '#lifecycle', note: 'From prompt to checked change' },
+  { label: '04 · Measured', href: '#benchmarks', note: 'Install, sessions, contrast, keys' },
 ];
 
 const MORE_ECOSYSTEM_COUNT =
@@ -199,14 +199,14 @@ export function HeroSection({
 
           {/* 2. Centered Monumental 2-Line Headline (Geist Sans 600, 64–84px) */}
           <h1 className="hero-seq-headline mt-7 sm:mt-8 font-display text-[52px] sm:text-[68px] lg:text-[84px] font-semibold leading-[1.02] tracking-[-0.04em] text-foreground max-w-[840px] [text-wrap:balance]">
-            Meet your{' '}
+            Watch it work.{' '}
             <br />
-            calm coding agent
+            Steer every change.
           </h1>
 
           {/* Concise value-proposition subheadline for first-time visitors */}
           <p className="hero-seq-headline mt-5 max-w-[620px] rounded-[2px] bg-background/75 backdrop-blur-sm border border-grid/70 px-4 py-2 text-[15px] sm:text-[16px] leading-[1.55] text-foreground/90 shadow-sm">
-            One native binary. Eleven providers and any OpenAI-compatible endpoint. An approval card in front of every write and command, and sessions that stay on your disk. No account, no telemetry, no subscription.
+            A coding agent for your terminal that shows every change beside the conversation, hunk by hunk, while it works. Point at a line to redirect it, approve or refuse each command, and undo a turn in one command. One native binary, eleven providers, no account.
           </p>
 
           {/* 3. Centered Architectural Quick-Launch Command Bar */}

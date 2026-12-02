@@ -2,10 +2,11 @@
 
 # niki
 
-**A quiet terminal coding agent, written in Rust.**
+**A coding agent you can review and steer, in your terminal.**
 
-One native binary. Eleven providers. Sessions on your disk.
-An approval card in front of anything that changes your machine.
+See every change it makes, hunk by hunk, while it works.
+Point at a line and redirect it mid-turn. Undo a turn in one command.
+One native binary, eleven providers, sessions on your disk.
 
 [![Release](https://img.shields.io/badge/release-v2.9.0-8ec7ff?style=flat-square)](https://github.com/RavaniRoshan/niki-agent/releases)
 [![Rust](https://img.shields.io/badge/rust-2024-b7410e?style=flat-square)](rust/)
@@ -28,6 +29,13 @@ proposes an edit or a command, and waits for your answer before anything touches
 your machine. Approve once, allow it for the session, or refuse — and the model
 is told what you decided, so the turn continues instead of dying.
 
+Press `F4` and the change view opens beside the conversation: every file the
+turn touched, each hunk marked as the agent's, already there, or mixed, and every shell
+check with its real exit code. Pin a hunk, attach it to your next line, and
+`Alt+Enter` steers the correction into the turn that is still running. `/undo`
+puts back the files the last turn changed, and leaves alone any file you edited
+since.
+
 It is one native executable built from [`rust/`](rust/): the turn loop, the
 providers, the tools, the policy, the sessions, the MCP client, and the
 full-screen UI. There is no interpreter to install, no virtual environment to
@@ -43,10 +51,20 @@ niki
 
 No key is needed to look around: the first launch lands on a working composer
 with the current folder, model, and approval mode already named. Add a key when
-you want it to work:
+you want it to work, or `/connect` inside the app to pick a provider and paste
+one:
 
 ```bash
 export ANTHROPIC_API_KEY=sk-ant-...
+```
+
+To try it for free, run a local model with [Ollama](https://ollama.com) (no
+key, no account), or use a free-tier key from Groq or NVIDIA:
+
+```bash
+ollama pull qwen2.5-coder:7b
+OLLAMA_CONTEXT_LENGTH=32768 ollama serve   # Ollama's default window is small
+niki --model ollama:qwen2.5-coder:7b
 ```
 
 ## Why this one
@@ -56,6 +74,10 @@ what a long session actually costs you: attention, trust, and startup time.
 
 | | |
 | --- | --- |
+| **See what changed, as it changes** | `F4` puts the turn's files and hunks beside the conversation. Ownership comes from digests taken at the moment of each write, not from `git status`, so a hunk that was already there is never labelled as the agent's. |
+| **Steer mid-turn** | `F8` pins a hunk, `F9` attaches it to the draft, and `Alt+Enter` sends the correction into the turn that is running; `Enter` queues it for the next one. |
+| **Undo a turn** | `/undo` restores every file the last editing turn changed and removes the ones it created, unless you changed them since, and tells the model what went back. |
+| **Long sessions keep working** | Before a request would overflow the model's context, Niki clears older tool output and summarises earlier turns on its own, and says so. |
 | **The gate is the product** | Every gated action arrives as a card that names the command or the absolute path, says whether it resolves inside the workspace, offers *allow once / allow for this session / refuse*, and keeps the conversation on screen behind it. |
 | **One binary, no runtime** | The turn loop, providers, tools, policy, sessions, MCP, and UI compile into a single executable. The release archive is about 5 MiB and needs nothing else installed. |
 | **Open providers, no proxy** | Eleven providers are built in — Anthropic, OpenAI, Gemini, Groq, OpenRouter, Together, DeepSeek, NVIDIA, Mistral, xAI, Ollama — plus any OpenAI-compatible endpoint by config. `/connect` picks one, stores the key, and switches the session without leaving the terminal. You pay your provider directly; there is no billing layer in between. |

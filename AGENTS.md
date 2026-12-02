@@ -106,6 +106,8 @@ A bump commit (`chore(rust): X.Y.Z`) moves all of these together:
 - `site/src/shared/version.ts`: `VERSION` — the download page's fallback and
   the prerendered head; `bun --cwd site run check:version` proves it
 - `docs/niki/UI.md`: the `NIKI AGENT (vX.Y.Z)` line in the mock screen
+- `docs-site/docs/getting-started/install.md` and `docs-site/docs/index.md`:
+  the `VERSION=` examples
 - both generated changelog copies (sync commands above)
 
 Then merge, tag the merge commit, and push the tag:

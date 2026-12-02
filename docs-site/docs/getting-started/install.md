@@ -14,7 +14,7 @@ yourself.
 ### Linux x86_64
 
 ```bash
-VERSION=2.1.1
+VERSION=2.10.0
 curl -fLO "https://github.com/RavaniRoshan/niki-agent/releases/download/v${VERSION}/niki-${VERSION}-linux-x86_64.tar.gz"
 curl -fLO "https://github.com/RavaniRoshan/niki-agent/releases/download/v${VERSION}/SHA256SUMS"
 grep "niki-${VERSION}-linux-x86_64.tar.gz" SHA256SUMS | sha256sum -c -
@@ -22,6 +22,13 @@ tar -xzf "niki-${VERSION}-linux-x86_64.tar.gz"
 ```
 
 A missing entry or a mismatch is fatal: do not install an unverified archive.
+With the GitHub CLI you can also check that the archive was built by this
+repository's release workflow:
+
+```bash
+gh attestation verify "niki-${VERSION}-linux-x86_64.tar.gz" -R RavaniRoshan/niki-agent
+```
+
 Then run the installer from the unpacked directory:
 
 ```bash
@@ -46,7 +53,7 @@ anything beyond startup as untested. Verify it against `SHA256SUMS`, then
 unpack it and put `niki.exe` on `PATH`:
 
 ```powershell
-$Version = "2.0.0"
+$Version = "2.10.0"
 Invoke-WebRequest "https://github.com/RavaniRoshan/niki-agent/releases/download/v$Version/niki-$Version-windows-x86_64.zip" -OutFile "niki-$Version-windows-x86_64.zip"
 Invoke-WebRequest "https://github.com/RavaniRoshan/niki-agent/releases/download/v$Version/SHA256SUMS" -OutFile "SHA256SUMS"
 Get-FileHash "niki-$Version-windows-x86_64.zip" -Algorithm SHA256   # compare with SHA256SUMS
