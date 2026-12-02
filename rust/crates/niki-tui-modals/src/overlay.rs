@@ -9,7 +9,7 @@ use crate::help::HelpOverlay;
 use crate::model::ModelPicker;
 use crate::palette::PaletteModal;
 use crate::question::{QuestionModal, QuestionRow};
-use crate::settings::SettingsModal;
+use crate::settings::{Category, SettingsModal};
 use crate::status::StatusCard;
 use crate::threads::ThreadPicker;
 use crate::trust::TrustModal;
@@ -510,6 +510,9 @@ fn binding_line(
     ])
 }
 
+const SETTINGS_MAX_WIDTH: u16 = 96;
+const SETTINGS_RAIL: usize = 14;
+
 pub(crate) fn settings(
     frame: &mut Frame,
     area: Rect,
@@ -517,13 +520,10 @@ pub(crate) fn settings(
     palette: &Palette,
     glyphs: GlyphMode,
 ) {
-    let rows = modal.rows();
-    let label_width = rows
-        .iter()
-        .map(|(label, _)| niki_render::display_width(label))
-        .max()
-        .unwrap_or(0);
-    let width = usize::from(area.width.min(MAX_WIDTH).saturating_sub(2));
+    let width = usize::from(area.width.min(SETTINGS_MAX_WIDTH).saturating_sub(2));
+    let wide = width >= 64;
+    let body = width.saturating_sub(if wide { SETTINGS_RAIL } else { 0 });
+    let max_rows = usize::from(area.height.saturating_sub(6)).max(3);
     let mut lines = Vec::new();
     if !modal.query().is_empty() {
         lines.push(Line::from(vec![
@@ -531,13 +531,76 @@ pub(crate) fn settings(
             Span::styled(modal.query().to_owned(), palette.accent_style()),
         ]));
     }
+    if let Some(error) = modal.key_error() {
+        lines.push(Line::from(Span::styled(
+            ellipsize(&format!("keys: {error}"), body),
+            palette.error_style(),
+        )));
+    }
+    if modal.category() == Category::Keys {
+        push_key_rows(&mut lines, modal, palette, body, max_rows);
+    } else {
+        push_setting_rows(&mut lines, modal, palette, body, max_rows);
+    }
+    if let Some((text, error)) = modal.status() {
+        let style = if error {
+            palette.error_style()
+        } else {
+            palette.accent_style()
+        };
+        lines.push(Line::from(Span::styled(ellipsize(text, body), style)));
+    }
+    let footer = if modal.category() == Category::Keys {
+        "tab category | type to search | esc back"
+    } else {
+        "tab category | type to search | enter previews | ctrl+s saves | ctrl+z or esc undoes"
+    };
+    lines.push(Line::from(Span::styled(
+        ellipsize(footer, body),
+        palette.muted_style(),
+    )));
+    let lines = if wide {
+        with_rail(lines, modal.category(), palette)
+    } else {
+        with_category_header(lines, modal.category(), palette)
+    };
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(area.height);
+    render_with(
+        frame,
+        area,
+        "Settings",
+        lines,
+        palette,
+        glyphs,
+        height,
+        SETTINGS_MAX_WIDTH,
+    );
+}
+
+fn push_setting_rows(
+    lines: &mut Vec<Line<'static>>,
+    modal: &SettingsModal,
+    palette: &Palette,
+    width: usize,
+    max_rows: usize,
+) {
+    let rows = modal.rows();
+    let label_width = rows
+        .iter()
+        .map(|(label, _)| niki_render::display_width(label))
+        .max()
+        .unwrap_or(0);
     if rows.is_empty() {
         lines.push(Line::from(Span::styled(
             "no setting matches; backspace clears the search",
             palette.muted_style(),
         )));
+        return;
     }
-    for (index, (label, value)) in rows.iter().enumerate() {
+    for (index, (label, value)) in rows.iter().take(max_rows).enumerate() {
         let chosen = index == modal.selected();
         let lead = if chosen { "> " } else { "  " };
         let style = if chosen {
@@ -565,23 +628,103 @@ pub(crate) fn settings(
             palette.muted_style(),
         )));
     }
-    if let Some((text, error)) = modal.status() {
-        let style = if error {
-            palette.error_style()
-        } else {
-            palette.accent_style()
-        };
-        lines.push(Line::from(Span::styled(ellipsize(text, width), style)));
+}
+
+fn push_key_rows(
+    lines: &mut Vec<Line<'static>>,
+    modal: &SettingsModal,
+    palette: &Palette,
+    width: usize,
+    max_rows: usize,
+) {
+    let rows = modal.key_rows();
+    if rows.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "no binding matches; backspace clears the search",
+            palette.muted_style(),
+        )));
+        return;
     }
-    lines.push(Line::from(Span::styled(
-        ellipsize(
-            "type to search | up/down | enter previews | ctrl+s saves | ctrl+z or esc undoes",
-            width,
-        ),
-        palette.muted_style(),
-    )));
-    let height = u16::try_from(lines.len()).unwrap_or(u16::MAX) + 2;
-    render(frame, area, "Settings", lines, palette, glyphs, height);
+    let label_width = rows
+        .iter()
+        .map(|(action, _)| niki_render::display_width(action))
+        .max()
+        .unwrap_or(0);
+    let shown = rows.len().min(max_rows);
+    for (index, (action, chord)) in rows.iter().take(shown).enumerate() {
+        let chosen = index == modal.selected();
+        let lead = if chosen { "> " } else { "  " };
+        let style = if chosen {
+            palette.accent_style()
+        } else {
+            palette.body_style()
+        };
+        let pad = " ".repeat(label_width.saturating_sub(niki_render::display_width(action)) + 2);
+        lines.push(Line::from(vec![
+            Span::styled(format!("{lead}{action}{pad}"), style),
+            Span::styled(chord.clone(), palette.muted_style()),
+        ]));
+    }
+    if rows.len() > shown {
+        lines.push(Line::from(Span::styled(
+            ellipsize(
+                &format!("… {} more; type to search", rows.len() - shown),
+                width,
+            ),
+            palette.muted_style(),
+        )));
+    }
+}
+
+fn with_rail(lines: Vec<Line<'static>>, active: Category, palette: &Palette) -> Vec<Line<'static>> {
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let cell = match Category::ALL.get(index) {
+                Some(category) => {
+                    let label = format!("{:<width$}", category.title(), width = SETTINGS_RAIL - 2);
+                    let style = if *category == active {
+                        palette.accent_style()
+                    } else {
+                        palette.muted_style()
+                    };
+                    Span::styled(label, style)
+                }
+                None => Span::styled(" ".repeat(SETTINGS_RAIL), palette.muted_style()),
+            };
+            let mut spans = vec![cell];
+            spans.extend(line.spans);
+            Line::from(spans)
+        })
+        .collect()
+}
+
+fn with_category_header(
+    mut lines: Vec<Line<'static>>,
+    active: Category,
+    palette: &Palette,
+) -> Vec<Line<'static>> {
+    let mut spans = Vec::new();
+    for (index, category) in Category::ALL.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled("  ", palette.muted_style()));
+        }
+        let label = if *category == active {
+            format!("[{}]", category.title())
+        } else {
+            category.title().to_owned()
+        };
+        let style = if *category == active {
+            palette.accent_style()
+        } else {
+            palette.muted_style()
+        };
+        spans.push(Span::styled(label, style));
+    }
+    let mut header = vec![Line::from(spans)];
+    header.append(&mut lines);
+    header
 }
 
 pub(crate) fn status(

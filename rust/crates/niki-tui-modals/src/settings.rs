@@ -90,6 +90,66 @@ impl Default for SettingsState {
     }
 }
 
+/// One group of the settings page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Category {
+    /// Palette, motion and glyphs.
+    Appearance,
+    /// Welcome block, spinner, shimmer and title.
+    Effects,
+    /// The effective key bindings, read-only.
+    Keys,
+}
+
+impl Category {
+    /// Every category, in rail order.
+    pub const ALL: [Self; 3] = [Self::Appearance, Self::Effects, Self::Keys];
+
+    /// The rail label.
+    #[must_use]
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Appearance => "appearance",
+            Self::Effects => "effects",
+            Self::Keys => "keys",
+        }
+    }
+
+    /// The `[ui]` rows this category owns, in drawing order.
+    #[must_use]
+    pub fn labels(self) -> &'static [&'static str] {
+        match self {
+            Self::Appearance => &["theme", "motion", "glyphs"],
+            Self::Effects => &["welcome", "progress", "shimmer", "title"],
+            Self::Keys => &[],
+        }
+    }
+
+    fn next(self) -> Self {
+        let index = Self::ALL
+            .iter()
+            .position(|category| *category == self)
+            .unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+
+    fn previous(self) -> Self {
+        let index = Self::ALL
+            .iter()
+            .position(|category| *category == self)
+            .unwrap_or(0);
+        Self::ALL[(index + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
+/// The keymap as the settings page shows it: one row per binding, plus the
+/// configuration error when `[keys]` no longer validates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KeyReport {
+    rows: Vec<(String, String)>,
+    error: Option<String>,
+}
+
 /// The settings list: a moving highlight, a search, staged changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsModal {
@@ -98,8 +158,11 @@ pub struct SettingsModal {
     themes: Vec<String>,
     selected: usize,
     query: String,
-    sources: [Option<&'static str>; 7],
+    sources: Option<Box<[Option<&'static str>; 7]>>,
     status: Option<Box<(bool, String)>>,
+    category: Category,
+    keys: Option<Box<KeyReport>>,
+    conflict: bool,
 }
 
 /// The rows, in drawing order.
@@ -117,9 +180,60 @@ impl SettingsModal {
             themes,
             selected: 0,
             query: String::new(),
-            sources: [None; 7],
+            sources: None,
             status: None,
+            category: Category::Appearance,
+            keys: None,
+            conflict: false,
         }
+    }
+
+    /// Attach the effective key bindings and any `[keys]` error.
+    #[must_use]
+    pub fn with_keys(mut self, rows: Vec<(String, String)>, error: Option<String>) -> Self {
+        self.keys = Some(Box::new(KeyReport { rows, error }));
+        self
+    }
+
+    /// The group the page is showing.
+    #[must_use]
+    pub fn category(&self) -> Category {
+        self.category
+    }
+
+    /// The keymap rows the search leaves, best first.
+    #[must_use]
+    pub fn key_rows(&self) -> Vec<(String, String)> {
+        let Some(keys) = &self.keys else {
+            return Vec::new();
+        };
+        niki_fuzzy::rank(&self.query, &keys.rows, |row| row.0.as_str())
+            .into_iter()
+            .map(|(row, _)| row.clone())
+            .collect()
+    }
+
+    /// Why `[keys]` no longer validates, when it does not.
+    #[must_use]
+    pub fn key_error(&self) -> Option<&str> {
+        self.keys.as_ref().and_then(|keys| keys.error.as_deref())
+    }
+
+    /// Whether the last save was refused because the file changed.
+    #[must_use]
+    pub fn conflict(&self) -> bool {
+        self.conflict
+    }
+
+    /// Mark that the next key chooses how to resolve a refused save.
+    pub fn set_conflict(&mut self) {
+        self.conflict = true;
+    }
+
+    /// Stop asking; the staged values stay on screen.
+    pub fn clear_conflict(&mut self) {
+        self.conflict = false;
+        self.status = None;
     }
 
     /// Attach where each label's effective value came from, in `LABELS` order.
@@ -128,7 +242,7 @@ impl SettingsModal {
     /// `None` is the built-in default.
     #[must_use]
     pub fn with_sources(mut self, sources: [Option<&'static str>; 7]) -> Self {
-        self.sources = sources;
+        self.sources = Some(Box::new(sources));
         self
     }
 
@@ -196,7 +310,13 @@ impl SettingsModal {
         LABELS
             .iter()
             .position(|candidate| *candidate == label)
-            .and_then(|index| self.sources.get(index).copied().flatten())
+            .and_then(|index| {
+                self.sources
+                    .as_ref()
+                    .and_then(|sources| sources.get(index))
+                    .copied()
+                    .flatten()
+            })
             .unwrap_or("default")
     }
 
@@ -218,9 +338,10 @@ impl SettingsModal {
         self.changed().iter().any(|setting| setting.key() == label)
     }
 
-    /// The labels that match the search, best first.
+    /// The labels in this category that match the search, best first.
     fn visible(&self) -> Vec<&'static str> {
-        niki_fuzzy::rank(&self.query, &LABELS, |label| label)
+        let labels = self.category.labels();
+        niki_fuzzy::rank(&self.query, labels, |label| label)
             .into_iter()
             .map(|(label, _)| *label)
             .collect()
@@ -252,8 +373,39 @@ impl SettingsModal {
     /// Handle one key press.
     pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.conflict {
+            return match key.code {
+                KeyCode::Char('r') if !control => {
+                    self.clear_conflict();
+                    Outcome::ReloadConfig
+                }
+                KeyCode::Char('o') if !control => {
+                    self.clear_conflict();
+                    Outcome::OverwriteConfig
+                }
+                KeyCode::Esc => {
+                    self.clear_conflict();
+                    Outcome::Stay
+                }
+                _ => Outcome::Stay,
+            };
+        }
         match key.code {
+            KeyCode::Tab | KeyCode::BackTab => {
+                self.category = if key.code == KeyCode::Tab {
+                    self.category.next()
+                } else {
+                    self.category.previous()
+                };
+                self.selected = 0;
+                self.query.clear();
+                self.status = None;
+                Outcome::Stay
+            }
             KeyCode::Char('s') if control => {
+                if self.category == Category::Keys {
+                    return Outcome::Stay;
+                }
                 let changed = self.changed();
                 if changed.is_empty() {
                     Outcome::Stay
@@ -271,6 +423,11 @@ impl SettingsModal {
                     self.query.clear();
                     self.selected = 0;
                     Outcome::Stay
+                } else if self.category != Category::Appearance {
+                    self.category = self.category.previous();
+                    self.selected = 0;
+                    self.status = None;
+                    Outcome::Stay
                 } else {
                     self.state = self.original.clone();
                     Outcome::Close
@@ -281,7 +438,7 @@ impl SettingsModal {
                 Outcome::Stay
             }
             KeyCode::Down => {
-                let len = self.visible().len();
+                let len = self.row_count();
                 if len > 0 {
                     self.selected = (self.selected + 1).min(len - 1);
                 }
@@ -292,11 +449,13 @@ impl SettingsModal {
                 self.selected = 0;
                 Outcome::Stay
             }
-            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right => {
+            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right
+                if self.category != Category::Keys =>
+            {
                 self.cycle();
                 Outcome::Sync
             }
-            KeyCode::Left => {
+            KeyCode::Left if self.category != Category::Keys => {
                 self.cycle_back();
                 Outcome::Sync
             }
@@ -306,6 +465,15 @@ impl SettingsModal {
                 Outcome::Stay
             }
             _ => Outcome::Stay,
+        }
+    }
+
+    /// How many rows the current category and search leave.
+    fn row_count(&self) -> usize {
+        if self.category == Category::Keys {
+            self.key_rows().len()
+        } else {
+            self.visible().len()
         }
     }
 
@@ -440,9 +608,7 @@ mod tests {
     #[test]
     fn enter_stages_a_switch_without_saving_it() {
         let mut modal = modal();
-        for _ in 0..3 {
-            press(&mut modal, KeyCode::Down);
-        }
+        press(&mut modal, KeyCode::Tab);
         assert_eq!(press(&mut modal, KeyCode::Enter), Outcome::Sync);
         assert!(!modal.state().welcome);
         assert!(modal.is_dirty());
@@ -451,7 +617,7 @@ mod tests {
             vec![Setting::Welcome(false)],
             "one staged change"
         );
-        assert_eq!(modal.rows()[3].1, "off");
+        assert_eq!(modal.rows()[0].1, "off");
     }
 
     #[test]
@@ -536,7 +702,7 @@ mod tests {
         for _ in 0..20 {
             press(&mut modal, KeyCode::Down);
         }
-        assert_eq!(modal.selected(), LABELS.len() - 1);
+        assert_eq!(modal.selected(), Category::Appearance.labels().len() - 1);
     }
 
     #[test]
@@ -566,7 +732,7 @@ mod tests {
         }
         assert_eq!(press(&mut modal, KeyCode::Esc), Outcome::Stay);
         assert_eq!(modal.query(), "");
-        assert_eq!(modal.rows().len(), LABELS.len());
+        assert_eq!(modal.rows().len(), Category::Appearance.labels().len());
         assert_eq!(press(&mut modal, KeyCode::Esc), Outcome::Close);
     }
 
@@ -579,7 +745,7 @@ mod tests {
         assert_eq!(press(&mut modal, KeyCode::Enter), Outcome::Sync);
         press(&mut modal, KeyCode::Backspace);
         press(&mut modal, KeyCode::Backspace);
-        assert_eq!(modal.rows().len(), LABELS.len());
+        assert_eq!(modal.rows().len(), Category::Appearance.labels().len());
     }
 
     #[test]
@@ -608,6 +774,62 @@ mod tests {
         assert_eq!(modal.status().map(|(_, error)| error), Some(true));
         press_ctrl(&mut modal, 'z');
         assert!(modal.status().is_none(), "an undo clears it");
+    }
+
+    #[test]
+    fn tab_walks_the_categories_and_escape_comes_back() {
+        let mut modal = modal();
+        assert_eq!(modal.category(), Category::Appearance);
+        assert_eq!(press(&mut modal, KeyCode::Tab), Outcome::Stay);
+        assert_eq!(modal.category(), Category::Effects);
+        assert_eq!(modal.rows().len(), Category::Effects.labels().len());
+        assert_eq!(press(&mut modal, KeyCode::Tab), Outcome::Stay);
+        assert_eq!(modal.category(), Category::Keys);
+        assert_eq!(press(&mut modal, KeyCode::Enter), Outcome::Stay);
+        assert_eq!(press(&mut modal, KeyCode::Esc), Outcome::Stay);
+        assert_eq!(modal.category(), Category::Effects);
+        assert_eq!(press(&mut modal, KeyCode::BackTab), Outcome::Stay);
+        assert_eq!(modal.category(), Category::Appearance);
+    }
+
+    #[test]
+    fn the_keys_category_lists_and_filters_effective_chords() {
+        let mut modal = modal().with_keys(
+            vec![
+                ("pin".to_owned(), "f8".to_owned()),
+                ("workspace".to_owned(), "f5".to_owned()),
+            ],
+            Some("`f5` already bound to inspect".to_owned()),
+        );
+        press(&mut modal, KeyCode::Tab);
+        press(&mut modal, KeyCode::Tab);
+        assert_eq!(modal.category(), Category::Keys);
+        assert_eq!(modal.key_rows().len(), 2);
+        press(&mut modal, KeyCode::Char('p'));
+        assert_eq!(modal.key_rows(), vec![("pin".to_owned(), "f8".to_owned())]);
+        assert_eq!(modal.key_error(), Some("`f5` already bound to inspect"));
+    }
+
+    #[test]
+    fn a_conflict_offers_reload_overwrite_or_escape() {
+        let mut modal = modal();
+        modal.set_conflict();
+        assert!(modal.conflict());
+        assert_eq!(press(&mut modal, KeyCode::Char('r')), Outcome::ReloadConfig);
+        assert!(!modal.conflict());
+
+        modal.set_conflict();
+        assert_eq!(
+            press(&mut modal, KeyCode::Char('o')),
+            Outcome::OverwriteConfig
+        );
+        assert!(!modal.conflict());
+
+        modal.set_status("not saved", true);
+        modal.set_conflict();
+        assert_eq!(press(&mut modal, KeyCode::Esc), Outcome::Stay);
+        assert!(!modal.conflict());
+        assert!(modal.status().is_none(), "dismissing clears the result");
     }
 
     #[test]

@@ -407,25 +407,36 @@ information behind it: with `progress = false` the state word still says
 `working`; with `welcome = false` the footer still carries the model, mode and
 directory.
 
-`/settings` opens the same keys as a list. Typing filters the rows through the
-same fuzzy matcher the command palette uses; `Up`/`Down` move, `Enter` or space
-previews the next value, and `Esc` clears the search first and closes on the
-second press. A preview changes the running screen but writes nothing: the row
-grows a `*` and the detail line says `preview only`. `Ctrl+S` saves every staged
-row to this file; `Ctrl+Z` restores them, and closing with `Esc` restores them
-too. The row's source is named beside its value — `config`, `environment` or
-`default` — and `NIKI_ASCII` still wins over the file for the glyph row, so a
-recording or a CI run is deterministic. A session started without a
-configuration file still previews and applies the change, but has nowhere to
-write it.
+`/settings` opens a page with three categories: **appearance** (theme, motion,
+glyphs), **effects** (welcome, progress, shimmer, title) and **keys** (the
+effective chords, read-only). `Tab`/`BackTab` move between categories; a wide
+terminal puts them in a rail at the left, a narrow one turns them into a header
+row. Typing filters the rows through the same fuzzy matcher the command palette
+uses; `Up`/`Down` move, `Enter` or space previews the next value, and `Esc`
+clears the search first, steps back one category, and closes from the first
+one. A preview changes the running screen but writes nothing: the row grows a
+`*` and the detail line says `preview only`. `Ctrl+S` saves every staged row to
+this file; `Ctrl+Z` restores them, and closing with `Esc` restores them too. The
+row's source is named beside its value — `config`, `environment` or `default` —
+and `NIKI_ASCII` still wins over the file for the glyph row, so a recording or a
+CI run is deterministic. A session started without a configuration file still
+previews and applies the change, but has nowhere to write it.
+
+The **keys** category lists every action with the chord that currently reaches
+it, including a chord added under `[keys]`; typing narrows the list by action
+name, and a `[keys]` pair that no longer validates is reported above the rows.
 
 A save keeps every other table, every comment and the file's permissions. It
 lands in a temporary file beside `config.toml` and is renamed over it, so a
-reader never sees a half-written file. If the file changed after the settings
-screen opened — another editor, a sync tool, a second Niki — the save is
-refused, the staged rows stay staged and the screen says so; reopen
-`/settings` to load the new contents. A file that cannot be read is reported
-and left untouched rather than replaced with an empty one.
+reader never sees a half-written file. The result is named beside the rows:
+`saved to <path>`, `kept for this session; the file was not saved` or
+`not saved: …`. If the file changed after the settings screen opened — another
+editor, a sync tool, a second Niki — the save is refused, the staged rows stay
+staged and the screen says so. `r` reloads the changed file and `Ctrl+S` retries
+with the new contents; `o` overwrites the file with the staged rows only,
+leaving unrelated tables and comments alone; `Esc` keeps the file and returns to
+the staged rows. A file that cannot be read is reported and left untouched
+rather than replaced with an empty one.
 
 ## Accessibility
 

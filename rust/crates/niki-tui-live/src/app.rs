@@ -2453,9 +2453,40 @@ impl App {
             .map(|palette| palette.name.to_owned())
             .collect();
         let sources = self.settings_sources();
+        let keys = self
+            .keymap
+            .bindings()
+            .iter()
+            .filter_map(|binding| {
+                let action = binding.action.as_str();
+                (!action.is_empty()).then(|| (action.to_owned(), chord_label(binding)))
+            })
+            .collect();
         self.modal = Some(Modal::Settings(
-            SettingsModal::new(state, themes).with_sources(sources),
+            SettingsModal::new(state, themes)
+                .with_sources(sources)
+                .with_keys(keys, self.key_conflict()),
         ));
+    }
+
+    /// Why the file's `[keys]` no longer validates, if it changed under us.
+    ///
+    /// Startup refuses a bad table, so this can only report an edit made while
+    /// the app is running. A file that does not parse is named as such rather
+    /// than treated as "no overrides".
+    fn key_conflict(&self) -> Option<String> {
+        let path = self.config_path.as_ref()?;
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(_) => return None,
+        };
+        let config = match Config::from_str(&text) {
+            Ok(config) => config,
+            Err(_) => return Some("config.toml does not parse; keys were not checked".to_owned()),
+        };
+        niki_tui::Keymap::with_overrides(&config.keys)
+            .err()
+            .map(|error| error.to_string())
     }
 
     /// Where each `[ui]` value's effective value came from, in row order.
@@ -2545,11 +2576,14 @@ impl App {
                 UiWrite::Conflict => {
                     let text = match &path {
                         Some(path) => format!(
-                            "not saved: {path} changed on disk; reopen /settings to reload it"
+                            "not saved: {path} changed on disk; r reloads, o overwrites, esc keeps the file"
                         ),
                         None => "not saved: no configuration file".to_owned(),
                     };
                     self.set_settings_status(text, true);
+                    if let Some(Modal::Settings(modal)) = self.modal.as_mut() {
+                        modal.set_conflict();
+                    }
                     if let Some(path) = &self.config_path {
                         self.transcript.push_notice(format!(
                             "{} changed on disk; the remaining settings were not saved",
@@ -2578,6 +2612,58 @@ impl App {
         if let Some(Modal::Settings(modal)) = self.modal.as_mut() {
             modal.set_status(text, error);
         }
+    }
+
+    /// `r` after a refused save: take the file that is on disk now as the
+    /// baseline, keep the staged values, and let `Ctrl+S` retry against it.
+    fn reload_config_after_conflict(&mut self) {
+        let Some(path) = self.config_path.clone() else {
+            return;
+        };
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                self.config_baseline = ConfigBaseline::Read(bytes);
+                self.set_settings_status(
+                    format!("reloaded {}; ctrl+s retries", path.display()),
+                    false,
+                );
+            }
+            Err(error) => self.set_settings_status(
+                format!("could not reload {}: {error}", path.display()),
+                true,
+            ),
+        }
+    }
+
+    /// `o` after a refused save: the person chose this write over the edit on
+    /// disk, so re-read the file as the baseline and write only the staged keys.
+    /// Unrelated tables and comments still survive `update_ui`.
+    fn overwrite_settings_after_conflict(&mut self) {
+        let Some(path) = self.config_path.clone() else {
+            return;
+        };
+        let staged = match self.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.changed(),
+            _ => return,
+        };
+        if staged.is_empty() {
+            self.set_settings_status("nothing is staged".to_owned(), false);
+            return;
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => self.config_baseline = ConfigBaseline::Read(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.config_baseline = ConfigBaseline::Missing;
+            }
+            Err(error) => {
+                self.set_settings_status(
+                    format!("could not read {}: {error}", path.display()),
+                    true,
+                );
+                return;
+            }
+        }
+        self.commit_settings(&staged);
     }
 
     /// Persist one `[ui]` key, when the host named a configuration file.
@@ -2663,6 +2749,14 @@ impl App {
             }
             Outcome::Apply(settings) => {
                 self.commit_settings(&settings);
+                None
+            }
+            Outcome::ReloadConfig => {
+                self.reload_config_after_conflict();
+                None
+            }
+            Outcome::OverwriteConfig => {
+                self.overwrite_settings_after_conflict();
                 None
             }
             Outcome::Session(id) => {
@@ -9357,6 +9451,112 @@ mod tests {
         };
         assert!(error, "the inline result reads as a failure");
         assert!(text.contains("changed on disk"), "{text}");
+    }
+
+    #[test]
+    fn a_conflict_reloads_on_r_and_the_retry_keeps_the_external_edit() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"niki\" # mine\n").expect("fixture");
+        let mut app = config_app(&path);
+        app.open_settings();
+        press(&mut app, KeyCode::Enter);
+        let staged = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.state().theme.clone(),
+            other => panic!("settings open: {other:?}"),
+        };
+        std::fs::write(
+            &path,
+            "[ui]\ntheme = \"niki\" # mine\nmotion = \"reduced\"\n",
+        )
+        .expect("external edit");
+        press_ctrl(&mut app, 's');
+        press(&mut app, KeyCode::Char('r'));
+        let (text, error) = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.status().expect("reload result"),
+            other => panic!("settings open: {other:?}"),
+        };
+        assert!(!error, "{text}");
+        assert!(text.contains("reloaded"), "{text}");
+        press_ctrl(&mut app, 's');
+        let saved = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            saved.contains(&format!("theme = \"{staged}\" # mine")),
+            "{saved}"
+        );
+        assert!(saved.contains("motion = \"reduced\""), "{saved}");
+    }
+
+    #[test]
+    fn a_conflict_overwrites_on_o_and_preserves_unrelated_keys() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"niki\"\n").expect("fixture");
+        let mut app = config_app(&path);
+        app.open_settings();
+        press(&mut app, KeyCode::Enter);
+        let staged = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.state().theme.clone(),
+            other => panic!("settings open: {other:?}"),
+        };
+        std::fs::write(&path, "[ui]\ntheme = \"niki\"\nprogress = false\n").expect("external edit");
+        press_ctrl(&mut app, 's');
+        press(&mut app, KeyCode::Char('o'));
+        let saved = std::fs::read_to_string(&path).expect("read");
+        assert!(saved.contains(&format!("theme = \"{staged}\"")), "{saved}");
+        assert!(saved.contains("progress = false"), "{saved}");
+    }
+
+    #[test]
+    fn escape_dismisses_a_conflict_and_keeps_the_file() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"niki\"\n").expect("fixture");
+        let mut app = config_app(&path);
+        app.open_settings();
+        press(&mut app, KeyCode::Enter);
+        std::fs::write(&path, "[ui]\ntheme = \"high-contrast\"\n").expect("external edit");
+        press_ctrl(&mut app, 's');
+        press(&mut app, KeyCode::Esc);
+        let modal = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal,
+            other => panic!("settings stays open: {other:?}"),
+        };
+        assert!(!modal.conflict());
+        assert!(modal.status().is_none());
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("high-contrast"), "{text}");
+    }
+
+    #[test]
+    fn the_settings_page_has_categories_and_a_keys_view() {
+        let mut app = app();
+        app.open_settings();
+        press(&mut app, KeyCode::Tab);
+        let effects = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.rows().len(),
+            other => panic!("settings open: {other:?}"),
+        };
+        assert_eq!(effects, 4, "effects owns four rows");
+        press(&mut app, KeyCode::Tab);
+        let keys = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.key_rows(),
+            other => panic!("settings open: {other:?}"),
+        };
+        assert!(
+            keys.iter()
+                .any(|(action, chord)| action == "workspace" && chord == "f5"),
+            "{keys:?}"
+        );
+        type_text(&mut app, "pin");
+        let filtered = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.key_rows(),
+            other => panic!("settings open: {other:?}"),
+        };
+        assert!(
+            filtered.iter().all(|(action, _)| action == "pin"),
+            "{filtered:?}"
+        );
     }
 
     #[test]

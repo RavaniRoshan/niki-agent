@@ -10,6 +10,13 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Settings page. `/settings` now has appearance, effects and a read-only keys
+  category, laid out as a rail on wide terminals and a header row on narrow
+  ones. The keys category lists every action with its effective chord and
+  filters by name. A save names its result beside the rows; when the file
+  changed on disk, `r` reloads it, `o` overwrites it with the staged rows only,
+  and `Esc` keeps the file. `Tab`/`BackTab` walk the categories, and `Esc`
+  steps back one before it closes.
 - Guided start. `/tour` prints a five-step map of the workspace review loop —
   the composer, `F5`/`F6`, `F4`/`F3`, `F8`/`F9`, `Alt`+`Enter`, and
   `F11`/`F12`/`Ctrl`+`X` — and `/whats-new` summarises this release in one

@@ -55,7 +55,13 @@ fn the_list_starts_on_what_the_session_is_using() {
     let rows = modal.rows();
     assert_eq!(rows[0], ("theme", "niki".to_owned()));
     assert_eq!(rows[1], ("motion", "full".to_owned()));
-    assert_eq!(rows[3], ("welcome", "on".to_owned()));
+    assert_eq!(rows[2], ("glyphs", "unicode".to_owned()));
+    assert_eq!(rows.len(), 3, "appearance is the first category");
+    press(&mut app, KeyCode::Tab);
+    let Some(Modal::Settings(modal)) = &app.modal else {
+        panic!("settings modal");
+    };
+    assert_eq!(modal.rows()[0], ("welcome", "on".to_owned()));
 }
 
 #[test]
@@ -86,9 +92,7 @@ fn a_switch_is_applied_to_the_screen_and_written_as_a_bool() {
     let mut app = app(&path);
     open(&mut app);
 
-    for _ in 0..3 {
-        press(&mut app, KeyCode::Down);
-    }
+    press(&mut app, KeyCode::Tab);
     assert!(press(&mut app, KeyCode::Enter).is_none());
     assert!(!app.effects.welcome, "the block is gone for this session");
     let preview = fs::read_to_string(&path).expect("seeded");

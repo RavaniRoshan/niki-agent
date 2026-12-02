@@ -28,7 +28,7 @@ pub use help::{HelpOverlay, describe};
 pub use model::{ModelChoice, ModelPicker};
 pub use palette::{PaletteChoice, PaletteEntry, PaletteKind, PaletteModal};
 pub use question::{QuestionModal, QuestionReply, QuestionRow};
-pub use settings::{Setting, SettingsModal, SettingsState};
+pub use settings::{Category, Setting, SettingsModal, SettingsState};
 pub use status::{StatusCard, StatusField};
 pub use threads::{NO_PROMPT, ThreadEntry, ThreadPicker};
 pub use trust::TrustModal;
@@ -86,6 +86,10 @@ pub enum Outcome {
     Sync,
     /// The person asked to save these staged settings to the file.
     Apply(Vec<Setting>),
+    /// The person asked to reload the changed file and keep the staged values.
+    ReloadConfig,
+    /// The person asked to write the staged values over the changed file.
+    OverwriteConfig,
     /// The person granted this workspace their trust.
     Trust,
     /// The person chose a palette row to run.
