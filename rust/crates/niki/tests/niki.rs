@@ -1246,3 +1246,57 @@ fn a_subagent_turn_does_not_notify() {
     assert_eq!(documents[0]["steps"], 2);
     assert_eq!(documents[0]["tool_calls"], 1);
 }
+
+#[test]
+fn continue_gives_the_model_back_the_tool_call_and_its_result() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let home = tempfile::tempdir().expect("home");
+    std::fs::write(workspace.path().join("notes.txt"), "the secret is 42\n").expect("notes");
+    let (base_url, seen) = serve(vec![
+        read_file_turn("notes.txt"),
+        answer_turn(),
+        answer_turn(),
+    ]);
+    let config = home.path().join("config.toml");
+    write_config(&config, &base_url);
+
+    let run = |prompt: &str, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_niki"))
+            .args(["-n", prompt, "--quiet", "--mode", "auto"])
+            .args(extra)
+            .arg("--config")
+            .arg(&config)
+            .arg("--root")
+            .arg(workspace.path())
+            .env("NIKI_TEST_KEY", "test-key")
+            .env("NIKI_HOME", home.path())
+            .output()
+            .expect("run niki")
+    };
+    let first = run("read notes.txt", &[]);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let second = run("what was in it?", &["--continue"]);
+    assert!(
+        second.status.success(),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+
+    let requests = seen.lock().expect("lock");
+    assert_eq!(requests.len(), 3, "two model turns, then one resumed turn");
+    let resumed = &requests[2];
+    assert!(
+        resumed.contains("\"role\":\"tool\""),
+        "the result is sent again: {resumed}"
+    );
+    assert!(
+        resumed.contains("the secret is 42"),
+        "with what the tool read: {resumed}"
+    );
+    assert!(resumed.contains("\"tool_calls\""), "{resumed}");
+    assert!(resumed.contains("what was in it?"), "{resumed}");
+}

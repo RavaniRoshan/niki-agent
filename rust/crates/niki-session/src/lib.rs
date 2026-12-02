@@ -79,6 +79,12 @@ CREATE TABLE IF NOT EXISTS session_views (
     payload TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS histories (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+    payload TEXT NOT NULL,
+    message_id INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS recipes (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     cwd TEXT NOT NULL,
@@ -513,6 +519,19 @@ impl SessionStore {
             "INSERT INTO edits (session_id, call_id, path, before_sha, after_sha, before_text, restorable, created_at)
              SELECT ?1, call_id, path, before_sha, after_sha, before_text, restorable, created_at
              FROM edits WHERE session_id = ?2",
+            params![id.as_str(), session.as_str()],
+        )?;
+        // The copied history's watermark names the source's message ids; the
+        // copy renumbers its rows, so the snapshot covers them only when the
+        // source had none after it. Otherwise the copy rebuilds from rows.
+        transaction.execute(
+            "INSERT INTO histories (session_id, payload, message_id, updated_at)
+             SELECT ?1, h.payload,
+                    (SELECT COALESCE(MAX(id), 0) FROM messages WHERE session_id = ?1),
+                    h.updated_at
+             FROM histories h
+             WHERE h.session_id = ?2
+               AND h.message_id >= (SELECT COALESCE(MAX(id), 0) FROM messages WHERE session_id = ?2)",
             params![id.as_str(), session.as_str()],
         )?;
         transaction.execute(
@@ -1078,6 +1097,51 @@ impl SessionStore {
     pub fn image(dir: &Path, saved: &SavedImage) -> Option<Image> {
         let data = std::fs::read(dir.join(saved.file_name())).ok()?;
         Image::from_bytes(saved.name.clone(), data).ok()
+    }
+
+    /// Keep the model's conversation for a session, replacing the last one.
+    ///
+    /// `payload` is opaque here; the agent crate writes and reads it. The
+    /// snapshot covers every message row written so far, and a later resume
+    /// rebuilds only the rows after it from their text.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::UnknownSession`] for an id this store did not
+    /// create, and [`SessionError::Sqlite`] when the write fails.
+    pub fn save_history(&self, session: &SessionId, payload: &str) -> Result<(), SessionError> {
+        self.ensure_session(session)?;
+        let watermark: i64 = self.connection.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM messages WHERE session_id = ?1",
+            params![session.as_str()],
+            |row| row.get(0),
+        )?;
+        self.connection.execute(
+            "INSERT INTO histories (session_id, payload, message_id, updated_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(session_id) DO UPDATE SET
+                payload = excluded.payload,
+                message_id = excluded.message_id,
+                updated_at = excluded.updated_at",
+            params![session.as_str(), payload, watermark, now()?],
+        )?;
+        Ok(())
+    }
+
+    /// The saved conversation and the last message row it covers, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Sqlite`] when the query fails.
+    pub fn history(&self, session: &SessionId) -> Result<Option<(String, i64)>, SessionError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT payload, message_id FROM histories WHERE session_id = ?1",
+                params![session.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
     }
 
     /// Every message of a session, oldest first.

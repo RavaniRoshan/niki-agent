@@ -310,15 +310,17 @@ impl Server {
         // Drop any live agent and hand the next request the same conversation
         // the editor just replayed, rebuilt from the store the same way the
         // screen and headless surfaces do.
-        let media = store
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .media_dir();
-        let (history, report) = niki_agent::history::from_stored(&rows, media.as_deref());
+        let (history, report) = {
+            let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+            match &session.store_id {
+                Some(id) => niki_agent::history::restore(&store, id, &rows),
+                None => niki_agent::history::from_stored(&rows, store.media_dir().as_deref()),
+            }
+        };
         if !report.is_complete() {
             eprintln!(
-                "niki: warning: the loaded session lacks {} image(s) and {} tool row(s); \
-                 only prompts and answers will replay to the model",
+                "niki: warning: the loaded session lacks {} image(s) and {} tool row(s) \
+                 the model cannot be given back",
                 report.missing_images, report.skipped_tool_rows
             );
         }
@@ -396,6 +398,7 @@ impl Server {
             emitter.finish(reason);
             (outcome, agent.history().to_vec())
         };
+        self.save_history(session, &history);
         inner.history = history;
         match outcome {
             Ok(outcome) => Ok(json!({ "stopReason": stop_reason(&outcome) })),
@@ -453,6 +456,17 @@ impl Server {
 
     async fn session(&self, id: &str) -> Option<Arc<SessionHandle>> {
         self.sessions.lock().await.get(id).cloned()
+    }
+
+    /// Keep the model's conversation beside the rows, for the next load.
+    fn save_history(&self, session: &SessionHandle, history: &[niki_agent::Message]) {
+        let (Some(store), Some(id)) = (&self.store, &session.store_id) else {
+            return;
+        };
+        let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Err(error) = niki_agent::history::save(&store, id, history) {
+            eprintln!("niki: warning: the conversation was not saved for session/load: {error}");
+        }
     }
 
     /// Store one row and every image it carried.

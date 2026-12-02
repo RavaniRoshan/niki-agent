@@ -234,6 +234,7 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
                 }
                 WorkerEvent::Compacted { result, fallback } => app.compacted(result, fallback),
                 WorkerEvent::Recap(result) => app.recapped(result),
+                WorkerEvent::History(messages) => app.keep_history(&messages),
                 WorkerEvent::Update(result) => app.updated(result),
                 WorkerEvent::Preview(result) => app.previewed(result),
                 WorkerEvent::Screenshot(result) => app.previewed_screenshot(result),

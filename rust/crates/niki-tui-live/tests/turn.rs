@@ -203,6 +203,12 @@ fn pump(app: &mut App, worker: &mut WorkerHandle) -> Vec<AgentEvent> {
             }
             Some(WorkerEvent::Finished(result)) => {
                 let next = app.finish(result.map_err(|message| message.to_string()));
+                // The conversation follows the finish, so the screen can keep
+                // it beside the rows that were just written.
+                match worker.recv_timeout(Duration::from_secs(10)) {
+                    Some(WorkerEvent::History(messages)) => app.keep_history(&messages),
+                    other => panic!("expected the turn's history, got {other:?}"),
+                }
                 if let Some(Command::Submit(prompt)) = next {
                     assert!(worker.submit(prompt), "the worker is running");
                 }
@@ -221,6 +227,7 @@ fn pump(app: &mut App, worker: &mut WorkerHandle) -> Vec<AgentEvent> {
             }
             Some(WorkerEvent::Audit(audit)) => app.show_audit(audit),
             Some(WorkerEvent::Compacted { result, fallback }) => app.compacted(result, fallback),
+            Some(WorkerEvent::History(_)) => {}
             Some(WorkerEvent::Recap(result)) => panic!("this turn asks no recap: {result:?}"),
             Some(WorkerEvent::Update(result)) => panic!("this turn asks no update: {result:?}"),
             Some(WorkerEvent::Preview(result)) => panic!("this turn asks no preview: {result:?}"),
@@ -326,6 +333,7 @@ fn compact_summarises_older_turns_through_the_agent() {
             .recv_timeout(Duration::from_secs(10))
             .expect("a compaction result")
         {
+            WorkerEvent::History(_) => {}
             WorkerEvent::Recap(result) => panic!("this turn asks no recap: {result:?}"),
             WorkerEvent::Update(result) => panic!("this turn asks no update: {result:?}"),
             WorkerEvent::Preview(result) => panic!("this turn asks no preview: {result:?}"),
@@ -391,6 +399,7 @@ fn recap_asks_the_provider_and_shows_one_notice() {
             .recv_timeout(Duration::from_secs(10))
             .expect("a recap result")
         {
+            WorkerEvent::History(_) => {}
             WorkerEvent::Recap(result) => {
                 let text = result.expect("the provider answered");
                 assert!(text.contains("one answer"), "{text}");
@@ -440,6 +449,7 @@ fn recap_before_any_turn_says_there_is_nothing_to_recap() {
             .recv_timeout(Duration::from_secs(10))
             .expect("a recap result")
         {
+            WorkerEvent::History(_) => {}
             WorkerEvent::Recap(outcome) => recap = Some(outcome),
             WorkerEvent::Context { .. } => {}
             other => panic!("unexpected {other:?}"),
@@ -488,6 +498,7 @@ fn compact_without_a_provider_falls_back_and_says_so() {
             .recv_timeout(Duration::from_secs(10))
             .expect("a compaction result")
         {
+            WorkerEvent::History(_) => {}
             WorkerEvent::Recap(result) => panic!("this turn asks no recap: {result:?}"),
             WorkerEvent::Update(result) => panic!("this turn asks no update: {result:?}"),
             WorkerEvent::Preview(result) => panic!("this turn asks no preview: {result:?}"),
@@ -628,6 +639,7 @@ fn cancelling_keeps_the_text_the_turn_already_wrote() {
             }
             WorkerEvent::Audit(audit) => app.show_audit(audit),
             WorkerEvent::Compacted { result, fallback } => app.compacted(result, fallback),
+            WorkerEvent::History(_) => {}
             WorkerEvent::Recap(result) => panic!("this turn asks no recap: {result:?}"),
             WorkerEvent::Update(result) => panic!("this turn asks no update: {result:?}"),
             WorkerEvent::Preview(result) => panic!("this turn asks no preview: {result:?}"),
@@ -712,6 +724,7 @@ fn pump_answering(app: &mut App, worker: &mut WorkerHandle, keys: &[KeyCode]) ->
             }
             Some(WorkerEvent::Audit(audit)) => app.show_audit(audit),
             Some(WorkerEvent::Compacted { result, fallback }) => app.compacted(result, fallback),
+            Some(WorkerEvent::History(_)) => {}
             Some(WorkerEvent::Recap(result)) => panic!("this turn asks no recap: {result:?}"),
             Some(WorkerEvent::Update(result)) => panic!("this turn asks no update: {result:?}"),
             Some(WorkerEvent::Preview(result)) => panic!("this turn asks no preview: {result:?}"),
@@ -787,6 +800,7 @@ fn pump_question(app: &mut App, worker: &mut WorkerHandle, keys: &[KeyCode]) -> 
             }
             Some(WorkerEvent::Audit(audit)) => app.show_audit(audit),
             Some(WorkerEvent::Compacted { result, fallback }) => app.compacted(result, fallback),
+            Some(WorkerEvent::History(_)) => {}
             Some(WorkerEvent::Recap(result)) => panic!("this turn asks no recap: {result:?}"),
             Some(WorkerEvent::Update(result)) => panic!("this turn asks no update: {result:?}"),
             Some(WorkerEvent::Preview(result)) => panic!("this turn asks no preview: {result:?}"),

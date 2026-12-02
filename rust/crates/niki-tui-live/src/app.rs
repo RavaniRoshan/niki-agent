@@ -5090,6 +5090,25 @@ impl App {
         }
     }
 
+    /// Keep the model's conversation beside the session's rows, so `/resume`
+    /// gives back its tool calls and results instead of only the text.
+    pub fn keep_history(&mut self, messages: &[niki_agent::Message]) {
+        let (Some(store), Some(session)) = (&self.sessions, &self.session) else {
+            return;
+        };
+        if messages.is_empty() {
+            return;
+        }
+        if let Err(error) = niki_agent::history::save(store, session, messages) {
+            if !self.journal_warned {
+                self.journal_warned = true;
+                self.transcript.push_notice(format!(
+                    "warning: the conversation was not saved for resume: {error}"
+                ));
+            }
+        }
+    }
+
     /// Print the recap `/recap` asked for, then return to idle.
     ///
     /// The recap is text for the person, not a turn: it is one notice row and
@@ -5312,12 +5331,10 @@ impl App {
             ));
             return None;
         };
-        let media = store.media_dir();
         match store.load(&id) {
             Ok(messages) => {
                 let returning = id.as_str().to_owned();
-                let (history, report) =
-                    niki_agent::history::from_stored(&messages, media.as_deref());
+                let (history, report) = niki_agent::history::restore(store, &id, &messages);
                 self.transcript.clear();
                 for message in &messages {
                     self.replay(&message.role, &message.content, &message.images);

@@ -1107,6 +1107,12 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
                     "niki: warning: the session was not saved: {}",
                     sanitize_terminal(&format!("{error:#}"))
                 );
+            } else if let Err(error) = niki_agent::history::save(store, session, agent.messages())
+            {
+                eprintln!(
+                    "niki: warning: the conversation was not saved for --resume: {}",
+                    sanitize_terminal(&error.to_string())
+                );
             }
         }
 
@@ -1209,8 +1215,7 @@ fn open_session(options: &Options, root: &Path) -> Result<Resumed> {
         )
     })?;
     let rows = store.load(&summary.id).context("read the saved session")?;
-    let media = store.media_dir();
-    let (history, report) = niki_agent::history::from_stored(&rows, media.as_deref());
+    let (history, report) = niki_agent::history::restore(&store, &summary.id, &rows);
     if report.missing_images > 0 {
         eprintln!(
             "niki: warning: {} attached image(s) are no longer on disk; resumed without them",

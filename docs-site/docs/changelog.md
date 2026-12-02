@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 2496da00ba65c3d853bab8cdf288c7568c7ddba3e22313e55e16a9dcfdaf0396
+  source-sha256: 3aa845774a09b174306bcb17f5911cd274f707c2332557efbaf8ffc15f0a9e7c
 -->
 # Changelog
 
@@ -176,6 +176,11 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- Resuming a session gives the model back its tool calls and their results,
+  and the summary `/compact` left, instead of only prompts and answers. The
+  full-screen app, `niki -n --resume` and an editor's `session/load` save the
+  model's conversation beside the rows after each turn; a session saved before
+  this release resumes as it did.
 - The app no longer assumes 24-bit colour. A terminal that does not report it
   gets the nearest of 256 colours, `NO_COLOR` or `TERM=dumb` turns colour off
   with highlights in reverse video, and `NIKI_COLOR` overrides the guess.

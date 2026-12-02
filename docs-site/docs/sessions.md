@@ -74,9 +74,12 @@ The workspace is `--root`, or the current directory. The stored `cwd` text is
 compared as it was written, so run from the same directory the session was
 created in.
 
-A resumed run sends the saved `user` and `assistant` rows again, oldest first,
-before the new prompt. Tool rows stay in the store and are not resent, because a
-stored row carries no tool-call id for the model to answer.
+A resumed run gives the model back the conversation it last had, before the
+new prompt: prompts, answers, tool calls with their results, and a compaction
+summary if there was one. Every surface saves it beside the rows after each
+turn. A session saved before that existed sends its `user` and `assistant`
+rows only; its tool rows stay in the store, because a row carries no tool-call
+id for the model to answer.
 
 ```bash
 niki sessions list                                   # find the id first
@@ -113,10 +116,11 @@ store that lists nothing prints `no sessions are saved yet`.
 Without an argument, `/resume` lists the newest 20 sessions and prints their
 indices. With one, it accepts an index or the beginning of an id, rebuilds the
 saved transcript into the view and makes that session the one the app writes
-into. The stored `user` and `assistant` rows are also handed to the model, so
-the next turn continues with the earlier prompts, answers and attached images;
-tool rows stay in the store because they carry no tool-call id. If an attached
-image is no longer on disk, the app says how many were skipped.
+into. The model gets the conversation back too, tool calls and their results
+included, so the next turn continues with what it already read; an older
+session without a saved conversation sends its prompts, answers and attached
+images only. If an attached image is no longer on disk, the app says how many
+were skipped.
 
 ```text
 /resume

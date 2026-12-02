@@ -339,10 +339,12 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 newest rows in the view. The session store keeps the original rows, so a
 `/resume` shows the uncompressed record.
 
-`/resume` redraws the selected session and seeds the model with its stored
-prompts and answers, so the next turn continues where the last one stopped.
-Tool rows stay in the store: a stored row carries no tool-call id, so replaying
-one would send the model a result it cannot answer.
+`/resume` redraws the selected session and gives the model back the
+conversation it last had: prompts, answers, tool calls with their results, and
+any summary `/compact` left, so the next turn continues where the last one
+stopped. A session saved before this was recorded gets its prompts and answers
+only; its tool rows stay in the store, because a row carries no tool-call id to
+pair a result with.
 
 A turn can start a shell command with `background: true` on the `shell` tool.
 The turn returns at once with the process id, and the command keeps running

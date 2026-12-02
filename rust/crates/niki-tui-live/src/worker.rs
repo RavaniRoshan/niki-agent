@@ -82,6 +82,10 @@ pub enum WorkerEvent {
     },
     /// A `/recap` finished: the summary text, or why there is none.
     Recap(Result<String, String>),
+    /// The model's conversation after a turn or a compaction, for the screen
+    /// to keep beside the session's rows. It follows the event that wrote
+    /// those rows, so the snapshot covers them.
+    History(Vec<niki_agent::Message>),
     /// A `/update` finished: what to tell the person, or why it failed.
     Update(Result<String, String>),
     /// A `/preview` finished: the page's structure, or why it could not be read.
@@ -111,6 +115,7 @@ impl std::fmt::Debug for WorkerEvent {
                 .field("announce", announce)
                 .finish(),
             Self::Audit(audit) => f.debug_tuple("Audit").field(audit).finish(),
+            Self::History(messages) => f.debug_tuple("History").field(&messages.len()).finish(),
             Self::Recap(result) => f
                 .debug_tuple("Recap")
                 .field(&result.as_ref().map(|_| "ok").map_err(String::as_str))
@@ -441,6 +446,7 @@ impl WorkerHandle {
                         let _ = event_tx.send(WorkerEvent::Finished(
                             result.map_err(|error| error.to_string()),
                         ));
+                        let _ = event_tx.send(WorkerEvent::History(history.clone()));
                     }
                     Request::Compact(keep_last) => {
                         let (result, fallback) = match agent.as_mut() {
@@ -458,8 +464,12 @@ impl WorkerHandle {
                                 None => (Ok(running.compact_without_model(keep_last)), true),
                             },
                         };
+                        if let Some(running) = agent.as_ref() {
+                            history = running.history().to_vec();
+                        }
                         send_context(&event_tx, agent.as_ref());
                         let _ = event_tx.send(WorkerEvent::Compacted { result, fallback });
+                        let _ = event_tx.send(WorkerEvent::History(history.clone()));
                     }
                     Request::Audit => {
                         let audit = agent
