@@ -1442,11 +1442,127 @@ fn marker_width(kind: RowKind, glyphs: Glyphs) -> usize {
     }
 }
 
+/// The Markdown styles a palette paints answers with, in the transcript and
+/// in the overlay alike.
+pub(crate) fn markdown_theme(palette: &Palette, ascii: bool) -> niki_render::MarkdownTheme {
+    use niki_render::MarkdownTheme;
+    let rgb = |color: niki_tui_themes::Rgb| niki_render::Rgb::new(color.r, color.g, color.b);
+    let colored = |color: niki_tui_themes::Rgb| SpanStyle {
+        color: Some(rgb(color)),
+        ..SpanStyle::PLAIN
+    };
+    let mut headings = MarkdownTheme::plain().headings;
+    for heading in &mut headings {
+        heading.color = Some(rgb(palette.accent));
+    }
+    let code = SpanStyle {
+        code: true,
+        ..colored(palette.muted)
+    };
+    MarkdownTheme {
+        text: colored(palette.body),
+        headings,
+        code,
+        code_keyword: SpanStyle {
+            code: true,
+            bold: true,
+            ..colored(palette.accent)
+        },
+        code_string: SpanStyle {
+            code: true,
+            ..colored(palette.ok)
+        },
+        code_comment: SpanStyle {
+            code: true,
+            italic: true,
+            ..colored(palette.muted)
+        },
+        code_number: SpanStyle {
+            code: true,
+            ..colored(palette.error)
+        },
+        code_span: code,
+        strong: SpanStyle {
+            bold: true,
+            ..colored(palette.body)
+        },
+        emphasis: SpanStyle {
+            italic: true,
+            ..colored(palette.body)
+        },
+        link: SpanStyle {
+            underline: true,
+            link: true,
+            ..colored(palette.accent)
+        },
+        quote: SpanStyle {
+            quote: true,
+            ..colored(palette.muted)
+        },
+        list_marker: SpanStyle {
+            bold: true,
+            ..colored(palette.accent)
+        },
+        rule: colored(palette.muted),
+        bullet: "-",
+        quote_gutter: if ascii { "| " } else { "│ " },
+        rule_text: if ascii { "-" } else { "─" },
+        table_border: colored(palette.border),
+        table_header: SpanStyle {
+            bold: true,
+            ..colored(palette.body)
+        },
+        table_glyphs: if ascii {
+            ["|", "-", "+"]
+        } else {
+            ["│", "─", "┼"]
+        },
+    }
+}
+
+/// Whether an answer has no Markdown at all, so plain wrapping draws it
+/// exactly as the renderer would, at a fraction of the cost.
+///
+/// Count and paint both ask this, so a row always takes one path for both.
+fn is_plain(text: &str) -> bool {
+    if text.contains(['`', '*', '_', '[', '|', '#', '>', '~', '\\']) {
+        return false;
+    }
+    text.lines().all(|line| {
+        let line = line.trim_start();
+        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+        !(line.starts_with("- ")
+            || line.starts_with("+ ")
+            || line == "-"
+            || line.starts_with("---")
+            || (digits > 0 && line[digits..].starts_with('.')))
+    }) && !text.contains("\n\n")
+}
+
+/// An answer's lines: its Markdown rendered at `width`, at least one line.
+fn answer_lines(
+    text: &str,
+    width: usize,
+    theme: &niki_render::MarkdownTheme,
+) -> Vec<niki_render::RenderedLine> {
+    niki_render::render_markdown(text, width, theme)
+}
+
 /// Count one row's wrapped lines without building them.
 fn count_row(row: &Row, width: usize, glyphs: Glyphs) -> CountedRow {
     let lines = match row.kind {
         RowKind::Diff => 1 + row.rendered.as_ref().map_or(0, Vec::len),
         RowKind::Summary | RowKind::SummaryFailed => 1,
+        RowKind::Assistant if row.title.is_none() && !is_plain(&row.text) => {
+            // Glyph choice never changes a line's width, so the plain theme
+            // counts exactly what the painted one draws.
+            let inner = width
+                .saturating_sub(marker_width(RowKind::Assistant, glyphs))
+                .max(1);
+            answer_lines(&row.text, inner, &niki_render::MarkdownTheme::plain())
+                .len()
+                .max(1)
+        }
         kind => {
             let text = match &row.title {
                 Some(title) => format!("{title} {}", row.text),
@@ -1490,6 +1606,32 @@ fn render_row(
             palette.muted_style()
         };
         return vec![Line::from(Span::styled(clip(&row.text, width).0, style))];
+    }
+    if row.kind == RowKind::Assistant && row.title.is_none() && !is_plain(&row.text) {
+        let marker = format!("{} ", glyphs.assistant);
+        let indent = " ".repeat(niki_render::display_width(&marker));
+        let inner = width
+            .saturating_sub(niki_render::display_width(&marker))
+            .max(1);
+        let theme = markdown_theme(palette, glyphs == niki_render::ASCII_GLYPHS);
+        let rendered = answer_lines(&row.text, inner, &theme);
+        if rendered.is_empty() {
+            return vec![Line::from(Span::styled(marker, palette.muted_style()))];
+        }
+        return rendered
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
+                let lead = if index == 0 {
+                    marker.clone()
+                } else {
+                    indent.clone()
+                };
+                let mut spans = vec![Span::styled(lead, palette.muted_style())];
+                spans.extend(rendered_line(line, inner).spans);
+                Line::from(spans)
+            })
+            .collect();
     }
     let (marker, style) = match row.kind {
         RowKind::User => (format!("{} ", glyphs.user), palette.accent_style()),
@@ -1823,6 +1965,74 @@ mod tests {
             }
         }
         app
+    }
+
+    #[test]
+    fn an_answer_is_counted_exactly_as_it_is_painted() {
+        let answers = [
+            "plain words that wrap across the narrow width of a small screen",
+            "# Title\n\n- one\n- two **bold**\n\n```rust\nfn main() { let x = 1; }\n```\n",
+            "| File | Lines |\n|---|---:|\n| src/lib.rs | 120 |\n| src/main.rs | 4 |\n\ndone",
+            "> quoted line\n\n1. first\n2. second with `code`",
+        ];
+        for text in answers {
+            for width in [12usize, 30, 80] {
+                for glyphs in [niki_render::UNICODE_GLYPHS, niki_render::ASCII_GLYPHS] {
+                    let row = crate::transcript::Row {
+                        kind: crate::transcript::RowKind::Assistant,
+                        title: None,
+                        text: text.to_owned(),
+                        rendered: None,
+                    };
+                    let counted = super::count_row(&row, width, glyphs).lines as usize;
+                    let painted =
+                        super::render_row(&row, width, glyphs, &niki_tui_themes::NIKI, None).len();
+                    assert_eq!(counted, painted, "width {width}: {text:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plain_answers_skip_the_markdown_renderer() {
+        assert!(super::is_plain("just words, and a number 42."));
+        for marked in [
+            "a `code` span",
+            "**bold**",
+            "# heading",
+            "- item",
+            "1. item",
+            "a | b",
+            "two\n\nparagraphs",
+            "---",
+        ] {
+            assert!(!super::is_plain(marked), "{marked:?}");
+        }
+    }
+
+    #[test]
+    fn a_table_answer_reaches_the_screen_aligned() {
+        let mut app = perf_app(0);
+        app.transcript
+            .push_assistant("| a | bb |\n|---|---|\n| 1 | 2 |");
+        app.transcript.end_stream();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).expect("terminal");
+        terminal
+            .draw(|frame| super::draw(frame, &mut app))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let rows: Vec<String> = (0..12)
+            .map(|y| {
+                (0..60)
+                    .map(|x| buffer[(x, y)].symbol().to_owned())
+                    .collect::<String>()
+            })
+            .collect();
+        let screen = rows.join("\n");
+        assert!(screen.contains("│ a │ bb │"), "{screen}");
+        assert!(screen.contains("│───┼────│"), "{screen}");
+        assert!(screen.contains("│ 1 │ 2  │"), "{screen}");
     }
 
     #[test]

@@ -30,7 +30,11 @@ Six regions, top to bottom; the busy row and the attachment row each cost a row
 only when they have something to say:
 
 - **Transcript.** Answer text, tool calls and results, diffs, notices, and the
-  prompt queue. It scrolls with `PageUp`/`PageDown` and the wheel.
+  prompt queue. It scrolls with `PageUp`/`PageDown` and the wheel. An answer
+  is drawn from its Markdown: headings, lists, quotes, inline code, links,
+  pipe tables with aligned columns (a table wider than the screen becomes one
+  `header: value` line per cell), and fenced code coloured by keyword, string,
+  comment and number for the language the fence names.
 - **Busy row.** One line, drawn only while a turn runs; see below.
 - **Attachment row.** One line, drawn only when the next prompt carries images;
   it names each one's size and type. See below.

@@ -22,6 +22,7 @@ export const CHANGELOG: ChangelogRelease[] = [
       {
         "title": "Added",
         "items": [
+          "Answers in the transcript are drawn from their Markdown, as the `Ctrl+T` overlay already was. Pipe tables get aligned columns, and a table too wide for the screen becomes one `header: value` line per cell. Fenced code that names its language (Rust, Python, JavaScript and TypeScript, Go, C-family and Java, shell, SQL, Ruby, JSON, TOML and YAML) is coloured by keyword, string, comment and number.",
           "Every workspace review key has an `Alt` chord beside its function key: `Alt+W` workspace, `Alt+C` changes, `Alt+S` scope, `Alt+N` next pane, `Alt+I` inspect, `Alt+P` pin, `Alt+A` attach, `Alt+M` maximize, `Alt+T` checks, `Alt+J` processes. The review loop no longer needs `F3`–`F12`.",
           "`/undo` puts back every file the newest turn with edits changed, and removes a file that turn created. A file that changed after the turn wrote it is left alone and named, so an undo never overwrites later work. The next prompt tells the model which files went back.",
           "Saved exercises. `/recipe` from the palette keeps the draft, under its first line, with the newest check's command as a per-workspace exercise; with an empty composer it lists them. A named recall fills an empty composer and prints the verification command without running it, and its delete form removes one. A recall never replaces a draft.",

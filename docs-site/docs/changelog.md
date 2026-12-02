@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: b1469f8f36a72201baeef659cc4d06939881b2e7f196eecfb89e40cd165c6f05
+  source-sha256: 2496da00ba65c3d853bab8cdf288c7568c7ddba3e22313e55e16a9dcfdaf0396
 -->
 # Changelog
 
@@ -15,6 +15,12 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Answers in the transcript are drawn from their Markdown, as the `Ctrl+T`
+  overlay already was. Pipe tables get aligned columns, and a table too wide
+  for the screen becomes one `header: value` line per cell. Fenced code that
+  names its language (Rust, Python, JavaScript and TypeScript, Go, C-family
+  and Java, shell, SQL, Ruby, JSON, TOML and YAML) is coloured by keyword,
+  string, comment and number.
 - Every workspace review key has an `Alt` chord beside its function key:
   `Alt+W` workspace, `Alt+C` changes, `Alt+S` scope, `Alt+N` next pane,
   `Alt+I` inspect, `Alt+P` pin, `Alt+A` attach, `Alt+M` maximize, `Alt+T`

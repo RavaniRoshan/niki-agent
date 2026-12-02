@@ -245,3 +245,64 @@ fn multibyte_text_never_panics_and_keeps_every_character() {
         }
     }
 }
+
+#[test]
+fn a_pipe_table_draws_aligned_columns_with_a_header_rule() {
+    let source = "| Name | Size | Ok |\n| :--- | ---: | :-: |\n| lib.rs | 12 | yes |\n| main.rs | 3 | no |\n";
+    let lines = rendered(source, 80);
+    assert_eq!(
+        texts(&lines),
+        [
+            "│ Name    │ Size │ Ok  │",
+            "│─────────┼──────┼─────│",
+            "│ lib.rs  │   12 │ yes │",
+            "│ main.rs │    3 │ no  │",
+        ]
+    );
+    assert!(lines.iter().all(|line| line.kind == LineKind::Table));
+    assert!(span_style(&lines[0], "Name").bold, "headers are bold");
+    let widths: Vec<usize> = lines
+        .iter()
+        .map(|line| display_width(&line.text()))
+        .collect();
+    assert!(widths.iter().all(|width| *width == widths[0]), "{widths:?}");
+}
+
+#[test]
+fn a_table_too_wide_for_the_screen_becomes_header_value_lines() {
+    let source = "| File | Why it changed |\n|---|---|\n| src/auth.rs | the redirect lost the query string |\n| src/lib.rs | export |";
+    let lines = rendered(source, 30);
+    let text = texts(&lines);
+    assert_eq!(text[0], "File: src/auth.rs");
+    assert!(text[1].starts_with("Why it changed: the"), "{text:?}");
+    assert!(text.contains(&"File: src/lib.rs".to_owned()), "{text:?}");
+    assert!(
+        text.iter().all(|line| display_width(line) <= 30),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn a_header_without_a_delimiter_row_stays_a_paragraph() {
+    let lines = rendered("a | b\nnot a delimiter\n", 80);
+    assert_eq!(lines[0].kind, LineKind::Paragraph);
+    let rule = rendered("---\n", 80);
+    assert_eq!(
+        rule[0].kind,
+        LineKind::ThematicBreak,
+        "a lone rule is not a table"
+    );
+}
+
+#[test]
+fn a_fence_that_names_its_language_is_highlighted() {
+    let theme = MarkdownTheme::plain();
+    let lines = rendered("```rust\nfn main() { let x = 1; }\n```\n", 80);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].kind, LineKind::Code);
+    assert_eq!(lines[0].text(), "fn main() { let x = 1; }");
+    assert_eq!(*span_style(&lines[0], "fn"), theme.code_keyword);
+    assert_eq!(*span_style(&lines[0], "1"), theme.code_number);
+    let plain = rendered("```\nfn main() {}\n```\n", 80);
+    assert_eq!(plain[0].spans.len(), 1, "no language, no highlighting");
+}

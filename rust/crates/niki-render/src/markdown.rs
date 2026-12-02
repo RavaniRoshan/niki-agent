@@ -9,19 +9,26 @@
 //! alike. [`MarkdownTheme::plain`] sets no colours, so structure can be
 //! asserted without a palette.
 //!
+//! Pipe tables (a header row, then a `---` delimiter row) are drawn with
+//! aligned columns; a table too wide for the screen becomes one
+//! `header: value` line per cell instead of wrapping its cells. A fence that
+//! names a known language is coloured by token class (keywords, strings,
+//! comments, numbers).
+//!
 //! Deliberately outside this renderer: setext headings, indented code blocks,
-//! tables, images, HTML, reference links, and backslash escapes. Such input
-//! stays literal paragraph text. Blockquotes and list items render their
+//! images, HTML, reference links, and backslash escapes. Such input stays
+//! literal paragraph text. Blockquotes and list items render their
 //! content inline; a block nested inside one is not parsed further. A run of
 //! blank lines collapses to one, a single trailing newline adds no blank line,
 //! and a tab becomes four spaces. An unordered bullet is drawn with the theme's
 //! glyph, so `-`, `*` and `+` look alike; an ordered number is kept as written,
-//! and a blockquote's `>` becomes the gutter rather than text. Fence info
-//! strings are discarded.
+//! and a blockquote's `>` becomes the gutter rather than text. A fence's info
+//! string chooses its highlighting and is not drawn.
 
 use std::borrow::Cow;
 
 use super::diff::DiffKind;
+use super::highlight::Highlighter;
 use super::{Rgb, display_width, unicode_width, wrap};
 
 /// One of the six ATX heading depths.
@@ -181,8 +188,16 @@ pub struct MarkdownTheme {
     pub text: SpanStyle,
     /// One style per heading depth, `H1` first.
     pub headings: [SpanStyle; 6],
-    /// A fenced code block.
+    /// A fenced code block, and its text the highlighter does not classify.
     pub code: SpanStyle,
+    /// A keyword inside highlighted code.
+    pub code_keyword: SpanStyle,
+    /// A string literal inside highlighted code.
+    pub code_string: SpanStyle,
+    /// A comment inside highlighted code.
+    pub code_comment: SpanStyle,
+    /// A number inside highlighted code.
+    pub code_number: SpanStyle,
     /// An inline code span.
     pub code_span: SpanStyle,
     /// `**strong**`.
@@ -203,6 +218,12 @@ pub struct MarkdownTheme {
     pub quote_gutter: &'static str,
     /// Repeated to fill the width of a thematic break.
     pub rule_text: &'static str,
+    /// A table's borders and its header rule.
+    pub table_border: SpanStyle,
+    /// A table's header cells.
+    pub table_header: SpanStyle,
+    /// The column separator, the header rule's fill, and where they cross.
+    pub table_glyphs: [&'static str; 3],
 }
 
 impl MarkdownTheme {
@@ -220,6 +241,10 @@ impl MarkdownTheme {
                 SpanStyle::PLAIN.with_bold().with_heading(HeadingLevel::H6),
             ],
             code: SpanStyle::PLAIN.with_code(),
+            code_keyword: SpanStyle::PLAIN.with_code().with_bold(),
+            code_string: SpanStyle::PLAIN.with_code().with_underline(),
+            code_comment: SpanStyle::PLAIN.with_code().with_italic(),
+            code_number: SpanStyle::PLAIN.with_code().with_bold().with_italic(),
             code_span: SpanStyle::PLAIN.with_code(),
             strong: SpanStyle::PLAIN.with_bold(),
             emphasis: SpanStyle::PLAIN.with_italic(),
@@ -230,6 +255,9 @@ impl MarkdownTheme {
             bullet: "-",
             quote_gutter: "│ ",
             rule_text: "─",
+            table_border: SpanStyle::PLAIN,
+            table_header: SpanStyle::PLAIN.with_bold(),
+            table_glyphs: ["│", "─", "┼"],
         }
     }
 }
@@ -273,6 +301,9 @@ pub enum LineKind {
     DiffHunk,
     /// A thematic break.
     ThematicBreak,
+    /// A row of a pipe table, its header rule, or a `header: value` line of a
+    /// table too wide to draw.
+    Table,
 }
 
 /// One output line: styled spans and their structural role.
@@ -305,42 +336,55 @@ pub fn render_markdown(text: &str, width: usize, theme: &MarkdownTheme) -> Vec<R
     }
     let width = width.max(1);
     let mut lines = Vec::new();
-    let mut fence: Option<Fence> = None;
-    let mut rest = text;
+    let mut fence: Option<(Fence, Highlighter)> = None;
+    let source: Vec<Cow<'_, str>> = text
+        .split('\n')
+        .map(|raw| expand_tabs(raw.strip_suffix('\r').unwrap_or(raw)))
+        .collect();
+    // A single trailing newline adds no line.
+    let count = if text.ends_with('\n') {
+        source.len() - 1
+    } else {
+        source.len()
+    };
+    let mut index = 0;
 
-    loop {
-        let (raw, tail) = match rest.find('\n') {
-            Some(index) => (&rest[..index], Some(&rest[index + 1..])),
-            None => (rest, None),
-        };
-        let raw = raw.strip_suffix('\r').unwrap_or(raw);
-        let line = expand_tabs(raw);
+    while index < count {
+        let line = &source[index];
+        index += 1;
 
-        if let Some(active) = &fence {
-            if fence_closes(&line, active) {
+        if let Some((active, highlighter)) = &mut fence {
+            if fence_closes(line, active) {
                 fence = None;
             } else {
-                lines.push(code_line(&line, theme));
+                lines.push(code_line(line, highlighter, theme));
             }
-        } else if let Some(open) = fence_open(&line) {
-            fence = Some(open);
+        } else if let Some((open, info)) = fence_open(line) {
+            fence = Some((open, Highlighter::for_info(info)));
+        } else if let Some(columns) = (index < count)
+            .then(|| table_delimiter(&source[index]))
+            .flatten()
+            .filter(|columns| table_cells(line).len() == columns.len())
+        {
+            let mut rows = vec![table_cells(line)];
+            index += 1;
+            while index < count && is_table_row(&source[index]) {
+                rows.push(table_cells(&source[index]));
+                index += 1;
+            }
+            push_table(&mut lines, &rows, &columns, width, theme);
         } else if line.trim().is_empty() {
             push_blank(&mut lines);
-        } else if let Some((level, content)) = heading(&line) {
+        } else if let Some((level, content)) = heading(line) {
             push_heading(&mut lines, level, content, width, theme);
-        } else if let Some((depth, content)) = blockquote(&line) {
+        } else if let Some((depth, content)) = blockquote(line) {
             push_quote(&mut lines, depth, content, width, theme);
-        } else if is_thematic_break(&line) {
+        } else if is_thematic_break(line) {
             lines.push(thematic_break(width, theme));
-        } else if let Some(item) = list_item(&line, theme) {
+        } else if let Some(item) = list_item(line, theme) {
             push_list_item(&mut lines, &item, width, theme);
         } else {
-            push_paragraph(&mut lines, &line, width, theme);
-        }
-
-        match tail {
-            Some(next) if !next.is_empty() => rest = next,
-            _ => break,
+            push_paragraph(&mut lines, line, width, theme);
         }
     }
 
@@ -361,7 +405,7 @@ struct Fence {
     length: usize,
 }
 
-fn fence_open(line: &str) -> Option<Fence> {
+fn fence_open(line: &str) -> Option<(Fence, &str)> {
     let trimmed = line.trim_start();
     let marker = *trimmed.as_bytes().first()?;
     if marker != b'`' && marker != b'~' {
@@ -371,7 +415,7 @@ fn fence_open(line: &str) -> Option<Fence> {
     if length < 3 {
         return None;
     }
-    Some(Fence { marker, length })
+    Some((Fence { marker, length }, trimmed[length..].trim()))
 }
 
 fn fence_closes(line: &str, fence: &Fence) -> bool {
@@ -384,18 +428,197 @@ fn fence_closes(line: &str, fence: &Fence) -> bool {
     length >= fence.length && length == bytes.len()
 }
 
-fn code_line(line: &str, theme: &MarkdownTheme) -> RenderedLine {
+fn code_line(line: &str, highlighter: &mut Highlighter, theme: &MarkdownTheme) -> RenderedLine {
     let spans = if line.is_empty() {
         Vec::new()
     } else {
-        vec![Span {
-            text: line.to_owned(),
-            style: theme.code,
-        }]
+        highlighter.line(line, theme)
     };
     RenderedLine {
         spans,
         kind: LineKind::Code,
+    }
+}
+
+/// How a table column aligns its cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+/// Whether a line can be a table row: it has a cell separator.
+fn is_table_row(line: &str) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty() && trimmed.contains('|')
+}
+
+/// The cells of a table row, without the outer pipes. A `\|` stays in its
+/// cell as `|`.
+fn table_cells(line: &str) -> Vec<String> {
+    let trimmed = line.trim();
+    let trimmed = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let trimmed = trimmed.strip_suffix('|').unwrap_or(trimmed);
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    let mut chars = trimmed.chars().peekable();
+    let mut in_code = false;
+    while let Some(character) = chars.next() {
+        match character {
+            '\\' if chars.peek() == Some(&'|') => {
+                cell.push('|');
+                chars.next();
+            }
+            '`' => {
+                in_code = !in_code;
+                cell.push(character);
+            }
+            '|' if !in_code => cells.push(std::mem::take(&mut cell).trim().to_owned()),
+            other => cell.push(other),
+        }
+    }
+    cells.push(cell.trim().to_owned());
+    cells
+}
+
+/// The column alignments a delimiter row (`|---|:--:|`) declares, or `None`
+/// when the line is not one.
+fn table_delimiter(line: &str) -> Option<Vec<Align>> {
+    if !line.contains('|') && !line.contains('-') {
+        return None;
+    }
+    let cells = table_cells(line);
+    let mut columns = Vec::with_capacity(cells.len());
+    for cell in &cells {
+        let left = cell.starts_with(':');
+        let right = cell.ends_with(':');
+        let dashes = cell.trim_matches(':');
+        if dashes.is_empty() || !dashes.bytes().all(|byte| byte == b'-') {
+            return None;
+        }
+        columns.push(match (left, right) {
+            (true, true) => Align::Center,
+            (false, true) => Align::Right,
+            _ => Align::Left,
+        });
+    }
+    // A lone `---` is a thematic break, not a one-column table.
+    (line.contains('|')).then_some(columns)
+}
+
+/// Draw a table: aligned columns when it fits, `header: value` lines when not.
+fn push_table(
+    lines: &mut Vec<RenderedLine>,
+    rows: &[Vec<String>],
+    columns: &[Align],
+    width: usize,
+    theme: &MarkdownTheme,
+) {
+    let [bar, fill, cross] = theme.table_glyphs;
+    let cell_runs = |text: &str, base: SpanStyle| parse_inline(text, base, theme);
+    let rendered: Vec<Vec<Vec<InlineRun>>> = rows
+        .iter()
+        .enumerate()
+        .map(|(row, cells)| {
+            let base = if row == 0 {
+                theme.table_header
+            } else {
+                theme.text
+            };
+            (0..columns.len())
+                .map(|column| cell_runs(cells.get(column).map_or("", String::as_str), base))
+                .collect()
+        })
+        .collect();
+    let run_width =
+        |runs: &[InlineRun]| -> usize { runs.iter().map(|run| display_width(&run.text)).sum() };
+    let mut widths = vec![0usize; columns.len()];
+    for row in &rendered {
+        for (column, runs) in row.iter().enumerate() {
+            widths[column] = widths[column].max(run_width(runs));
+        }
+    }
+    let bar_width = display_width(bar).max(1);
+    let total: usize =
+        widths.iter().sum::<usize>() + (columns.len() + 1) * bar_width + columns.len() * 2;
+
+    if total > width {
+        // Too wide: one `header: value` line per cell, rows apart.
+        let headers = &rendered[0];
+        for (index, row) in rendered.iter().enumerate().skip(1) {
+            if index > 1 {
+                push_blank(lines);
+            }
+            for (column, runs) in row.iter().enumerate() {
+                let mut line_runs: Vec<InlineRun> = headers[column]
+                    .iter()
+                    .map(|run| InlineRun {
+                        text: run.text.clone(),
+                        style: theme.table_header,
+                    })
+                    .collect();
+                push_run(&mut line_runs, ": ".to_owned(), theme.table_header);
+                append_runs(&mut line_runs, runs.clone());
+                for spans in styled_lines(&line_runs, width, theme.text) {
+                    lines.push(RenderedLine {
+                        spans,
+                        kind: LineKind::Table,
+                    });
+                }
+            }
+        }
+        return;
+    }
+
+    for (index, row) in rendered.iter().enumerate() {
+        let mut spans = vec![Span {
+            text: format!("{bar} "),
+            style: theme.table_border,
+        }];
+        for (column, runs) in row.iter().enumerate() {
+            let gap = widths[column] - run_width(runs);
+            let (before, after) = match columns[column] {
+                Align::Left => (0, gap),
+                Align::Right => (gap, 0),
+                Align::Center => (gap / 2, gap - gap / 2),
+            };
+            if before > 0 {
+                spans.push(Span {
+                    text: " ".repeat(before),
+                    style: theme.text,
+                });
+            }
+            for run in runs {
+                spans.push(Span {
+                    text: run.text.clone(),
+                    style: run.style,
+                });
+            }
+            let closing = if column + 1 == row.len() {
+                format!("{} {bar}", " ".repeat(after))
+            } else {
+                format!("{} {bar} ", " ".repeat(after))
+            };
+            spans.push(Span {
+                text: closing,
+                style: theme.table_border,
+            });
+        }
+        lines.push(RenderedLine {
+            spans,
+            kind: LineKind::Table,
+        });
+        if index == 0 {
+            let segments: Vec<String> = widths.iter().map(|cells| fill.repeat(cells + 2)).collect();
+            lines.push(RenderedLine {
+                spans: vec![Span {
+                    text: format!("{bar}{}{bar}", segments.join(cross)),
+                    style: theme.table_border,
+                }],
+                kind: LineKind::Table,
+            });
+        }
     }
 }
 

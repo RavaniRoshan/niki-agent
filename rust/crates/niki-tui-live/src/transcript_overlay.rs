@@ -11,7 +11,7 @@
 //! to draw; nothing here schedules a repaint.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use niki_render::{Glyphs, MarkdownTheme, SpanStyle, display_width, render_markdown, wrap};
+use niki_render::{Glyphs, MarkdownTheme, display_width, render_markdown, wrap};
 use niki_tui_themes::{GlyphMode, Palette};
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -283,64 +283,7 @@ fn push_plain(
 
 /// The Markdown styles the active palette paints with.
 fn markdown_theme(palette: &Palette, glyphs: GlyphMode) -> MarkdownTheme {
-    let rgb = |color: niki_tui_themes::Rgb| niki_render::Rgb::new(color.r, color.g, color.b);
-    let body = rgb(palette.body);
-    let muted = rgb(palette.muted);
-    let accent = rgb(palette.accent);
-    let mut headings = MarkdownTheme::plain().headings;
-    for heading in &mut headings {
-        heading.color = Some(accent);
-    }
-    MarkdownTheme {
-        text: SpanStyle {
-            color: Some(body),
-            ..SpanStyle::PLAIN
-        },
-        headings,
-        code: SpanStyle {
-            color: Some(muted),
-            code: true,
-            ..SpanStyle::PLAIN
-        },
-        code_span: SpanStyle {
-            color: Some(muted),
-            code: true,
-            ..SpanStyle::PLAIN
-        },
-        strong: SpanStyle {
-            color: Some(body),
-            bold: true,
-            ..SpanStyle::PLAIN
-        },
-        emphasis: SpanStyle {
-            color: Some(body),
-            italic: true,
-            ..SpanStyle::PLAIN
-        },
-        link: SpanStyle {
-            color: Some(accent),
-            underline: true,
-            link: true,
-            ..SpanStyle::PLAIN
-        },
-        quote: SpanStyle {
-            color: Some(muted),
-            quote: true,
-            ..SpanStyle::PLAIN
-        },
-        list_marker: SpanStyle {
-            color: Some(accent),
-            bold: true,
-            ..SpanStyle::PLAIN
-        },
-        rule: SpanStyle {
-            color: Some(muted),
-            ..SpanStyle::PLAIN
-        },
-        bullet: "-",
-        quote_gutter: if glyphs.is_ascii() { "| " } else { "│ " },
-        rule_text: if glyphs.is_ascii() { "-" } else { "─" },
-    }
+    ui::markdown_theme(palette, glyphs.is_ascii())
 }
 
 #[cfg(test)]

@@ -10,6 +10,12 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Answers in the transcript are drawn from their Markdown, as the `Ctrl+T`
+  overlay already was. Pipe tables get aligned columns, and a table too wide
+  for the screen becomes one `header: value` line per cell. Fenced code that
+  names its language (Rust, Python, JavaScript and TypeScript, Go, C-family
+  and Java, shell, SQL, Ruby, JSON, TOML and YAML) is coloured by keyword,
+  string, comment and number.
 - Every workspace review key has an `Alt` chord beside its function key:
   `Alt+W` workspace, `Alt+C` changes, `Alt+S` scope, `Alt+N` next pane,
   `Alt+I` inspect, `Alt+P` pin, `Alt+A` attach, `Alt+M` maximize, `Alt+T`

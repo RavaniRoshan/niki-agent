@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 881881435130f0eb0eb68828e00017ec7b5a39772e06b5163ae1adb180fdbf15
+  source-sha256: d19fde635d51487c29ab2c53cf5dde5395caade40db30f136926d22531be0d1e
 -->
 # Niki Agent — the interface
 
@@ -35,7 +35,11 @@ Six regions, top to bottom; the busy row and the attachment row each cost a row
 only when they have something to say:
 
 - **Transcript.** Answer text, tool calls and results, diffs, notices, and the
-  prompt queue. It scrolls with `PageUp`/`PageDown` and the wheel.
+  prompt queue. It scrolls with `PageUp`/`PageDown` and the wheel. An answer
+  is drawn from its Markdown: headings, lists, quotes, inline code, links,
+  pipe tables with aligned columns (a table wider than the screen becomes one
+  `header: value` line per cell), and fenced code coloured by keyword, string,
+  comment and number for the language the fence names.
 - **Busy row.** One line, drawn only while a turn runs; see below.
 - **Attachment row.** One line, drawn only when the next prompt carries images;
   it names each one's size and type. See below.

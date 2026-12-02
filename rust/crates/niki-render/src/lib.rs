@@ -9,6 +9,7 @@ use niki_proto::{EventName, Frame, Transcript, message_content, message_role};
 use serde_json::Value;
 
 pub mod diff;
+mod highlight;
 mod markdown;
 
 pub use diff::{DiffKind, DiffLine, DiffTheme, FileDiff, Hunk, parse_unified, render_diff};
