@@ -87,6 +87,8 @@ pub enum SlashCommand {
     Docs,
     /// Print where to file an issue.
     Feedback,
+    /// Put back the files the newest turn with edits changed.
+    Undo,
     /// Install the newest release over this binary.
     Update,
     /// Show the version line.
@@ -332,6 +334,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         aliases: &[],
     },
     CommandInfo {
+        name: "/undo",
+        summary: "Put back the files the last turn with edits changed, unless they changed since",
+        aliases: &[],
+    },
+    CommandInfo {
         name: "/update",
         summary: "Install the newest release over this binary",
         aliases: &[],
@@ -511,6 +518,7 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/image" | "/img" => SlashCommand::Image(remainder(text)),
         "/tokens" => SlashCommand::Cost,
         "/tools" => SlashCommand::Tools,
+        "/undo" => SlashCommand::Undo,
         "/update" => SlashCommand::Update,
         "/skills" => SlashCommand::Skills,
         "/settings" => SlashCommand::Settings,
@@ -581,6 +589,7 @@ mod tests {
             (SlashCommand::Theme(None), "/theme"),
             (SlashCommand::Threads, "/threads"),
             (SlashCommand::Tools, "/tools"),
+            (SlashCommand::Undo, "/undo"),
             (SlashCommand::Update, "/update"),
             (SlashCommand::Skills, "/skills"),
             (SlashCommand::Settings, "/settings"),
@@ -627,7 +636,7 @@ mod tests {
     #[test]
     fn the_command_list_and_the_parser_agree() {
         let listed: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(listed.len(), 47);
+        assert_eq!(listed.len(), 48);
         for (index, info) in COMMANDS.iter().enumerate() {
             assert!(parse(info.name).is_ok(), "{} does not parse", info.name);
             assert!(!info.summary.is_empty(), "{} has no summary", info.name);

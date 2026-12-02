@@ -22,6 +22,7 @@ export const CHANGELOG: ChangelogRelease[] = [
       {
         "title": "Added",
         "items": [
+          "`/undo` puts back every file the newest turn with edits changed, and removes a file that turn created. A file that changed after the turn wrote it is left alone and named, so an undo never overwrites later work. The next prompt tells the model which files went back.",
           "Saved exercises. `/recipe` from the palette keeps the draft, under its first line, with the newest check's command as a per-workspace exercise; with an empty composer it lists them. A named recall fills an empty composer and prints the verification command without running it, and its delete form removes one. A recall never replaces a draft.",
           "Resume point. Leaving a session saves its selection, pin, inspected pane, scroll and whether the workspace layout was open beside it, and `/resume` reopens them after a restart instead of starting from the top. The resume names the last journaled turn and its stop, the newest check recorded before the restart (`re-run to confirm`, or stale when the tree moved), and whether the working tree changed since the last visit. No approval is offered for a turn that is gone.",
           "Prompt receipt. `/receipt` lists what the draft will send — each tracked reference, each image with its size and format, the pinned revision and a rough local token estimate. `d` removes the selected item; an edited reference is refused rather than half-deleted, and provider-managed context is named as not shown.",

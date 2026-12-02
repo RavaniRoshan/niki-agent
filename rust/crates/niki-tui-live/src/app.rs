@@ -517,6 +517,15 @@ pub struct App {
     /// The files the running turn wrote, with the digests its write boundary
     /// recorded, so the inspector can prove which hunks are the agent's.
     turn_edits: Vec<EditRecord>,
+    /// The writes of the newest turn that wrote anything, oldest first; what
+    /// `/undo` puts back. A turn that writes nothing leaves them in place.
+    undoable: Vec<EditRecord>,
+    /// Whether the turn in flight has not written yet, so its first write
+    /// replaces [`App::undoable`] rather than adding to the previous turn's.
+    undo_fresh: bool,
+    /// A line the next prompt carries for the model, such as what `/undo` put
+    /// back, so the model does not assume its edits are still there.
+    model_note: Option<String>,
     /// Shell calls this session recorded, for the checks pane. The list
     /// survives turns and is cleared when the session changes.
     checks: Vec<CheckRecord>,
@@ -643,6 +652,9 @@ impl App {
             evidence: Vec::new(),
             turn_images: Vec::new(),
             turn_edits: Vec::new(),
+            undoable: Vec::new(),
+            undo_fresh: false,
+            model_note: None,
             checks: Vec::new(),
             next_check_id: 0,
             edit_serial: 0,
@@ -3707,12 +3719,17 @@ impl App {
                 // The screen keeps the record even without a session store:
                 // the change inspector proves authorship from it, and a test
                 // or an unsaved session still needs that proof.
-                self.turn_edits.push(EditRecord {
+                let record = EditRecord {
                     path: mutation.path.clone(),
                     before_sha: mutation.before_sha.clone(),
                     after_sha: mutation.after_sha.clone(),
                     before_text: mutation.before_text.clone(),
-                });
+                };
+                if std::mem::take(&mut self.undo_fresh) {
+                    self.undoable.clear();
+                }
+                self.undoable.push(record.clone());
+                self.turn_edits.push(record);
                 let call_id = self.journal_pending.last().cloned();
                 let (Some(call_id), Some(store), Some(session)) =
                     (call_id, &self.sessions, &self.session)
@@ -4203,6 +4220,7 @@ impl App {
         self.turn_files.clear();
         self.pending_file = None;
         self.turn_edits.clear();
+        self.undo_fresh = true;
         self.changes = None;
         self.workspace.expanded = None;
         self.begin_journal(&text, images.len());
@@ -4211,6 +4229,12 @@ impl App {
         self.status.turn = TurnState::Working;
         self.spinner = 0;
         self.turn_images = images.clone();
+        // The note reaches the model only; the row and the journal keep what
+        // the person typed.
+        let text = match self.model_note.take() {
+            Some(note) => format!("{note}\n\n{text}"),
+            None => text,
+        };
         if images.is_empty() {
             Command::Submit(text)
         } else {
@@ -4847,6 +4871,13 @@ impl App {
                     .push_notice("issues: https://github.com/RavaniRoshan/niki-agent/issues");
                 None
             }
+            SlashCommand::Undo => {
+                if self.refuse_while_busy("/undo") {
+                    return None;
+                }
+                self.undo();
+                None
+            }
             SlashCommand::Update => {
                 if self.refuse_while_busy("/update") {
                     return None;
@@ -5301,6 +5332,8 @@ impl App {
                 }
                 self.session = Some(id);
                 self.turn_edits.clear();
+                self.undoable.clear();
+                self.model_note = None;
                 self.checks.clear();
                 self.next_check_id = 0;
                 self.edit_serial = 0;
@@ -5779,6 +5812,96 @@ impl App {
         ));
     }
 
+    /// Put back every file the newest editing turn changed.
+    ///
+    /// A file is restored only while it still holds exactly what that turn
+    /// left; a file someone changed since is reported and left alone, so an
+    /// undo never overwrites later work. A file the turn created is removed.
+    /// The next prompt tells the model which files went back.
+    fn undo(&mut self) {
+        if self.undoable.is_empty() {
+            self.transcript
+                .push_notice("nothing to undo: no turn in this session changed a file");
+            return;
+        }
+        let records = std::mem::take(&mut self.undoable);
+        let mut paths: Vec<&PathBuf> = Vec::new();
+        for record in &records {
+            if !paths.contains(&&record.path) {
+                paths.push(&record.path);
+            }
+        }
+        let root = PathBuf::from(&self.status.cwd);
+        let shown = |path: &Path| {
+            path.strip_prefix(&root)
+                .unwrap_or(path)
+                .display()
+                .to_string()
+        };
+        let mut restored = Vec::new();
+        let mut skipped = Vec::new();
+        for path in paths {
+            let mut writes = records.iter().filter(|record| &record.path == path);
+            // INFALLIBLE: `path` was taken from these records.
+            let Some(first) = writes.next() else {
+                continue;
+            };
+            let last = writes.next_back().unwrap_or(first);
+            let current = match std::fs::read(path) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    skipped.push(format!("{} ({error})", shown(path)));
+                    continue;
+                }
+            };
+            if !last.holds(current.as_deref()) {
+                skipped.push(format!("{} (changed after the turn wrote it)", shown(path)));
+                continue;
+            }
+            let outcome = match (&first.before_sha, &first.before_text) {
+                (None, _) => match std::fs::remove_file(path) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                    _ => Ok("removed"),
+                },
+                (Some(_), Some(text)) => std::fs::write(path, text).map(|()| "restored"),
+                (Some(_), None) => {
+                    skipped.push(format!(
+                        "{} (its earlier content was not kept: binary or over 256 KiB)",
+                        shown(path)
+                    ));
+                    continue;
+                }
+            };
+            match outcome {
+                Ok(word) => restored.push(format!("{} {word}", shown(path))),
+                Err(error) => skipped.push(format!("{} ({error})", shown(path))),
+            }
+        }
+        if !restored.is_empty() {
+            self.edit_serial = self.edit_serial.saturating_add(1);
+            self.changes = None;
+            self.model_note = Some(format!(
+                "[The person undid your file changes from an earlier turn: {}. Those files are \
+                 back to how they were before that turn; read them again before relying on \
+                 their contents.]",
+                restored.join(", ")
+            ));
+        }
+        let mut line = if restored.is_empty() {
+            "undo put nothing back".to_owned()
+        } else {
+            format!("undo: {}", restored.join(", "))
+        };
+        if !skipped.is_empty() {
+            line.push_str(&format!("; left alone: {}", skipped.join(", ")));
+        }
+        if !restored.is_empty() {
+            line.push_str("; the next prompt tells the model");
+        }
+        self.transcript.push_notice(line);
+    }
+
     /// Create the session row a fresh view writes into.
     ///
     /// A new session also forgets the approvals granted "for this session": the
@@ -5789,6 +5912,8 @@ impl App {
         self.stash_draft();
         self.session = None;
         self.turn_edits.clear();
+        self.undoable.clear();
+        self.model_note = None;
         self.checks.clear();
         self.next_check_id = 0;
         self.edit_serial = 0;
@@ -10822,6 +10947,126 @@ mod tests {
         assert_eq!(app.checks()[1].badge(app.edit_serial()), "failed 1");
         let detail = app.checks()[1].detail_lines(app.edit_serial()).join("\n");
         assert!(!detail.contains("exited 0"), "{detail}");
+    }
+
+    fn app_at(root: &Path) -> App {
+        App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.to_path_buf(),
+        })
+    }
+
+    fn last_notice(app: &App) -> String {
+        app.transcript
+            .rows()
+            .iter()
+            .rev()
+            .find(|row| row.kind == RowKind::Notice)
+            .map(|row| row.text.clone())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn undo_puts_back_the_newest_editing_turn_and_tells_the_model() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = app_at(&root);
+        let edited = root.join("a.rs");
+        let created = root.join("new.rs");
+
+        // An older turn's write is replaced by the newer turn's.
+        let _ = app.begin_turn("first".to_owned(), Vec::new());
+        app.apply(AgentEvent::Mutation(niki_tools::FileMutation::new(
+            &root.join("old.rs"),
+            Some(b"o"),
+            Some(b"p"),
+        )));
+        app.status.turn = TurnState::Idle;
+        let _ = app.begin_turn("change things".to_owned(), Vec::new());
+        std::fs::write(&edited, "middle").expect("write");
+        app.apply(AgentEvent::Mutation(niki_tools::FileMutation::new(
+            &edited,
+            Some(b"before"),
+            Some(b"middle"),
+        )));
+        std::fs::write(&edited, "after").expect("write");
+        app.apply(AgentEvent::Mutation(niki_tools::FileMutation::new(
+            &edited,
+            Some(b"middle"),
+            Some(b"after"),
+        )));
+        std::fs::write(&created, "made").expect("write");
+        app.apply(AgentEvent::Mutation(niki_tools::FileMutation::new(
+            &created,
+            None,
+            Some(b"made"),
+        )));
+        app.status.turn = TurnState::Idle;
+
+        assert_eq!(app.slash("/undo"), None);
+        assert_eq!(std::fs::read_to_string(&edited).expect("read"), "before");
+        assert!(!created.exists(), "a file the turn created is removed");
+        let notice = last_notice(&app);
+        assert!(notice.contains("a.rs restored"), "{notice}");
+        assert!(notice.contains("new.rs removed"), "{notice}");
+        assert!(!notice.contains("old.rs"), "only the newest turn: {notice}");
+
+        match app.begin_turn("next".to_owned(), Vec::new()) {
+            Command::Submit(text) => {
+                assert!(text.starts_with("[The person undid"), "{text}");
+                assert!(text.contains("a.rs restored"), "{text}");
+                assert!(text.ends_with("\n\nnext"), "{text}");
+            }
+            other => panic!("expected a prompt, got {other:?}"),
+        }
+        let shown = app
+            .transcript
+            .rows()
+            .iter()
+            .rev()
+            .find(|row| row.kind == RowKind::User)
+            .map(|row| row.text.clone());
+        assert_eq!(
+            shown.as_deref(),
+            Some("next"),
+            "the row keeps what was typed"
+        );
+
+        app.status.turn = TurnState::Idle;
+        app.slash("/undo");
+        assert!(last_notice(&app).starts_with("nothing to undo"));
+    }
+
+    #[test]
+    fn undo_leaves_a_file_that_changed_since_alone() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = app_at(&root);
+        let path = root.join("a.rs");
+        let _ = app.begin_turn("edit".to_owned(), Vec::new());
+        app.apply(AgentEvent::Mutation(niki_tools::FileMutation::new(
+            &path,
+            Some(b"before"),
+            Some(b"after"),
+        )));
+        app.status.turn = TurnState::Idle;
+        std::fs::write(&path, "the person's own edit").expect("write");
+
+        app.slash("/undo");
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read"),
+            "the person's own edit"
+        );
+        let notice = last_notice(&app);
+        assert!(
+            notice.contains("left alone: a.rs (changed after"),
+            "{notice}"
+        );
+        match app.begin_turn("next".to_owned(), Vec::new()) {
+            Command::Submit(text) => assert_eq!(text, "next", "nothing was undone"),
+            other => panic!("expected a prompt, got {other:?}"),
+        }
     }
 
     #[test]

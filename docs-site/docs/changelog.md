@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 05c90e5d4d582b42d48b2976926f0d0653560b2b0e6c2b6b90f1df9386713e7c
+  source-sha256: 238d9b50a449ea48dea11818229f99463c9a05b473c085e8a8476a0210741418
 -->
 # Changelog
 
@@ -15,6 +15,10 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- `/undo` puts back every file the newest turn with edits changed, and removes
+  a file that turn created. A file that changed after the turn wrote it is
+  left alone and named, so an undo never overwrites later work. The next
+  prompt tells the model which files went back.
 - Saved exercises. `/recipe` from the palette keeps the draft, under its first
   line, with the newest check's command as a per-workspace exercise; with an
   empty composer it lists them. A named recall fills an empty composer and
