@@ -7,10 +7,8 @@
 //!
 //! The index is built on the first request and reused until [`Root::refresh`].
 //!
-//! Ignore rules are the subset of `.gitignore` described in `src/ignore.rs`:
-//! glob lines, `#` comments, a leading `/` for root-anchored patterns, and a
-//! trailing `/` for directory-only entries. Negation, escapes, and nested
-//! `.gitignore` files are not honored, and only the root file is read.
+//! Ignore rules follow `.gitignore` as described in `src/ignore.rs`, including
+//! negation and nested files; the same [`Walker`] backs the file tools.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,7 +19,10 @@ use regex::Regex;
 
 mod ignore;
 
-use ignore::Rules;
+pub use ignore::{SKIPPED_DIRS, Walker};
+
+/// Directories the file index leaves out beyond [`SKIPPED_DIRS`].
+const INDEX_SKIPPED_DIRS: [&str; 2] = ["dist", "build"];
 
 /// Walk up from `start` to the nearest directory holding `.git` or `.niki`.
 ///
@@ -52,7 +53,7 @@ fn is_marker(directory: &Path) -> bool {
 #[derive(Debug)]
 pub struct Root {
     root: PathBuf,
-    rules: Rules,
+    walker: Walker,
     index: Mutex<Option<Arc<Vec<PathBuf>>>>,
 }
 
@@ -64,10 +65,10 @@ impl Root {
     }
 
     fn at(root: PathBuf) -> Self {
-        let rules = Rules::load(&root);
+        let walker = Walker::new(&root).skip_dirs(&INDEX_SKIPPED_DIRS);
         Self {
             root,
-            rules,
+            walker,
             index: Mutex::new(None),
         }
     }
@@ -182,45 +183,12 @@ impl Root {
     }
 
     fn scan(&self) -> Result<Vec<PathBuf>, WorkspaceError> {
-        let mut pending = vec![PathBuf::new()];
-        let mut files = Vec::new();
-        while let Some(directory) = pending.pop() {
-            let absolute = if directory.as_os_str().is_empty() {
-                self.root.clone()
-            } else {
-                self.root.join(&directory)
-            };
-            let entries = match fs::read_dir(&absolute) {
-                Ok(entries) => entries,
-                Err(source) if directory.as_os_str().is_empty() => {
-                    return Err(WorkspaceError::Io {
-                        path: absolute,
-                        source,
-                    });
-                }
-                // An unreadable subdirectory is pruned rather than failing the
-                // whole index, which is what a search tool should do.
-                Err(_) => continue,
-            };
-            for entry in entries.flatten() {
-                let Ok(file_type) = entry.file_type() else {
-                    continue;
-                };
-                let relative = directory.join(entry.file_name());
-                if file_type.is_symlink() {
-                    continue;
-                }
-                if file_type.is_dir() {
-                    if !self.rules.skip_dir(&relative) {
-                        pending.push(relative);
-                    }
-                } else if file_type.is_file() && !self.rules.skip_file(&relative) {
-                    files.push(relative);
-                }
-            }
-        }
-        files.sort();
-        Ok(files)
+        self.walker
+            .files(Path::new(""))
+            .map_err(|source| WorkspaceError::Io {
+                path: self.root.clone(),
+                source,
+            })
     }
 }
 

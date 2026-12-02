@@ -1159,6 +1159,7 @@ dependencies = [
  "globset",
  "niki-exec",
  "niki-provider",
+ "niki-workspace",
  "regex",
  "reqwest",
  "serde_json",

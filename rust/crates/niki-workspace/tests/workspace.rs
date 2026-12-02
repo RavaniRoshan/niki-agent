@@ -74,7 +74,8 @@ fn gitignore_and_built_in_names_filter_the_index() {
     write(&root.join("README.md"), "readme\n");
     write(&root.join("keep.txt"), "keep\n");
     write(&root.join("drop.log"), "dropped\n");
-    write(&root.join("negated.log"), "negation is not supported\n");
+    write(&root.join("other.log"), "dropped\n");
+    write(&root.join("keep.log"), "re-included by the negation\n");
     write(&root.join("root-only.txt"), "dropped\n");
     write(&root.join("logs").join("today.txt"), "dropped\n");
     write(&root.join("nested").join("ignored.txt"), "dropped\n");
@@ -92,7 +93,13 @@ fn gitignore_and_built_in_names_filter_the_index() {
     let workspace = Root::detect(&root).unwrap();
     assert_eq!(
         names(&workspace),
-        [".gitignore", "README.md", "keep.txt", "nested/keep.rs",]
+        [
+            ".gitignore",
+            "README.md",
+            "keep.log",
+            "keep.txt",
+            "nested/keep.rs",
+        ]
     );
 }
 

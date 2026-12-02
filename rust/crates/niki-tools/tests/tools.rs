@@ -44,7 +44,10 @@ async fn read_file_honours_offset_and_limit() {
     )
     .await;
 
-    assert_eq!(output.text, "two\nthree\n");
+    assert_eq!(
+        output.text,
+        "     2\ttwo\n     3\tthree\n\n[showed lines 2-3 of 4; continue with offset=4]"
+    );
     assert!(!output.truncated);
 }
 
@@ -83,16 +86,24 @@ async fn read_file_marks_a_truncated_large_file() {
     let output = ok(&registry, &ctx, "read_file", json!({"path": "large.txt"})).await;
 
     assert!(output.truncated);
-    assert!(output.text.contains("[output truncated:"));
-    assert!(output.text.starts_with("line 1\n"));
+    assert!(output.text.starts_with("     1\tline 1\n"));
     assert!(!output.text.contains("line 5000"));
     assert!(output.text.len() <= MAX_OUTPUT_BYTES);
-    let body_lines = output
+    assert!(output.text.lines().count() <= MAX_OUTPUT_LINES);
+    let shown = output
         .text
         .lines()
-        .filter(|line| !line.is_empty() && !line.starts_with("[output truncated:"))
+        .filter(|line| line.trim_start().starts_with(|c: char| c.is_ascii_digit()))
         .count();
-    assert_eq!(body_lines, MAX_OUTPUT_LINES);
+    assert_eq!(shown, MAX_OUTPUT_LINES - 2);
+    assert!(
+        output.text.ends_with(&format!(
+            "[showed lines 1-{shown} of 5000; continue with offset={}]",
+            shown + 1
+        )),
+        "{}",
+        &output.text[output.text.len() - 80..]
+    );
 }
 
 #[tokio::test]
@@ -132,9 +143,10 @@ async fn edit_file_rejects_a_non_unique_match() {
     .await;
 
     match result {
-        Err(ToolError::AmbiguousMatch { count, path }) => {
+        Err(ToolError::AmbiguousMatch { count, path, lines }) => {
             assert_eq!(count, 2);
             assert_eq!(path, "dup.txt");
+            assert_eq!(lines, " (at line 1)");
         }
         other => panic!("expected AmbiguousMatch, got {other:?}"),
     }
@@ -686,7 +698,7 @@ async fn a_symlink_staying_inside_the_root_is_allowed() {
 
     let output = ok(&registry, &ctx, "read_file", json!({"path": "alias/x.txt"})).await;
 
-    assert_eq!(output.text, "inside");
+    assert_eq!(output.text, "     1\tinside\n");
 }
 
 #[cfg(unix)]
@@ -911,5 +923,184 @@ async fn grep_skips_a_file_larger_than_it_will_load() {
         !output.text.contains("blob.txt"),
         "the oversized file is not loaded: {}",
         output.text
+    );
+}
+
+#[tokio::test]
+async fn grep_honours_gitignore_and_its_modes() {
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    fs::write(root.join(".gitignore"), "generated/\n*.log\n!keep.log\n").expect("ignore");
+    fs::create_dir_all(root.join("generated")).expect("dir");
+    fs::create_dir_all(root.join("src")).expect("dir");
+    fs::write(root.join("generated/out.rs"), "Needle\n").expect("write");
+    fs::write(root.join("debug.log"), "needle\n").expect("write");
+    fs::write(root.join("keep.log"), "needle\n").expect("write");
+    fs::write(
+        root.join("src/a.rs"),
+        "one\nNeedle two\nthree\nneedle four\n",
+    )
+    .expect("write");
+    let ctx = context(&dir);
+    let registry = Registry::new();
+
+    let content = ok(&registry, &ctx, "grep", json!({"pattern": "needle"})).await;
+    assert_eq!(content.text, "keep.log:1:needle\nsrc/a.rs:4:needle four");
+
+    let insensitive = ok(
+        &registry,
+        &ctx,
+        "grep",
+        json!({"pattern": "needle", "case_insensitive": true, "output_mode": "count"}),
+    )
+    .await;
+    assert_eq!(insensitive.text, "keep.log:1\nsrc/a.rs:2");
+
+    let files = ok(
+        &registry,
+        &ctx,
+        "grep",
+        json!({"pattern": "two", "output_mode": "files_with_matches", "glob": "*.rs"}),
+    )
+    .await;
+    assert_eq!(files.text, "src/a.rs");
+
+    let around = ok(
+        &registry,
+        &ctx,
+        "grep",
+        json!({"pattern": "two", "context": 1, "path": "src"}),
+    )
+    .await;
+    assert_eq!(
+        around.text,
+        "src/a.rs-1-one\nsrc/a.rs:2:Needle two\nsrc/a.rs-3-three"
+    );
+
+    let named = ok(
+        &registry,
+        &ctx,
+        "grep",
+        json!({"pattern": "Needle", "path": "generated"}),
+    )
+    .await;
+    assert_eq!(
+        named.text, "generated/out.rs:1:Needle",
+        "a directory the caller names is searched even when ignored"
+    );
+
+    let none = ok(&registry, &ctx, "grep", json!({"pattern": "absent"})).await;
+    assert_eq!(none.text, "no matches for `absent`");
+}
+
+#[tokio::test]
+async fn glob_honours_gitignore_and_a_path_scope() {
+    let dir = TempDir::new().expect("temp dir");
+    let root = dir.path();
+    fs::write(root.join(".gitignore"), "out/\n").expect("ignore");
+    for path in ["src/a.rs", "src/b/c.rs", "out/d.rs", "tests/e.rs"] {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        fs::write(path, "").expect("write");
+    }
+    let ctx = context(&dir);
+    let registry = Registry::new();
+
+    let all = ok(&registry, &ctx, "glob", json!({"pattern": "**/*.rs"})).await;
+    assert_eq!(all.text, "src/a.rs\nsrc/b/c.rs\ntests/e.rs");
+
+    let scoped = ok(
+        &registry,
+        &ctx,
+        "glob",
+        json!({"pattern": "**/*.rs", "path": "src/b"}),
+    )
+    .await;
+    assert_eq!(scoped.text, "src/b/c.rs");
+
+    let none = ok(&registry, &ctx, "glob", json!({"pattern": "*.py"})).await;
+    assert_eq!(none.text, "no files match `*.py`");
+}
+
+#[tokio::test]
+async fn edit_file_applies_several_edits_as_one_unit() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("lib.rs");
+    fs::write(&path, "fn a() {}\nfn b() {}\nfn c() {}\n").expect("write");
+    let ctx = context(&dir);
+    let registry = Registry::new();
+
+    let output = ok(
+        &registry,
+        &ctx,
+        "edit_file",
+        json!({
+            "file_path": "lib.rs",
+            "old_string": "fn a() {}",
+            "new_string": "fn alpha() {}",
+            "edits": [{"old_string": "fn c() {}\n", "new_string": ""}]
+        }),
+    )
+    .await;
+    assert_eq!(output.text, "edited lib.rs: 2 replacements");
+    assert_eq!(
+        fs::read_to_string(&path).expect("read"),
+        "fn alpha() {}\nfn b() {}\n"
+    );
+    assert_eq!(output.mutations.len(), 1);
+
+    let failed = call(
+        &registry,
+        &ctx,
+        "edit_file",
+        json!({
+            "file_path": "lib.rs",
+            "old_string": "fn b() {}",
+            "new_string": "fn beta() {}",
+            "edits": [{"old_string": "fn missing() {}", "new_string": "x"}]
+        }),
+    )
+    .await;
+    let message = failed.expect_err("the second edit misses").to_string();
+    assert!(message.contains("edit 2 of 2"), "{message}");
+    assert_eq!(
+        fs::read_to_string(&path).expect("read"),
+        "fn alpha() {}\nfn b() {}\n",
+        "nothing is written when any edit fails"
+    );
+}
+
+#[tokio::test]
+async fn edit_file_keeps_crlf_endings_and_explains_a_miss() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = dir.path().join("win.txt");
+    fs::write(&path, "first\r\nsecond\r\nthird\r\n").expect("write");
+    let ctx = context(&dir);
+    let registry = Registry::new();
+
+    let output = ok(
+        &registry,
+        &ctx,
+        "edit_file",
+        json!({"file_path": "win.txt", "old_string": "first\nsecond", "new_string": "1\n2"}),
+    )
+    .await;
+    assert!(output.text.contains("CRLF"), "{}", output.text);
+    assert_eq!(
+        fs::read_to_string(&path).expect("read"),
+        "1\r\n2\r\nthird\r\n"
+    );
+
+    let miss = call(
+        &registry,
+        &ctx,
+        "edit_file",
+        json!({"file_path": "win.txt", "old_string": "2\nfourth", "new_string": "x"}),
+    )
+    .await;
+    let message = miss.expect_err("misses").to_string();
+    assert!(
+        message.contains("closest text is at lines 2-3"),
+        "{message}"
     );
 }

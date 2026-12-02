@@ -84,8 +84,10 @@ the same tool:
 | `mcp__<server>__<tool>` | unchanged |
 
 The tool arguments are translated the same way: `path` becomes `file_path`,
-`old`/`new` become `old_string`/`new_string`, and `shell` keeps `command` and
-`timeout`.
+`old`/`new` become `old_string`/`new_string` (a model that already sends the
+long names is passed through), `edit_file` passes its extra `edits` list, and
+`shell` keeps `command` and `timeout`. `grep` sends `pattern`, `path`, `glob`,
+`-i` for `case_insensitive`, `-C` for `context` and `output_mode`.
 
 ## Payload
 
