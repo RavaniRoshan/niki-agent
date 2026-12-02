@@ -110,6 +110,26 @@ impl OpenAiProvider {
     }
 }
 
+/// Whether a base URL names this machine or a private network, where a model
+/// server rather than a hosted API answers.
+fn is_local(base_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".local") {
+        return true;
+    }
+    match host.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        Ok(std::net::IpAddr::V6(v6)) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
+        Err(_) => false,
+    }
+}
+
 fn encode_message(message: &Message) -> Value {
     match message.role {
         Role::Tool => json!({
@@ -173,6 +193,10 @@ fn encode_tool_images(message: &Message) -> Option<Value> {
 impl Provider for OpenAiProvider {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn may_truncate_silently(&self) -> bool {
+        is_local(&self.base_url)
     }
 
     fn stream(
@@ -325,5 +349,31 @@ impl ToolCallAssembler {
     #[must_use]
     pub fn finish(self) -> Vec<ToolCall> {
         self.calls.into_values().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_local;
+
+    #[test]
+    fn local_servers_are_told_apart_from_hosted_apis() {
+        for url in [
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:8080/v1",
+            "http://192.168.1.20:11434/v1",
+            "http://[::1]:1234/v1",
+            "http://gpu-box.local:11434/v1",
+        ] {
+            assert!(is_local(url), "{url}");
+        }
+        for url in [
+            "https://api.groq.com/openai/v1",
+            "https://integrate.api.nvidia.com/v1",
+            "https://api.openai.com/v1",
+            "not a url",
+        ] {
+            assert!(!is_local(url), "{url}");
+        }
     }
 }

@@ -64,6 +64,7 @@ export const CHANGELOG: ChangelogRelease[] = [
       {
         "title": "Fixed",
         "items": [
+          "A local model server that silently drops most of a request, as Ollama does past its default 4,096-token context, is now reported once per session with the setting that fixes it, instead of the model answering without its instructions.",
           "Resuming a session gives the model back its tool calls and their results, and the summary `/compact` left, instead of only prompts and answers. The full-screen app, `niki -n --resume` and an editor's `session/load` save the model's conversation beside the rows after each turn; a session saved before this release resumes as it did.",
           "The app no longer assumes 24-bit colour. A terminal that does not report it gets the nearest of 256 colours, `NO_COLOR` or `TERM=dumb` turns colour off with highlights in reverse video, and `NIKI_COLOR` overrides the guess.",
           "`niki` with no config and no model now opens the app; it asks for a model only when a prompt needs inference. `/connect` and `[models].default` work without a restart, and headless runs keep their no-model error.",

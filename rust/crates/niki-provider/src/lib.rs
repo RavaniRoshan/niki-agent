@@ -239,6 +239,16 @@ pub trait Provider: Send + Sync {
         &self,
         request: ChatRequest,
     ) -> BoxStream<'static, Result<StreamEvent, ProviderError>>;
+
+    /// Whether the server may cut an oversized prompt without an error.
+    ///
+    /// A hosted API refuses a request longer than its context; a local
+    /// server (Ollama, a llama.cpp server) may keep the end and drop the
+    /// rest, which only its reported input count reveals. The default is
+    /// `false`.
+    fn may_truncate_silently(&self) -> bool {
+        false
+    }
 }
 
 /// The base URL to use for `provider`, or `default` when the block does not set

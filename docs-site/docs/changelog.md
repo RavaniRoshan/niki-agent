@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: da94f75e7a02f24adc274af00e6658bd84adbcaa3b6389dc4921016212e31c21
+  source-sha256: 39af2f6c473573e1d64e7d5daff037e2dbcadbeeea4685fd94b40f9b1573b076
 -->
 # Changelog
 
@@ -185,6 +185,10 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- A local model server that silently drops most of a request, as Ollama does past
+  its default 4,096-token context, is now reported once per session with the
+  setting that fixes it, instead of the model answering without its
+  instructions.
 - Resuming a session gives the model back its tool calls and their results,
   and the summary `/compact` left, instead of only prompts and answers. The
   full-screen app, `niki -n --resume` and an editor's `session/load` save the

@@ -1127,10 +1127,13 @@ fn a_failing_notify_program_warns_on_stderr_and_keeps_the_exit_code() {
     assert!(stderr.contains("niki: warning:"), "{stderr}");
     assert!(stderr.contains("notify"), "{stderr}");
     assert!(stderr.contains("exited with"), "{stderr}");
+    // The loopback provider reports 12 input tokens for a request of a few
+    // thousand, which a local server would only do if it cut the prompt; that
+    // warning is not the one this test is about.
     assert_eq!(
         stderr
             .lines()
-            .filter(|line| line.contains("niki: warning:"))
+            .filter(|line| line.contains("niki: warning:") && !line.contains("smaller context"))
             .count(),
         1
     );

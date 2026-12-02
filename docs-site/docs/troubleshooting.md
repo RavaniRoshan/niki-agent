@@ -233,6 +233,22 @@ niki: cancelled
 The turn was cancelled with <kbd>Ctrl</kbd>+<kbd>C</kbd>. A headless run exits
 `130` in that case. The transcript keeps what the turn already produced.
 
+## `read about N tokens of a request estimated at M`
+
+The model server answered after reading less than half of what Niki sent, and
+dropped the rest without an error, so the model never saw its instructions or
+the earlier turns. Ollama does this when a request is longer than the context
+it runs the model with, which is 4,096 tokens by default. Restart it with a
+larger window and run the turn again:
+
+```bash
+OLLAMA_CONTEXT_LENGTH=32768 ollama serve
+```
+
+On a machine where Ollama runs as a service, set the variable in the service's
+environment (for systemd, `systemctl edit ollama` and add
+`Environment="OLLAMA_CONTEXT_LENGTH=32768"`). Niki says this once per session.
+
 ## A tool call is refused
 
 A refusal is a tool result the model can read, not a crash. The common causes:

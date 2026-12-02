@@ -55,6 +55,10 @@ impl Provider for Script {
             .unwrap_or_default();
         futures_util::stream::iter(events).boxed()
     }
+
+    fn may_truncate_silently(&self) -> bool {
+        true
+    }
 }
 
 fn text(answer: &str) -> Turn {
@@ -494,4 +498,52 @@ async fn the_request_ends_with_the_environment_section() {
     );
     assert!(system.contains("- Workspace root: "));
     assert!(system.contains("- Git: "));
+}
+
+#[tokio::test]
+async fn a_server_that_reads_far_less_than_it_was_sent_is_named_once() {
+    let dir = tempfile::tempdir().expect("dir");
+    let short = |answer: &str| -> Turn {
+        vec![
+            Ok(StreamEvent::TextDelta(answer.to_owned())),
+            Ok(StreamEvent::Usage(Usage {
+                input_tokens: 400,
+                output_tokens: 3,
+            })),
+            Ok(StreamEvent::Done(StopReason::EndTurn)),
+        ]
+    };
+    let script = Script::new(vec![short("one"), short("two")]);
+    let mut agent = agent(&script, &dir, config()).with_history(big_history());
+
+    let mut events = Vec::new();
+    agent
+        .run("next", &mut |event| events.push(event.clone()))
+        .await
+        .expect("run");
+    agent
+        .run("again", &mut |event| events.push(event.clone()))
+        .await
+        .expect("run");
+
+    let warned: Vec<String> = notices(&events)
+        .into_iter()
+        .filter(|notice| notice.contains("smaller context"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains("OLLAMA_CONTEXT_LENGTH"), "{}", warned[0]);
+
+    // A provider that reads what it was sent says nothing.
+    let honest = Script::new(vec![text("fine")]);
+    let mut quiet = agent_with(&honest, &dir);
+    let mut events = Vec::new();
+    quiet
+        .run("hi", &mut |event| events.push(event.clone()))
+        .await
+        .expect("run");
+    assert!(notices(&events).is_empty());
+}
+
+fn agent_with(provider: &Script, dir: &tempfile::TempDir) -> Agent {
+    agent(provider, dir, config())
 }

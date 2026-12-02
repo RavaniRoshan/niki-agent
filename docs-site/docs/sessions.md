@@ -333,7 +333,9 @@ more. A notice that starts `context:` says what was cleared.
 A local server can run a model with a smaller window than the model supports;
 Ollama, for one, uses a few thousand tokens unless `OLLAMA_CONTEXT_LENGTH` (or a
 model's `num_ctx`) says more, and drops the oldest text without an error. Set it
-to the size you want before starting the server.
+to the size you want before starting the server. When the server's own count
+shows it read less than half of a request, Niki prints a warning that names
+the variable.
 
 ## Next
 

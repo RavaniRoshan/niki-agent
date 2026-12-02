@@ -135,6 +135,8 @@ pub struct Agent {
     last_request_len: Option<usize>,
     /// The environment section, read once on first use.
     environment: OnceLock<String>,
+    /// Whether this agent already said the server read less than it was sent.
+    truncation_warned: bool,
 }
 
 impl Agent {
@@ -163,6 +165,7 @@ impl Agent {
             last_usage: Usage::default(),
             last_request_len: None,
             environment: OnceLock::new(),
+            truncation_warned: false,
         }
     }
 
@@ -474,6 +477,9 @@ impl Agent {
             let mut shrunk = false;
             let (turn_text, calls, stop_reason) = loop {
                 let request = self.request(self.messages.clone(), tool_specs(&self.registry));
+                let expected =
+                    audit_context(&request.system, &self.messages, &self.registry).total_tokens();
+                let mut reported: Option<Usage> = None;
                 self.last_request_len = Some(self.messages.len());
                 let mut turn_text = String::new();
                 let mut assembler = ToolCallAssembler::default();
@@ -514,6 +520,7 @@ impl Agent {
                             assembler.push(index, id, name, &arguments);
                         }
                         Ok(StreamEvent::Usage(usage)) => {
+                            reported = Some(usage);
                             run_usage.input_tokens += usage.input_tokens;
                             run_usage.output_tokens += usage.output_tokens;
                             self.session.input_tokens += usage.input_tokens;
@@ -530,6 +537,9 @@ impl Agent {
                 };
                 drop(stream);
                 let Some(source) = failure else {
+                    if let Some(usage) = reported {
+                        self.check_truncation(expected, usage, on_event);
+                    }
                     break (turn_text, assembler.finish(), stop_reason);
                 };
                 if !shown && !shrunk && source.is_context_overflow() {
@@ -930,6 +940,36 @@ impl Agent {
         let (summary, usage) = summarise(self.provider.as_ref(), request).await?;
         self.count_side_request(usage);
         Ok(self.apply_summary(split, &summary))
+    }
+
+    /// Say once when the provider reports reading far less than it was sent.
+    ///
+    /// A local server can run a model with a smaller context than the request
+    /// needs and drop the overflow without an error (Ollama's default is 4,096
+    /// tokens); the model then answers without its instructions or the
+    /// earlier turns. The provider's own input count shows it: less than half
+    /// of the estimate is not a tokeniser difference.
+    fn check_truncation<F>(&mut self, expected: usize, usage: Usage, on_event: &mut F)
+    where
+        F: FnMut(&AgentEvent),
+    {
+        let read = usize::try_from(usage.input_tokens).unwrap_or(usize::MAX);
+        if self.truncation_warned
+            || !self.provider.may_truncate_silently()
+            || read == 0
+            || expected < TRUNCATION_FLOOR
+            || read * 2 >= expected
+        {
+            return;
+        }
+        self.truncation_warned = true;
+        on_event(&AgentEvent::Notice(format!(
+            "warning: {} read about {read} tokens of a request estimated at {expected}; the \
+             server is likely running the model with a smaller context and dropping the rest. \
+             For Ollama, start it with OLLAMA_CONTEXT_LENGTH=32768 (or more) and run the \
+             model again",
+            self.provider.name()
+        )));
     }
 
     /// Give every call in `calls` a result saying it was cancelled, so the
@@ -1342,6 +1382,11 @@ struct Prepared {
     notices: Vec<String>,
     context: Vec<String>,
 }
+
+/// Prompts estimated below this size are never reported as cut: a small
+/// request leaves too little room to tell a dropped prompt from tokeniser
+/// differences.
+const TRUNCATION_FLOOR: usize = 2_000;
 
 /// Tool results the first shrinking step keeps whole.
 const KEEP_RECENT_RESULTS: usize = 4;
