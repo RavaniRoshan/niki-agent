@@ -7,6 +7,7 @@ use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use crate::approval::{ApprovalModal, ellipsize};
 use crate::help::HelpOverlay;
 use crate::model::ModelPicker;
+use crate::palette::PaletteModal;
 use crate::question::{QuestionModal, QuestionRow};
 use crate::settings::SettingsModal;
 use crate::status::StatusCard;
@@ -45,6 +46,12 @@ pub(crate) fn approval(
             palette.muted_style()
         };
         lines.push(Line::from(Span::styled(detail, style)));
+    }
+    if let Some(boundary) = modal.boundary() {
+        lines.push(Line::from(Span::styled(
+            ellipsize(boundary, width),
+            palette.muted_style(),
+        )));
     }
     lines.push(Line::default());
     lines.push(Line::from(Span::styled(
@@ -518,6 +525,18 @@ pub(crate) fn settings(
         .unwrap_or(0);
     let width = usize::from(area.width.min(MAX_WIDTH).saturating_sub(2));
     let mut lines = Vec::new();
+    if !modal.query().is_empty() {
+        lines.push(Line::from(vec![
+            Span::styled("search  ", palette.muted_style()),
+            Span::styled(modal.query().to_owned(), palette.accent_style()),
+        ]));
+    }
+    if rows.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "no setting matches; backspace clears the search",
+            palette.muted_style(),
+        )));
+    }
     for (index, (label, value)) in rows.iter().enumerate() {
         let chosen = index == modal.selected();
         let lead = if chosen { "> " } else { "  " };
@@ -527,15 +546,28 @@ pub(crate) fn settings(
             palette.body_style()
         };
         let pad = " ".repeat(label_width.saturating_sub(niki_render::display_width(label)) + 2);
+        let shipped = if modal.source(label) == "default" {
+            "default".to_owned()
+        } else {
+            modal.source(label).to_owned()
+        };
+        let staged = if modal.is_changed(label) { " *" } else { "" };
         lines.push(Line::from(vec![
             Span::styled(format!("{lead}{label}{pad}"), style),
             Span::styled(value.clone(), palette.muted_style()),
+            Span::styled(format!("  {shipped}{staged}"), palette.muted_style()),
         ]));
     }
-    lines.push(Line::default());
+    if let Some((label, _)) = rows.get(modal.selected()) {
+        lines.push(Line::default());
+        lines.push(Line::from(Span::styled(
+            ellipsize(&format!("{label}: {}", modal.timing(label)), width),
+            palette.muted_style(),
+        )));
+    }
     lines.push(Line::from(Span::styled(
         ellipsize(
-            "enter or space changes | up and down move | escape closes",
+            "type to search | up/down | enter previews | ctrl+s saves | ctrl+z or esc undoes",
             width,
         ),
         palette.muted_style(),
@@ -578,6 +610,87 @@ pub(crate) fn status(
         .collect();
     let height = u16::try_from(lines.len()).unwrap_or(u16::MAX) + 2;
     render(frame, area, "Status", lines, palette, glyphs, height);
+}
+
+pub(crate) fn palette(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &PaletteModal,
+    palette: &Palette,
+    glyphs: GlyphMode,
+) {
+    let width = usize::from(area.width.min(MAX_WIDTH).saturating_sub(2));
+    let mut lines: Vec<Line> = Vec::new();
+    let query = modal.query();
+    lines.push(Line::from(vec![
+        Span::styled("> ", palette.accent_style()),
+        if query.is_empty() {
+            Span::styled("type to search", palette.muted_style())
+        } else {
+            Span::styled(query.to_owned(), palette.body_style())
+        },
+    ]));
+    let window = modal.window();
+    if window.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "nothing matches that search",
+            palette.muted_style(),
+        )));
+    }
+    for (index, entry) in window {
+        let chosen = index == modal.selected();
+        let lead = if chosen { "> " } else { "  " };
+        let style = if chosen {
+            palette.accent_style()
+        } else {
+            palette.body_style()
+        };
+        let mut spans = vec![Span::styled(format!("{lead}{}", entry.label), style)];
+        if let Some(chord) = &entry.chord {
+            spans.push(Span::styled(
+                format!("  {chord}"),
+                if chosen {
+                    palette.accent_style()
+                } else {
+                    palette.muted_style()
+                },
+            ));
+        }
+        if let Some(reason) = &entry.disabled {
+            spans.push(Span::styled(
+                format!("  unavailable: {reason}"),
+                palette.muted_style(),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+    if let Some(entry) = modal.selected_entry() {
+        let detail = entry
+            .disabled
+            .as_ref()
+            .map_or(entry.detail.as_str(), String::as_str);
+        if !detail.is_empty() {
+            lines.push(Line::default());
+            lines.push(Line::from(Span::styled(
+                ellipsize(detail, width),
+                if entry.disabled.is_some() {
+                    palette.muted_style()
+                } else {
+                    palette.body_style()
+                },
+            )));
+        }
+    }
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled(
+        ellipsize(
+            "enter run | type to search | up and down move | escape cancel",
+            width,
+        ),
+        palette.muted_style(),
+    )));
+    let height = u16::try_from(lines.len()).unwrap_or(u16::MAX) + 2;
+    render(frame, area, "Commands", lines, palette, glyphs, height);
 }
 
 pub(crate) fn trust(

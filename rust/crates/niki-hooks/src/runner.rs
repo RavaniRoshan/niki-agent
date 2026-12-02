@@ -1,7 +1,8 @@
 //! Bounded command execution and event-aware verdict reduction.
 //!
 //! Every matching handler runs, in configuration order. Each one is a child
-//! process started through `/bin/sh -c` with the payload on stdin; stdout and
+//! process started through the platform shell (`/bin/sh -c`, or
+//! `cmd.exe /d /s /c` on Windows) with the payload on stdin; stdout and
 //! stderr go to temporary files, so a hook that floods a stream can never
 //! deadlock the parent. A child that overruns its handler timeout is killed and
 //! reported as a warning — the turn carries on unless a handler returned a
@@ -9,7 +10,7 @@
 
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
@@ -106,9 +107,9 @@ pub(crate) fn run_handler(
         }
     };
 
-    let child = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(&handler.command)
+    let mut line = niki_exec::shell_command(&handler.command);
+    niki_exec::own_process_group(&mut line);
+    let child = line
         .current_dir(cwd)
         .stdin(Stdio::from(stdin))
         .stdout(Stdio::from(stdout_child))
@@ -127,6 +128,7 @@ pub(crate) fn run_handler(
     let status = match wait_with_timeout(&mut child, handler.timeout) {
         Waited::Exited(status) => status,
         Waited::TimedOut => {
+            niki_exec::kill_tree(child.id());
             outcome.warnings.push(format!(
                 "{} hook exceeded its {}s timeout",
                 event.name(),

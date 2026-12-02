@@ -18,8 +18,8 @@ Stable releases are always available; you do not have to run a beta to use Niki.
 | Linux x86_64 | `niki-<version>-linux-x86_64.tar.gz` | Built and run in CI: installer, one headless turn, `--version` |
 | WSL | The Linux archive | Same archive; not exercised on WSL in CI |
 | macOS Apple silicon | `niki-<version>-macos-aarch64.tar.gz` | Built and run in CI: installer and one headless turn |
-| macOS Intel | `niki-<version>-macos-x86_64.tar.gz` | Built in CI; not executed on Intel hardware |
-| Windows x86_64 | `niki-<version>-windows-x86_64.zip` | Built in CI; not executed on Windows in CI |
+| macOS Intel | `niki-<version>-macos-x86_64.tar.gz` | Built and installed in CI; started (`--version`), but no full turn on Intel hardware |
+| Windows x86_64 | `niki-<version>-windows-x86_64.zip` | Built and installed in CI; started (`--version`), but no full turn on Windows |
 
 The macOS binaries are not notarized. A file fetched with `curl` carries no
 quarantine attribute; a browser download may need the Gatekeeper prompt or
@@ -87,8 +87,8 @@ These are understood and not yet in a release:
   the mode and the allow-list, so a read-only session that must not run a
   writing command needs `--mode manual` with a narrow allow-list. An MCP tool
   declares its own access and is not covered.
-- The macOS Intel and Windows archives are built and checksummed in CI but have
-  not been executed on those platforms.
+- The macOS Intel and Windows archives are built, installed and started in CI
+  (`--version`); a full turn on those platforms is still untested.
 
 The public [roadmap issue](https://github.com/RavaniRoshan/niki-agent/issues/114)
 tracks the same list and moves items to "Shipped" as they land.
@@ -102,5 +102,6 @@ anything with a security impact, use the
 [private advisory form](https://github.com/RavaniRoshan/niki-agent/security/advisories/new)
 instead.
 
-Niki sends no telemetry. The only network requests are the ones your configured
-provider and MCP servers make.
+Niki sends no telemetry and makes no automatic update check. Network requests
+come from the provider and MCP servers you configure, from web tools you invoke,
+and from an explicit `/update` or `niki update`.

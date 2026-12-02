@@ -223,6 +223,10 @@ fn pump(app: &mut App, worker: &mut WorkerHandle) -> Vec<AgentEvent> {
             Some(WorkerEvent::Compacted { result, fallback }) => app.compacted(result, fallback),
             Some(WorkerEvent::Recap(result)) => panic!("this turn asks no recap: {result:?}"),
             Some(WorkerEvent::Update(result)) => panic!("this turn asks no update: {result:?}"),
+            Some(WorkerEvent::Preview(result)) => panic!("this turn asks no preview: {result:?}"),
+            Some(WorkerEvent::Screenshot(result)) => {
+                panic!("this turn asks no screenshot: {result:?}")
+            }
             Some(WorkerEvent::Approval { .. }) => panic!("this worker installs no approver"),
             Some(WorkerEvent::Question { .. }) => panic!("this worker installs no asker"),
             None => panic!("the worker went quiet before the turn finished"),
@@ -324,6 +328,10 @@ fn compact_summarises_older_turns_through_the_agent() {
         {
             WorkerEvent::Recap(result) => panic!("this turn asks no recap: {result:?}"),
             WorkerEvent::Update(result) => panic!("this turn asks no update: {result:?}"),
+            WorkerEvent::Preview(result) => panic!("this turn asks no preview: {result:?}"),
+            WorkerEvent::Screenshot(result) => {
+                panic!("this turn asks no screenshot: {result:?}")
+            }
             WorkerEvent::Compacted { result, fallback } => {
                 assert!(!fallback, "the provider answered the summary");
                 let compaction = result.expect("the compaction");
@@ -482,6 +490,10 @@ fn compact_without_a_provider_falls_back_and_says_so() {
         {
             WorkerEvent::Recap(result) => panic!("this turn asks no recap: {result:?}"),
             WorkerEvent::Update(result) => panic!("this turn asks no update: {result:?}"),
+            WorkerEvent::Preview(result) => panic!("this turn asks no preview: {result:?}"),
+            WorkerEvent::Screenshot(result) => {
+                panic!("this turn asks no screenshot: {result:?}")
+            }
             WorkerEvent::Compacted { result, fallback } => {
                 assert!(fallback, "there was no provider to summarise with");
                 assert_eq!(result.expect("the fallback compaction").replaced, 2);
@@ -618,6 +630,10 @@ fn cancelling_keeps_the_text_the_turn_already_wrote() {
             WorkerEvent::Compacted { result, fallback } => app.compacted(result, fallback),
             WorkerEvent::Recap(result) => panic!("this turn asks no recap: {result:?}"),
             WorkerEvent::Update(result) => panic!("this turn asks no update: {result:?}"),
+            WorkerEvent::Preview(result) => panic!("this turn asks no preview: {result:?}"),
+            WorkerEvent::Screenshot(result) => {
+                panic!("this turn asks no screenshot: {result:?}")
+            }
             WorkerEvent::Approval { .. } => panic!("this worker installs no approver"),
             WorkerEvent::Question { .. } => panic!("this worker installs no asker"),
         }
@@ -698,6 +714,10 @@ fn pump_answering(app: &mut App, worker: &mut WorkerHandle, keys: &[KeyCode]) ->
             Some(WorkerEvent::Compacted { result, fallback }) => app.compacted(result, fallback),
             Some(WorkerEvent::Recap(result)) => panic!("this turn asks no recap: {result:?}"),
             Some(WorkerEvent::Update(result)) => panic!("this turn asks no update: {result:?}"),
+            Some(WorkerEvent::Preview(result)) => panic!("this turn asks no preview: {result:?}"),
+            Some(WorkerEvent::Screenshot(result)) => {
+                panic!("this turn asks no screenshot: {result:?}")
+            }
             Some(WorkerEvent::Question { .. }) => panic!("no question in this test"),
             None => panic!("the worker went quiet before the turn finished"),
         }
@@ -769,6 +789,10 @@ fn pump_question(app: &mut App, worker: &mut WorkerHandle, keys: &[KeyCode]) -> 
             Some(WorkerEvent::Compacted { result, fallback }) => app.compacted(result, fallback),
             Some(WorkerEvent::Recap(result)) => panic!("this turn asks no recap: {result:?}"),
             Some(WorkerEvent::Update(result)) => panic!("this turn asks no update: {result:?}"),
+            Some(WorkerEvent::Preview(result)) => panic!("this turn asks no preview: {result:?}"),
+            Some(WorkerEvent::Screenshot(result)) => {
+                panic!("this turn asks no screenshot: {result:?}")
+            }
             Some(WorkerEvent::Approval { .. }) => panic!("no approval in this test"),
             None => panic!("the worker went quiet before the turn finished"),
         }
@@ -815,6 +839,7 @@ fn a_question_answer_continues_the_turn_with_the_chosen_option() {
                 name,
                 output,
                 is_error,
+                ..
             } => Some((name.as_str(), output.as_str(), *is_error)),
             _ => None,
         })
@@ -997,6 +1022,7 @@ fn an_approval_answer_lets_the_gated_command_run() {
                 name,
                 output,
                 is_error,
+                ..
             } => Some((name.as_str(), output.as_str(), *is_error)),
             _ => None,
         })
@@ -1486,12 +1512,16 @@ fn a_bang_line_runs_locally_and_the_model_is_never_asked() {
         name,
         output,
         is_error,
+        execution,
     } = event
     else {
         unreachable!("the loop only breaks on a tool end")
     };
     assert_eq!(name, "shell");
-    assert!(!is_error, "{output}");
+    assert!(!is_error, "the command ran: {output}");
+    let execution = execution.expect("a `!` line reports its process outcome");
+    assert_eq!(execution.exit_code, Some(3), "{output}");
+    assert!(!execution.succeeded());
     assert!(output.contains("exit_code: 3"), "{output}");
     assert!(output.contains("oops"), "stderr is in the row: {output}");
     assert_eq!(
@@ -1552,4 +1582,77 @@ fn a_burst_of_text_crosses_the_bounded_event_channel_intact() {
 
     let rows = app.transcript.rows();
     assert_eq!(rows[1].text, expected, "every delta arrives, in order");
+}
+
+/// A provider that records the conversation each request carried and answers
+/// from the model the worker was rebuilt for.
+struct Recording {
+    seen: Arc<Mutex<Vec<ChatRequest>>>,
+}
+
+impl Provider for Recording {
+    fn name(&self) -> &str {
+        "recording"
+    }
+
+    fn stream(
+        &self,
+        request: ChatRequest,
+    ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
+        let answer = if request.model == "two" {
+            "second model answer"
+        } else {
+            "first model answer"
+        };
+        self.seen.lock().expect("lock").push(request);
+        futures_util::stream::iter(text_turn(answer).into_iter().map(Ok)).boxed()
+    }
+}
+
+#[test]
+fn a_model_switch_keeps_the_conversation_for_the_next_request() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let build_seen = Arc::clone(&seen);
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+
+    let mut worker = WorkerHandle::spawn("mock:one", move |parts| {
+        Ok(Agent::new(
+            Box::new(Recording {
+                seen: Arc::clone(&build_seen),
+            }),
+            ctx.clone(),
+            AgentConfig {
+                model: parts.model.rsplit(':').next().unwrap_or("one").to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel))
+    });
+    let mut app = app(workspace.path());
+
+    send(&mut app, &mut worker, "remember: constraint A");
+    pump(&mut app, &mut worker);
+    assert!(worker.select_model("mock:two"));
+    send(&mut app, &mut worker, "does constraint A still hold?");
+    pump(&mut app, &mut worker);
+
+    let seen = seen.lock().expect("lock");
+    assert_eq!(seen.len(), 2, "one request per turn");
+    let contents: Vec<&str> = seen[1]
+        .messages
+        .iter()
+        .map(|message| message.content.as_str())
+        .collect();
+    assert_eq!(
+        contents,
+        vec![
+            "remember: constraint A",
+            "first model answer",
+            "does constraint A still hold?",
+        ],
+        "a rebuilt agent continues the conversation it replaced"
+    );
+    assert_eq!(seen[1].model, "two");
 }

@@ -15,11 +15,14 @@ use std::time::Duration;
 use futures_util::future::BoxFuture;
 use niki_agent::{
     Agent, AgentEvent, Approval, ApprovalRequest, Approver, CancelHandle, Compaction, ContextAudit,
-    ContextReport, Provider, RunOutcome, SessionUsage, Steering,
+    ContextReport, Message, Provider, RunOutcome, SessionUsage, Steering,
 };
 use niki_policy::Mode;
 use niki_provider::Image;
-use niki_tools::{AskAnswer, AskError, AskRequest, Asker, Processes, Shell, Tool, ToolContext};
+use niki_tools::{
+    AskAnswer, AskError, AskRequest, Asker, CommandOutcome, Processes, Shell, Tool, ToolContext,
+    ToolOutput,
+};
 use serde_json::json;
 use tokio::sync::oneshot;
 
@@ -81,6 +84,10 @@ pub enum WorkerEvent {
     Recap(Result<String, String>),
     /// A `/update` finished: what to tell the person, or why it failed.
     Update(Result<String, String>),
+    /// A `/preview` finished: the page's structure, or why it could not be read.
+    Preview(Result<niki_preview::Capture, String>),
+    /// A `/preview shot` finished: the PNG and its metadata, or why it failed.
+    Screenshot(Result<niki_preview::Screenshot, String>),
 }
 
 impl std::fmt::Debug for WorkerEvent {
@@ -111,6 +118,14 @@ impl std::fmt::Debug for WorkerEvent {
             Self::Update(result) => f
                 .debug_tuple("Update")
                 .field(&result.as_ref().map(|_| "ok").map_err(String::as_str))
+                .finish(),
+            Self::Preview(result) => f
+                .debug_tuple("Preview")
+                .field(&result.as_ref().map(|capture| &capture.capture_id))
+                .finish(),
+            Self::Screenshot(result) => f
+                .debug_tuple("Screenshot")
+                .field(&result.as_ref().map(|shot| &shot.capture_id))
                 .finish(),
             Self::Compacted { result, fallback } => f
                 .debug_struct("Compacted")
@@ -197,9 +212,15 @@ impl std::fmt::Debug for WorkerHandle {
 }
 
 enum Request {
-    Prompt { text: String, images: Vec<Image> },
+    Prompt {
+        text: String,
+        images: Vec<Image>,
+    },
     Rewind,
-    Shell { command: String, cwd: PathBuf },
+    Shell {
+        command: String,
+        cwd: PathBuf,
+    },
     Model(String),
     Mode(Mode),
     Compact(usize),
@@ -207,7 +228,17 @@ enum Request {
     Context,
     Audit,
     Update,
+    Preview(String),
+    /// Take a PNG of a page, optionally of one CSS selector's box.
+    Screenshot {
+        /// The page to open.
+        url: String,
+        /// The element to capture instead of the viewport.
+        selector: Option<String>,
+    },
     System(String),
+    LoadHistory(Vec<Message>),
+    ResetHistory,
     ClearApprovals,
     Stop,
 }
@@ -315,6 +346,10 @@ impl WorkerHandle {
                 return;
             };
             let mut agent: Option<Agent> = None;
+            // The conversation the next build continues. It survives a model
+            // switch, is replaced by `/resume` and `/fork`, and is cleared by
+            // `/clear`; the agent itself may be rebuilt at any of those points.
+            let mut history: Vec<Message> = Vec::new();
             let mut providers = providers;
             let mut mode = mode;
             while let Ok(request) = request_rx.recv() {
@@ -329,14 +364,25 @@ impl WorkerHandle {
                     Request::Rewind => {
                         if let Some(agent) = agent.as_mut() {
                             agent.rewind_last_prompt();
+                            history = agent.history().to_vec();
                         }
                     }
+                    Request::LoadHistory(messages) => {
+                        history = messages;
+                        // Rebuilt on the next prompt, with the restored turns.
+                        agent = None;
+                    }
+                    Request::ResetHistory => {
+                        history.clear();
+                        agent = None;
+                    }
                     Request::Shell { command, cwd } => {
-                        let (output, is_error) = run_shell(&runtime, &cwd, &command);
+                        let (output, is_error, execution) = run_shell(&runtime, &cwd, &command);
                         let _ = event_tx.send(WorkerEvent::Agent(AgentEvent::ToolEnd {
                             name: "shell".to_owned(),
                             output,
                             is_error,
+                            execution,
                         }));
                     }
                     Request::Model(spec) => {
@@ -369,6 +415,7 @@ impl WorkerHandle {
                                 Ok(built) => {
                                     agent = Some(
                                         built
+                                            .with_history(history.clone())
                                             .with_asker(Arc::clone(&asker))
                                             .with_processes(Arc::clone(&thread_processes))
                                             .with_steering(thread_steering.clone()),
@@ -389,6 +436,7 @@ impl WorkerHandle {
                         };
                         let result =
                             runtime.block_on(running.run_with_images(prompt, images, &mut forward));
+                        history = running.history().to_vec();
                         send_context(&event_tx, agent.as_ref());
                         let _ = event_tx.send(WorkerEvent::Finished(
                             result.map_err(|error| error.to_string()),
@@ -422,6 +470,21 @@ impl WorkerHandle {
                     Request::Update => {
                         let result = update_self().map_err(|error| format!("{error:#}"));
                         let _ = event_tx.send(WorkerEvent::Update(result));
+                    }
+                    Request::Preview(url) => {
+                        let result = niki_preview::capture(&niki_preview::Options::new(url))
+                            .map_err(|error| error.to_string());
+                        let _ = event_tx.send(WorkerEvent::Preview(result));
+                    }
+                    Request::Screenshot { url, selector } => {
+                        let area = match selector {
+                            Some(selector) => niki_preview::Area::Selector { selector },
+                            None => niki_preview::Area::Viewport,
+                        };
+                        let result =
+                            niki_preview::screenshot(&niki_preview::Options::new(url), &area)
+                                .map_err(|error| error.to_string());
+                        let _ = event_tx.send(WorkerEvent::Screenshot(result));
                     }
                     Request::Recap => {
                         let result = match agent.as_mut() {
@@ -572,6 +635,24 @@ impl WorkerHandle {
         self.requests.send(Request::Update).is_ok()
     }
 
+    /// Read a page's structure in a headless browser.
+    ///
+    /// The capture runs on the worker thread, so the screen keeps drawing and
+    /// an absent or crashing browser costs one notice, not the session.
+    pub fn preview(&self, url: String) -> bool {
+        self.requests.send(Request::Preview(url)).is_ok()
+    }
+
+    /// Take a PNG of a page, or of one selector's box, on the worker thread.
+    ///
+    /// Like `/preview`, this only queues the request; the screen keeps drawing
+    /// and a failed helper costs one notice.
+    pub fn screenshot(&self, url: String, selector: Option<String>) -> bool {
+        self.requests
+            .send(Request::Screenshot { url, selector })
+            .is_ok()
+    }
+
     /// Replace the system prompt the running agent sends.
     ///
     /// `/init` calls this after writing a file. A worker with no agent yet
@@ -587,6 +668,16 @@ impl WorkerHandle {
     /// must not inherit them. A worker with no agent yet has none to drop.
     pub fn clear_approvals(&self) -> bool {
         self.requests.send(Request::ClearApprovals).is_ok()
+    }
+
+    /// Replace the conversation the next prompt continues.
+    pub fn load_history(&self, messages: Vec<Message>) -> bool {
+        self.requests.send(Request::LoadHistory(messages)).is_ok()
+    }
+
+    /// Forget the conversation; the next prompt starts from nothing.
+    pub fn reset_history(&self) -> bool {
+        self.requests.send(Request::ResetHistory).is_ok()
     }
 
     /// Stop the running turn; the transcript it already produced is kept.
@@ -613,14 +704,23 @@ impl Drop for WorkerHandle {
 
 /// Run one `!` line the way the `shell` tool runs a model's call: same
 /// command runner, same 120 s budget, same workspace root.
-fn run_shell(runtime: &tokio::runtime::Runtime, cwd: &Path, command: &str) -> (String, bool) {
+fn run_shell(
+    runtime: &tokio::runtime::Runtime,
+    cwd: &Path,
+    command: &str,
+) -> (String, bool, Option<CommandOutcome>) {
     let context = match ToolContext::new(cwd) {
         Ok(context) => context,
-        Err(error) => return (format!("error: {error}"), true),
+        Err(error) => return (format!("error: {error}"), true, None),
     };
     match runtime.block_on(Shell::new().run(json!({ "command": command }), &context)) {
-        Ok(output) => (output.text, false),
-        Err(error) => (format!("error: {error}"), true),
+        Ok(output) => {
+            let ToolOutput {
+                text, execution, ..
+            } = output;
+            (text, false, execution)
+        }
+        Err(error) => (format!("error: {error}"), true, None),
     }
 }
 

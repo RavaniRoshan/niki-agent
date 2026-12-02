@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: fd89ad3ee96b340378463291fc49aa03916721d69bc2158f48ff0991d50536ed
+  source-sha256: a1c6bd4029c618e0d17a64b1ab8d2c68d9ef0c1e855e7cf1b8d38e65fe05fe95
 -->
 # Niki Agent — the interface
 
@@ -28,8 +28,8 @@ claim here is covered by a `TestBackend` buffer test in
 ──────────────────────────────────────────────────────────────────────────
 › Ask Niki to do anything
 ollama:test-model · manual · idle · ~/project
-/ commands · ? keys · ctrl+t transcript · ctrl+d quit
-```text
+/ commands · f1 keys · f5 workspace · ctrl+t transcript · ctrl+d quit
+```
 
 Six regions, top to bottom; the busy row and the attachment row each cost a row
 only when they have something to say:
@@ -80,17 +80,218 @@ prompts are queued the count is appended (`queued 2`).
 Line two carries both halves of what is left:
 
 ```text
-/ commands · ? keys · ctrl+t transcript · ctrl+d quit            ctx 13% · 1,234 tok
-```text
+/ commands · f1 keys · f5 workspace · ctrl+t transcript · ctrl+d quit            ctx 13% · 1,234 tok
+```
 
-The hints stay for the life of the session — a person who has run a hundred
-turns still forgets a chord — and are ordered most useful first. They drop a
+The hints follow the live keymap, so a `[keys]` override changes the footer
+with the help overlay and the palette. They stay for the life of the session —
+a person who has run a hundred turns still forgets a chord — and are ordered
+most useful first. They drop a
 whole key at a time as the terminal narrows. The counts are right-aligned and
 are the last thing to go: below twelve columns of room the counts take the row
 alone, because at that width `ctx 13%` is the more useful half.
 
 Keeping counts off line one means a long session cannot push the working
 directory off the screen.
+
+## First ten minutes
+
+The welcome screen lists five starter commands and two hints: `/tour` maps the
+workspace review loop in five steps, and `/whats-new` summarises the release in
+one screen. Both print notice rows; they add nothing to the conversation and
+are safe to run while a turn is working.
+
+`/tour` covers the composer and `/` completion, `F5` for the workspace and `F6`
+for focus, `F4` and `F3` for the change view and its scope, `F8` and `F9` for
+pinning and attaching a hunk, `Alt+Enter` to steer the running turn, and `F11`,
+`F12` and `Ctrl+X` for checks, processes and stopping one. `/whats-new` names
+the workspace, live hunk review, honest checks, `/review` and `/preview`, and
+points at `CHANGELOG.md` for the full record.
+
+## Workspace mode
+
+`F5` or `/workspace` opens an optional body that replaces the transcript region
+with up to three panes, and closes again on the next `F5`. The classic screen
+stays the default and the composer is untouched by the change.
+
+| Body width | Layout |
+| --- | --- |
+| 144 columns or more | `Sessions` rail, conversation, `Inspector` side by side. The focused pane's border and title carry the accent; an unfocused selection keeps the quieter `·` marker (`o` in ASCII mode). |
+| 100 to 143 | Conversation and inspector; the rail folds into the pane only while `F6` focuses it. |
+| Below 100 | One pane at a time. `F7` or `F8` replaces the conversation with the inspector, and one `Esc` gives the conversation back. |
+
+`F6` moves focus through the panes the width can show, `Up`/`Down` move the
+selected transcript row (or rail entry) while the composer is empty, `F7` opens
+the inspector on that row, `F8` pins it, `F9` writes its reference into the
+draft at the caret, and `F10` lets the inspector fill the body. A pinned
+inspector stays on its row while new output arrives, so a review is never
+pulled away by the next event; nothing in the workspace writes to the
+composer except `F9`, and a resize changes only the panes, never the draft.
+
+On the `Sessions` rail, `Enter` opens the selected session when it shares this
+process's root and restores its draft, selection, pin, scroll and inspected
+pane; a row under another root names that root and the `niki --root <path>`
+command instead of pretending to switch. The rail's second line says only what
+the evidence shows: `working`, `needs input: <command>`, `failed`,
+`cancelled`, `unfinished: <call>` from the journal, or nothing for a stored
+session. `Ctrl+X` folds an attention marker while leaving the request pending;
+the row then reads `attention hidden` until a different request arrives.
+
+The inspector shows the row's label, the pinned note when it is pinned, and at
+most 200 lines of its text. With no row selected it says `Nothing selected.`
+and names the keys. Pane titles use the separator in force, so ASCII mode
+(`NIKI_ASCII=1`) draws `row 1 | answer` and `Inspector | pinned`.
+
+## Changes and review
+
+`F4` opens the change view in the inspector, replacing the row view with the
+files the current turn wrote. Each file line names its owner and counts
+(`a.rs  agent +2 -2`); each hunk keeps the range from its `@@` header and names
+the owner of its changed lines; the body numbers the new side. `F3` cycles
+through the three scopes:
+
+| Scope | What it holds | What it proves |
+| --- | --- | --- |
+| `changed this turn` | The files the running turn wrote, diffed from the bytes they held before the write. | Authorship. A file whose current bytes still hash to the digest its own write recorded is exactly what Niki left. |
+| `working tree` | Every uncommitted change against `HEAD`. | Ownership per hunk: `agent`, `pre-existing` (no record in this turn), `mixed` (changed after the write) or `unknown` (could not be read). |
+| `all files` | Every path git tracks or would track under the root, `.gitignore` respected. | Nothing until a file is read. The list names paths only, so it makes no ownership claim. |
+
+The `all files` list starts unread: one path per line, the cursor on the
+selected one, and no owner or counts. `F7` expands the selected path into its
+unstaged diff, then its staged diff, then its text if git does not track it
+yet; the expanded entry follows the same rule as the working tree, so its hunks
+are labelled `agent`, `pre-existing`, `mixed` or `unknown`. A file with no
+changes says `no changes in this file`. Up and down walk the expanded file's
+hunks and then move to the next file in the list. The list stops at 500 paths
+and reports the rest as withheld; expanding a path the cap left out still
+reads that file.
+
+Collection runs on its own thread, so `F4`, `F3` and `F7` answer while a turn
+is still running; a newer request replaces the older one and a stale answer is
+dropped rather than painted. `F7` asks for the current scope again, and in
+`all files` that same request is the expansion.
+
+`F8` pins the selected hunk by path, range and a fingerprint of its own text;
+the notice reads `pinned a.rs:13-19` and the marker stays on that hunk while
+new output arrives. When the file changes under the pin the note says `moved`,
+`stale` or `gone`: `moved` names both ranges and the attach keeps the old one
+visible, `stale` refuses to attach, and `gone` reports the path. A review
+comment is never silently retargeted. `F9` writes the hunk into the draft as
+`[path:start-end  owner]` followed by its `-`/`+` lines, so a correction typed
+after it reaches the model with the exact evidence it names. `Enter` queues the
+draft for the next turn; `Alt+Enter` steers the turn that is already running.
+
+## Checks and processes
+
+`F11` opens the checks pane in the inspector. A row is recorded for each
+`shell` call that returned a process outcome: the badge is `exited 0`,
+`failed <code>`, `stopped` for a signal, or `error` when the call failed before
+a process outcome existed. The badge reads the recorded exit, never the text.
+This build has no test-result parser, so a zero exit is drawn as a successful
+command and the detail says `assertions: not counted`; it never calls a run a
+passed test.
+
+The selected check shows the command, its working directory, duration, stdout
+and stderr byte counts, whether either stream was cut at the tool cap, the
+journal call id, and the edit serial it finished at. The newest 120 lines or
+16 KiB of output are kept, with `[... earlier output omitted]` when more was
+produced. A file mutation after the check makes the badge read `stale` and the
+detail says which edit serial it belongs to; the record stays visible instead
+of being deleted or presented as current evidence. Only edits this process
+observed can mark a check stale; an external edit is not watched in this
+release, and the pane never claims otherwise.
+
+`F9` writes the selected check into the draft as
+`[check exited 0: cargo test in /work]` followed by the bounded output, so a
+question to the model names the evidence it is about. `Up`/`Down` move the
+checks cursor, `PageUp`/`PageDown` scroll the selected detail, and `Ctrl+X`
+does nothing outside the processes pane.
+
+`F12` opens the processes pane. Each background process shows its id, state
+(`running`, `exited`, `failed <code>`, `stopped`), elapsed time and command;
+the detail shows the pid, working directory, and bounded stdout and stderr
+tails with the registry's own truncation marker. `Ctrl+X` stops only the
+selected process; `F9` does not attach a process. A background start is a
+process, not a check: it never adds a row to the checks pane.
+
+## Review summary
+
+`/review` builds a Markdown summary a second person can read without the
+conversation. It names the session, the workspace (the home path becomes `~`),
+the model, the approval mode and the version; it lists the collected change
+set with each file's owner, revision and hunks — or only the pinned hunk and
+how it relates to the current view; it lists every check with the process
+outcome, duration and whether it is `current` or `stale`, keeping a bounded
+tail for a failed or stale one; and it names the approval that is still
+waiting. It contains no conversation text, and values that look like
+credentials are redacted before the text is written.
+
+With no argument the summary is printed as a bounded preview and nothing is
+written. `/review review.md` writes it inside the workspace, refuses a path
+that leaves it, and never replaces an existing file: a second write of the same
+name lands beside the first as `review-2.md`.
+
+## Page preview
+
+`/preview <url>` opens a local page in a headless browser and turns what a
+terminal can show into rows: the title, the URL that settled after redirects,
+the visible `h1`–`h3` headings, the visible controls with their accessible
+names, and the console errors and uncaught exceptions, each bounded. The
+capture carries a viewport of 1280 by 800 CSS pixels, a capture id and the
+browser's product string, so two captures can be told apart and compared under
+the same conditions.
+
+The command is the only thing that starts a browser. An ordinary launch, the
+settings screen and a turn never spawn one. The browser runs with a temporary
+profile under the system temp directory, never the person's browser profile:
+no cookies, extensions or saved credentials are read. The profile and the
+process group are removed when the capture ends, including when it fails.
+
+Nothing from the page enters the draft on its own. The notice row reports the
+counts and the capture id; `/preview attach` is the explicit second action that
+writes the outline — URL, headings and control names — into the draft at the
+caret. With no argument, `/preview` reports the last capture, or the usage
+line. Page text is untrusted data: it is displayed as text and never treated
+as an instruction, and only names and routes are copied.
+
+`niki preview <url>` prints the same capture without the app; `--json` prints
+the versioned object. A missing browser exits 1 and names `NIKI_CHROMIUM`; a
+refused scheme, an unreachable port and a browser that closes its pipe each
+produce one error row, and the transcript, composer and inspector keep working.
+
+`/preview shot <url> [--selector <css>]` takes a PNG instead: the whole
+1280×800 viewport, or exactly the box of the first element the selector
+matches. The notice reports the header size, the byte count and the capture id,
+and the draft is untouched. `/preview attach-image` is the explicit second
+action that adds the PNG as an image chip; `/preview compare` reads the newest
+two shots and reports `identical` (same size, same bytes), `differ` (same size,
+different bytes) or `unmatched` (different sizes, or not a PNG). A difference is
+observed, never explained: this build has no pixel-level diff and does not
+claim a cause. A shot taken before the working tree changed is labelled
+`stale` when attached, and attaching never happens on its own. Whether the
+endpoint accepts an image is the endpoint's decision, so the notice says that
+rather than promising the model will see it. On a terminal that cannot draw
+images the chip is still text and `/preview attach` still carries the semantic
+outline.
+
+The same actions exist on the command line:
+
+```bash
+niki preview <url> --screenshot page.png
+niki preview <url> --screenshot box.png --selector "#box"
+niki preview --compare before.png after.png
+```
+
+`--screenshot` writes the file and prints its size and path; with `--json` it
+prints the versioned object with `bytes` and `path` but no inline image. A
+selector that matches nothing exits 1 and names the selector. `--compare`
+prints the same three states and both sizes.
+
+Under WSL or SSH, `localhost` inside the capture is the machine running Niki,
+not the machine with the browser window. Either start the dev server on this
+host, forward the port from the other side, or run `niki preview` where the
+server runs. There is no browser handoff yet: this inspector reads structure
+and takes screenshots, it does not accept clicks or open a window.
 
 ## The busy row
 
@@ -99,7 +300,7 @@ attachment row when images are attached:
 
 ```text
 • Working (12s · esc to interrupt)
-```text
+```
 
 The bullet is the activity marker (see Motion); the clock is seconds, then
 `1m 05s`, then `1h 00m 05s`. The clock starts on the first frame that sees a
@@ -117,7 +318,7 @@ and the composer:
 
 ```text
 image: shot.png  842×640 png  61 kB  ·  chart.webp  1200×800 webp  4 kB
-```text
+```
 
 The `image:` label is in the accent colour; the rest is the same muted tone as
 the footer. The row's height is reserved whether or not anything is attached,
@@ -127,12 +328,19 @@ sits in the text, and `Backspace` over the chip drops it from both.
 
 ## The key overlay
 
-`?` opens the key map, drawn in up to three columns — `Compose`, `Session`,
-`Transcript` — that fold to two and then one as the terminal narrows. The
-collapse is by measured width, not by a breakpoint, so a chord is never cut in
-half. Below the columns come the slash commands, and the last row is always
-`? or escape closes; page up and page down scroll`, even when the body is
-taller than the terminal.
+`?` opens the key map in one column. It lists the chords in force from the live
+keymap, in registry order, then a `Composer` section for the chords the composer
+owns outside that registry (`/`, `tab`, `enter`, the line keys), then every
+slash command with its summary. A `[keys]` override appears here with the
+chord it adds, so the overlay and the footer cannot disagree. The list scrolls
+with `PageUp`/`PageDown`, and the last row is always `? or escape closes; page
+up and page down scroll`, even when the body is taller than the terminal.
+
+`Ctrl+P` opens the command palette, a second way in: the same slash commands
+plus the workspace actions, ranked exact name first and then fuzzily, with the
+chord in force beside each action and the reason a row cannot run today. A
+disabled row stays visible and explains itself instead of disappearing; `Enter`
+on it does nothing.
 
 ## Glyphs
 
@@ -192,22 +400,37 @@ All of it is configuration, in `$NIKI_HOME/config.toml` (or `~/.niki/config.toml
 [ui]
 theme = "niki"          # niki, high-contrast, colorblind, mono
 motion = "full"         # full or reduced
+glyphs = "unicode"      # unicode or ascii
 welcome = true          # the first-screen block
 progress = true         # the spinner beside the turn state
 shimmer = true          # the running-tool marker
 title = true            # the terminal window title
-```text
+```
 
 Every effect defaults to on. Turning one off removes that feature, never the
 information behind it: with `progress = false` the state word still says
 `working`; with `welcome = false` the footer still carries the model, mode and
 directory.
 
-`/settings` opens the same keys as a list. `Enter` or space cycles the
-highlighted row, `Up`/`Down` move, `Esc` closes. Each change applies to the
-running screen immediately and is written back to this file, so the next launch
-starts the same way. A session started without a configuration file still
-applies the change, but has nowhere to write it.
+`/settings` opens the same keys as a list. Typing filters the rows through the
+same fuzzy matcher the command palette uses; `Up`/`Down` move, `Enter` or space
+previews the next value, and `Esc` clears the search first and closes on the
+second press. A preview changes the running screen but writes nothing: the row
+grows a `*` and the detail line says `preview only`. `Ctrl+S` saves every staged
+row to this file; `Ctrl+Z` restores them, and closing with `Esc` restores them
+too. The row's source is named beside its value — `config`, `environment` or
+`default` — and `NIKI_ASCII` still wins over the file for the glyph row, so a
+recording or a CI run is deterministic. A session started without a
+configuration file still previews and applies the change, but has nowhere to
+write it.
+
+A save keeps every other table, every comment and the file's permissions. It
+lands in a temporary file beside `config.toml` and is renamed over it, so a
+reader never sees a half-written file. If the file changed after the settings
+screen opened — another editor, a sync tool, a second Niki — the save is
+refused, the staged rows stay staged and the screen says so; reopen
+`/settings` to load the new contents. A file that cannot be read is reported
+and left untouched rather than replaced with an empty one.
 
 ## Accessibility
 

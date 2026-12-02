@@ -939,9 +939,11 @@ dependencies = [
  "niki-agent",
  "niki-config",
  "niki-engine-client",
+ "niki-exec",
  "niki-hooks",
  "niki-mcp",
  "niki-policy",
+ "niki-preview",
  "niki-proto",
  "niki-provider",
  "niki-render",
@@ -983,6 +985,7 @@ dependencies = [
  "niki-hooks",
  "niki-policy",
  "niki-provider",
+ "niki-session",
  "niki-tools",
  "serde_json",
  "tempfile",
@@ -1001,6 +1004,7 @@ dependencies = [
 name = "niki-config"
 version = "2.9.0"
 dependencies = [
+ "niki-exec",
  "serde",
  "tempfile",
  "thiserror",
@@ -1021,6 +1025,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "niki-exec"
+version = "2.9.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "niki-fuzzy"
 version = "2.9.0"
 
@@ -1029,6 +1041,7 @@ name = "niki-hooks"
 version = "2.9.0"
 dependencies = [
  "niki-config",
+ "niki-exec",
  "regex",
  "serde_json",
  "tempfile",
@@ -1058,6 +1071,16 @@ name = "niki-policy"
 version = "2.9.0"
 dependencies = [
  "thiserror",
+]
+
+[[package]]
+name = "niki-preview"
+version = "2.9.0"
+dependencies = [
+ "niki-exec",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1134,10 +1157,12 @@ name = "niki-tools"
 version = "2.9.0"
 dependencies = [
  "globset",
+ "niki-exec",
  "niki-provider",
  "regex",
  "reqwest",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "tokio",
@@ -1162,8 +1187,10 @@ dependencies = [
  "niki-agent",
  "niki-commands",
  "niki-config",
+ "niki-exec",
  "niki-fuzzy",
  "niki-policy",
+ "niki-preview",
  "niki-provider",
  "niki-render",
  "niki-session",
@@ -1175,6 +1202,7 @@ dependencies = [
  "niki-update",
  "ratatui",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
 ]

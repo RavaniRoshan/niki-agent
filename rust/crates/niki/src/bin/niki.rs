@@ -49,6 +49,11 @@ USAGE:
     niki sessions list [options]  list saved sessions
     niki sessions fork <ID>       copy a session under a new id
     niki sessions archive <ID>    hide a session from the default list
+    niki preview <URL>            read a local page's structure without a window
+    niki preview <URL> --screenshot <PATH>
+                                  save a PNG of the page or one element
+    niki preview --compare <A> <B>
+                                  compare two captured PNGs by size and bytes
     niki trust [options]          allow this workspace's hooks, skills and files
     niki untrust [options]        withdraw that permission
     niki update [--check]         install the newest release over this binary
@@ -59,6 +64,13 @@ COMMANDS:
     sessions list         List saved sessions, newest first; --json prints an array
     sessions fork <ID>    Copy a session's messages into a new one; prints its id
     sessions archive <ID> Mark a session archived; --undo restores it
+    preview <URL>         Open a page in a headless browser and print its title,
+                          headings, controls, text and console errors; --json
+                          prints the full capture object. --screenshot <PATH>
+                          saves a PNG instead (viewport, or --selector <CSS>)
+    preview --compare <A> <B>
+                          Compare two captured PNGs: identical, differ or
+                          unmatched, with both sizes and byte counts
     trust                 Allow this workspace's hooks, skills and instruction files
     untrust               Withdraw the grant this workspace holds
     update                Download, verify and install the newest release
@@ -74,6 +86,9 @@ OPTIONS:
     --allow <SPEC>        Comma-separated shell allow-list, e.g. \"git*,cargo*\"
     --read-only           Refuse the file tools' writes in every mode; shell
                           still follows --mode and --allow
+    --sandbox <PROFILE>   Where shell commands run: host (default) or restricted
+                          (Linux bubblewrap: workspace writable, no network);
+                          overrides [execution].profile in config
     --max-steps <N>       Model turns allowed (default: 40)
     --image <PATH>        Attach an image to the -n prompt; repeat for more
     --system <TEXT>       Override the system prompt
@@ -86,7 +101,11 @@ OPTIONS:
     --output <FORMAT>     Alias for --output-format
     --resume <ID|last>    Continue a saved session by id, or the newest one
     --continue            Continue the newest session for this workspace
-    --json                sessions: list as an array; fork as one object
+    --json                sessions: list as an array, fork as one object; preview:
+                          the full capture as one JSON object
+    --screenshot <PATH>   preview: write a PNG of the viewport (or --selector)
+    --selector <CSS>      preview --screenshot: capture this element's box
+    --compare <A> <B>     preview: compare two PNGs by size and bytes
     --all                 sessions list: include archived sessions
     --undo                sessions archive: restore the session instead
     --list                trust: print every trusted workspace
@@ -133,6 +152,9 @@ fn run(args: Vec<String>) -> Result<i32> {
         Parsed::Run(options) => *options,
     };
 
+    if options.preview {
+        return run_preview(&options);
+    }
     if options.sessions {
         return run_sessions(&options);
     }
@@ -144,7 +166,7 @@ fn run(args: Vec<String>) -> Result<i32> {
     }
 
     if options.json {
-        eprintln!("niki: --json is only for `niki sessions`");
+        eprintln!("niki: --json is only for `niki sessions` and `niki preview`");
         return Ok(2);
     }
 
@@ -256,6 +278,7 @@ fn run_doctor(options: Options) -> Result<i32> {
             events: hook_events,
             warnings: loaded.warnings.len(),
         },
+        execution: execution_profile(&options, &config)?,
     };
 
     let report = doctor::report(&inputs);
@@ -296,6 +319,182 @@ fn run_update(options: &Options) -> Result<i32> {
             println!("{}", installation.describe());
             Ok(0)
         }
+    }
+}
+
+/// `niki preview <URL>`: read a page in a headless browser and print the
+/// structure a terminal can show.
+///
+/// It is the CLI face of the inspector the app's `/preview` command opens. No
+/// process starts unless this command runs; the browser is found on demand and
+/// reports exactly what it observed.
+fn run_preview(options: &Options) -> Result<i32> {
+    if options.acp
+        || options.prompt.is_some()
+        || options.doctor
+        || options.sessions
+        || options.trust
+        || options.untrust
+        || options.update
+    {
+        eprintln!("niki: preview runs on its own; drop the other commands");
+        return Ok(2);
+    }
+    if let Some((before, after)) = &options.preview_compare {
+        if options.preview_url.is_some() || options.preview_screenshot.is_some() {
+            eprintln!("niki: --compare reads two files; drop the URL and --screenshot");
+            return Ok(2);
+        }
+        let read = |path: &Path| -> Result<Vec<u8>> {
+            std::fs::read(path).with_context(|| format!("read {}", path.display()))
+        };
+        let left = match read(before) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                eprintln!("niki: {error:#}");
+                return Ok(1);
+            }
+        };
+        let right = match read(after) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                eprintln!("niki: {error:#}");
+                return Ok(1);
+            }
+        };
+        let comparison = niki_preview::compare(&left, &right);
+        if options.json {
+            println!("{}", serde_json::to_string_pretty(&comparison)?);
+        } else {
+            println!("before: {}", before.display());
+            println!("after: {}", after.display());
+            println!("{}", comparison.detail);
+        }
+        return Ok(0);
+    }
+    let Some(url) = options.preview_url.clone() else {
+        eprintln!("niki: preview needs a URL; run niki preview http://127.0.0.1:3000");
+        return Ok(2);
+    };
+    if options.preview_selector.is_some() && options.preview_screenshot.is_none() {
+        eprintln!("niki: --selector needs --screenshot <PATH>");
+        return Ok(2);
+    }
+    if let Some(path) = &options.preview_screenshot {
+        let area = match &options.preview_selector {
+            Some(selector) => niki_preview::Area::Selector {
+                selector: selector.clone(),
+            },
+            None => niki_preview::Area::Viewport,
+        };
+        let shot = match niki_preview::screenshot(&niki_preview::Options::new(url), &area) {
+            Ok(shot) => shot,
+            Err(error) => {
+                eprintln!("niki: {error}");
+                return Ok(1);
+            }
+        };
+        if let Err(error) = std::fs::write(path, &shot.png) {
+            eprintln!("niki: write {}: {error}", path.display());
+            return Ok(1);
+        }
+        if options.json {
+            let mut value = serde_json::to_value(&shot)?;
+            value["bytes"] = json!(shot.png.len());
+            value["path"] = json!(path.display().to_string());
+            println!("{}", serde_json::to_string_pretty(&value)?);
+        } else {
+            print!("{}", render_screenshot(&shot, path));
+        }
+        return Ok(0);
+    }
+    let capture = match niki_preview::capture(&niki_preview::Options::new(url)) {
+        Ok(capture) => capture,
+        Err(error) => {
+            eprintln!("niki: {error}");
+            return Ok(1);
+        }
+    };
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&capture)?);
+        return Ok(0);
+    }
+    print!("{}", render_capture(&capture));
+    Ok(0)
+}
+
+/// The terminal form of one capture: what was found, not a claim about what it
+/// means. Page text is untrusted data and is shown as text.
+fn render_capture(capture: &niki_preview::Capture) -> String {
+    let mut text = String::new();
+    text.push_str(&format!("title: {}\n", capture.title));
+    text.push_str(&format!("url: {}\n", capture.url));
+    text.push_str(&format!(
+        "viewport: {}x{} · browser: {} · capture {}\n",
+        capture.viewport.width, capture.viewport.height, capture.browser, capture.capture_id
+    ));
+    if !capture.headings.is_empty() {
+        text.push_str("headings:\n");
+        for heading in &capture.headings {
+            text.push_str(&format!("  {heading}\n"));
+        }
+    }
+    if !capture.controls.is_empty() {
+        text.push_str("controls:\n");
+        for control in &capture.controls {
+            text.push_str(&format!("  {} {:?}\n", control.role, control.name));
+        }
+    }
+    if !capture.console_errors.is_empty() {
+        text.push_str("console errors:\n");
+        for error in &capture.console_errors {
+            text.push_str(&format!("  {error}\n"));
+        }
+    }
+    let visible: Vec<&str> = capture
+        .text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .take(40)
+        .collect();
+    if !visible.is_empty() {
+        text.push_str("text:\n");
+        for line in visible {
+            text.push_str(&format!("  {line}\n"));
+        }
+    }
+    text
+}
+
+/// The terminal form of one screenshot: size, source and where it was written.
+fn render_screenshot(shot: &niki_preview::Screenshot, path: &Path) -> String {
+    let mut text = String::new();
+    text.push_str(&format!(
+        "captured {}x{} ({} bytes) · {} · {}\n",
+        shot.width,
+        shot.height,
+        shot.png.len(),
+        describe_area(&shot.area),
+        shot.url
+    ));
+    text.push_str(&format!(
+        "browser: {} · capture {}\n",
+        shot.browser, shot.capture_id
+    ));
+    text.push_str(&format!("wrote {}\n", path.display()));
+    text
+}
+
+fn describe_area(area: &niki_preview::Area) -> String {
+    match area {
+        niki_preview::Area::Viewport => "viewport".to_owned(),
+        niki_preview::Area::Region {
+            x,
+            y,
+            width,
+            height,
+        } => format!("region {x},{y} {width}x{height}"),
+        niki_preview::Area::Selector { selector } => format!("selector {selector:?}"),
     }
 }
 
@@ -481,6 +680,20 @@ fn unknown_session(id: &str) -> i32 {
     1
 }
 
+/// Where shell commands run: `--sandbox` when given, otherwise config.
+///
+/// An unknown `--sandbox` value is an error; it never becomes a silent host run.
+fn execution_profile(options: &Options, config: &Config) -> Result<niki_exec::Profile> {
+    let Some(raw) = options.sandbox.as_deref() else {
+        return Ok(config.execution);
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "host" => Ok(niki_exec::Profile::Host),
+        "restricted" | "sandbox" | "sandboxed" => Ok(niki_exec::Profile::Restricted),
+        other => bail!("--sandbox needs \"host\" or \"restricted\", got {other:?}"),
+    }
+}
+
 /// The model a `doctor` run checks, resolved the way a turn resolves it, with
 /// the provider's existence checked as well.
 fn doctor_model(options: &Options, config: &Config, config_path: &Path) -> Result<String, String> {
@@ -555,7 +768,9 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
     let provider = build_provider(config, provider_name)?;
 
     let root = workspace_root(&options)?;
+    let execution = execution_profile(&options, config)?;
     let ctx = ToolContext::new(root.clone())
+        .map(|ctx| ctx.with_profile(execution))
         .with_context(|| format!("open the workspace at {}", root.display()))?;
 
     // Canonical, like the root the tools resolved: the path a skill is read
@@ -635,6 +850,42 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
     let jsonl = options.output == OutputFormat::Jsonl;
     let mut stream = JsonlStream::new(&spec, session.as_ref().map(SessionId::as_str), &root);
     let saved_prompt = prompt.clone();
+    // Write the prompt and the turn's intent before anything can fail: a crash
+    // from here on leaves a turn someone can inspect, not a lost prompt.
+    let mut journal_turn = 1u32;
+    let mut journal_warned = false;
+    if let (Some(store), Some(session)) = (&store, &session) {
+        match store.append_with_images(session, "user", &saved_prompt, &images) {
+            Ok(_) => {
+                journal_turn = store.next_turn(session).unwrap_or(1);
+                let payload = json!({
+                    "prompt": niki_session::bounded_text(&saved_prompt),
+                    "images": images.len(),
+                });
+                if let Err(error) = store.append_event(
+                    session,
+                    journal_turn,
+                    "turn_start",
+                    None,
+                    None,
+                    &payload.to_string(),
+                ) {
+                    journal_warned = true;
+                    eprintln!(
+                        "niki: warning: the turn journal is not being written: {}",
+                        sanitize_terminal(&error.to_string())
+                    );
+                }
+            }
+            Err(error) => {
+                journal_warned = true;
+                eprintln!(
+                    "niki: warning: the session was not saved: {}",
+                    sanitize_terminal(&format!("{error:#}"))
+                );
+            }
+        }
+    }
     let code = runtime.block_on(async move {
         let signal = cancel.clone();
         tokio::spawn(async move {
@@ -649,17 +900,92 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
         if jsonl {
             stream.start(&mut out);
         }
+        let mut journal_calls = 0u32;
+        let mut journal_pending: Vec<String> = Vec::new();
         let result = agent
             .run_with_images(prompt, images, &mut |event| {
                 match event {
                     AgentEvent::Text(delta) if json => buffered.push_str(delta),
                     AgentEvent::ToolStart { name, arguments } => {
+                        journal_calls += 1;
+                        let call_id = format!("{journal_turn}.{journal_calls}");
+                        journal_pending.push(call_id.clone());
+                        if let (Some(store), Some(session)) = (&store, &session) {
+                            journal(
+                                store,
+                                session,
+                                journal_turn,
+                                "tool_start",
+                                Some(&call_id),
+                                Some(name),
+                                json!({"arguments": niki_session::bounded_text(arguments)}),
+                                &mut journal_warned,
+                            );
+                        }
                         rows.push((
                             "tool_call".to_owned(),
                             format!("{name} {}", one_line(arguments)),
                         ));
                     }
-                    AgentEvent::ToolEnd { output, .. } => {
+                    AgentEvent::Mutation(mutation) => {
+                        if let (Some(store), Some(session), Some(call_id)) =
+                            (&store, &session, journal_pending.last())
+                        {
+                            let path = mutation.path.to_string_lossy();
+                            if let Err(error) = store.record_edit_fingerprints(
+                                session,
+                                call_id,
+                                &path,
+                                mutation.before_sha.as_deref(),
+                                mutation.after_sha.as_deref(),
+                                mutation.before_text.as_deref(),
+                                mutation.restorable,
+                            ) {
+                                if !journal_warned {
+                                    journal_warned = true;
+                                    eprintln!(
+                                        "niki: warning: the edit journal is not being written: {}",
+                                        sanitize_terminal(&error.to_string())
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    AgentEvent::ToolEnd {
+                        name,
+                        output,
+                        is_error,
+                        execution,
+                        ..
+                    } => {
+                        if let Some(call_id) = journal_pending.pop() {
+                            if let (Some(store), Some(session)) = (&store, &session) {
+                                let execution = execution.as_ref().map(|outcome| {
+                                    json!({
+                                        "exit_code": outcome.exit_code,
+                                        "duration_ms": outcome.duration_ms,
+                                        "stdout_bytes": outcome.stdout_bytes,
+                                        "stderr_bytes": outcome.stderr_bytes,
+                                        "stdout_truncated": outcome.stdout_truncated,
+                                        "stderr_truncated": outcome.stderr_truncated,
+                                    })
+                                });
+                                journal(
+                                    store,
+                                    session,
+                                    journal_turn,
+                                    "tool_end",
+                                    Some(&call_id),
+                                    Some(name),
+                                    json!({
+                                        "output": niki_session::bounded_text(output),
+                                        "is_error": is_error,
+                                        "execution": execution,
+                                    }),
+                                    &mut journal_warned,
+                                );
+                            }
+                        }
                         rows.push(("tool_result".to_owned(), output.clone()));
                     }
                     _ => {}
@@ -674,6 +1000,47 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
                 }
             })
             .await;
+
+        // A call whose end never arrived is unknown, not failed: the journal
+        // says so and nothing is replayed.
+        if let (Some(store), Some(session)) = (&store, &session) {
+            for call_id in std::mem::take(&mut journal_pending) {
+                journal(
+                    store,
+                    session,
+                    journal_turn,
+                    "tool_end",
+                    Some(&call_id),
+                    None,
+                    json!({"cancelled": true}),
+                    &mut journal_warned,
+                );
+            }
+            let reason = match &result {
+                Ok(outcome)
+                    if matches!(&outcome.stop, StopReason::Other(reason) if reason == "cancelled") =>
+                {
+                    "cancelled"
+                }
+                Ok(_) => "end_turn",
+                Err(_) => "error",
+            };
+            let steps = result.as_ref().map(|outcome| outcome.steps).unwrap_or(0);
+            let tool_calls = result
+                .as_ref()
+                .map(|outcome| outcome.tool_calls)
+                .unwrap_or(0);
+            journal(
+                store,
+                session,
+                journal_turn,
+                "turn_end",
+                None,
+                None,
+                json!({"reason": reason, "steps": steps, "tool_calls": tool_calls}),
+                &mut journal_warned,
+            );
+        }
 
         let outcome = match result {
             Ok(outcome) => outcome,
@@ -735,7 +1102,7 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
         let _ = out.flush();
 
         if let (Some(store), Some(session)) = (&store, &session) {
-            if let Err(error) = record(store, session, &saved_prompt, &outcome, &rows) {
+            if let Err(error) = record(store, session, &outcome, &rows) {
                 eprintln!(
                     "niki: warning: the session was not saved: {}",
                     sanitize_terminal(&format!("{error:#}"))
@@ -842,7 +1209,14 @@ fn open_session(options: &Options, root: &Path) -> Result<Resumed> {
         )
     })?;
     let rows = store.load(&summary.id).context("read the saved session")?;
-    let history = rows.iter().filter_map(model_message).collect();
+    let media = store.media_dir();
+    let (history, report) = niki_agent::history::from_stored(&rows, media.as_deref());
+    if report.missing_images > 0 {
+        eprintln!(
+            "niki: warning: {} attached image(s) are no longer on disk; resumed without them",
+            report.missing_images
+        );
+    }
     Ok(Resumed {
         store: Some(store),
         session: Some(summary.id),
@@ -850,26 +1224,39 @@ fn open_session(options: &Options, root: &Path) -> Result<Resumed> {
     })
 }
 
-/// The model message a stored row replays as, when it replays as one.
-fn model_message(row: &niki_session::Message) -> Option<Message> {
-    match row.role.as_str() {
-        "user" => Some(Message::user(row.content.clone())),
-        "assistant" => Some(Message::assistant(row.content.clone())),
-        _ => None,
+/// Append one canonical journal event, reporting the first failure once.
+#[allow(clippy::too_many_arguments)]
+fn journal(
+    store: &SessionStore,
+    session: &SessionId,
+    turn: u32,
+    kind: &str,
+    call_id: Option<&str>,
+    name: Option<&str>,
+    payload: serde_json::Value,
+    warned: &mut bool,
+) {
+    if let Err(error) = store.append_event(session, turn, kind, call_id, name, &payload.to_string())
+    {
+        if !*warned {
+            *warned = true;
+            eprintln!(
+                "niki: warning: the turn journal is not being written: {}",
+                sanitize_terminal(&error.to_string())
+            );
+        }
     }
 }
 
-/// Append the completed turn: the prompt, the tool rows, then the answer.
+/// Append the completed turn's tool rows and answer.
+///
+/// The prompt was written before the run started, so a crash keeps it.
 fn record(
     store: &SessionStore,
     session: &SessionId,
-    prompt: &str,
     outcome: &RunOutcome,
     rows: &[(String, String)],
 ) -> Result<()> {
-    store
-        .append(session, "user", prompt)
-        .context("save the prompt")?;
     for (role, content) in rows {
         store
             .append(session, role, content)
@@ -912,9 +1299,14 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
             "the full-screen app needs a terminal; pass -n <PROMPT> to run one prompt headlessly"
         );
     }
-    let spec = model_spec(&options, &config, &config_path)?;
+    let spec = options
+        .model
+        .clone()
+        .or_else(|| config.default_model.clone());
     let root = workspace_root(&options)?;
+    let execution = execution_profile(&options, &config)?;
     let ctx = ToolContext::new(root.clone())
+        .map(|ctx| ctx.with_profile(execution))
         .with_context(|| format!("open the workspace at {}", root.display()))?;
     let mode = mode(options.mode.as_deref());
     let allow = AllowList::parse(options.allow.as_deref().unwrap_or(""));
@@ -940,12 +1332,13 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
     };
 
     let mut app = App::new(SessionInfo {
-        model: spec.clone(),
+        model: spec.clone().unwrap_or_else(|| "no model".to_owned()),
         mode,
         cwd: root,
     });
     app.set_allow_list(allow.clone());
     app.set_writes(writes);
+    app.set_execution(execution);
     app.set_branch(git_branch(&ctx.root));
     app.set_approver(true);
     app.set_skills(skills);
@@ -957,7 +1350,10 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         config.status_line.program.as_deref(),
         &config.status_line.args,
     );
-    app.set_glyphs(GlyphMode::from_value(env_value("NIKI_ASCII").as_deref()));
+    app.set_glyphs(GlyphMode::resolve(
+        config.glyphs.as_deref(),
+        env_value("NIKI_ASCII").as_deref(),
+    ));
     app.set_motion(Motion::resolve(
         config.motion.as_deref(),
         env_value("NIKI_REDUCED_MOTION").as_deref(),
@@ -1015,19 +1411,34 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
     let build_config = config;
     let compact_config = build_config.clone();
     let build_system = Arc::clone(&compose);
+    let missing_model = config_path.clone();
+    let live_path = config_path.clone();
     let provider_builder = move |spec: &str| -> Result<Box<dyn Provider>, String> {
+        if spec.trim().is_empty() {
+            return Err(no_model_message(&missing_model));
+        }
+        // `/connect` writes the provider block and the credential to disk while
+        // the app runs. Re-read them when an agent is built so the next turn
+        // sees the new provider without a restart.
+        let live = live_config(&live_path, &compact_config);
         let (provider_name, _model) = split_spec(spec).map_err(|error| format!("{error:#}"))?;
-        build_provider(&compact_config, provider_name).map_err(|error| format!("{error:#}"))
+        build_provider(&live, provider_name).map_err(|error| format!("{error:#}"))
     };
+    // An explicit `--sandbox` wins over the value re-read from disk mid-session.
+    let forced_execution = options.sandbox.is_some().then_some(execution);
     let mut worker = WorkerHandle::spawn_with_runtime_and_provider(
-        &spec,
+        spec.as_deref().unwrap_or(""),
         mode,
         runtime,
         move |parts| {
+            if parts.model.trim().is_empty() {
+                return Err(no_model_message(&config_path));
+            }
+            let live = live_config(&config_path, &build_config);
             let (provider_name, model) =
                 split_spec(&parts.model).map_err(|error| format!("{error:#}"))?;
-            let provider = build_provider(&build_config, provider_name)
-                .map_err(|error| format!("{error:#}"))?;
+            let provider =
+                build_provider(&live, provider_name).map_err(|error| format!("{error:#}"))?;
             let settings = AgentConfig {
                 model: model.to_owned(),
                 system: build_system(),
@@ -1035,7 +1446,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
                 ..AgentConfig::default()
             };
             let delegation = Delegation {
-                config: build_config.clone(),
+                config: live.clone(),
                 spec: parts.model.clone(),
                 system: build_system(),
                 mode: parts.mode,
@@ -1044,6 +1455,9 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
                 hooks: Arc::clone(&hooks),
                 cancel: parts.cancel.clone(),
             };
+            let ctx = ctx
+                .clone()
+                .with_profile(forced_execution.unwrap_or(live.execution));
             let subagent = delegation.tool(&ctx, Arc::clone(&mcp_tools));
             let mut agent = Agent::new(provider, ctx.clone(), settings)
                 .with_registry(tool_registry(mcp_tools.as_slice(), Some(subagent)))
@@ -1075,6 +1489,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
 /// may reach stdout while this runs; warnings go to stderr.
 fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
     let spec = model_spec(&options, &config, &config_path)?;
+    let execution = execution_profile(&options, &config)?;
     let default_mode = mode(options.mode.as_deref());
     let allow = AllowList::parse(options.allow.as_deref().unwrap_or(""));
     let writes = write_access(options.read_only);
@@ -1104,7 +1519,9 @@ fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
             let (provider_name, model) = split_spec(&spec).map_err(|error| format!("{error:#}"))?;
             let provider = build_provider(&build_config, provider_name)
                 .map_err(|error| format!("{error:#}"))?;
-            let ctx = ToolContext::new(seed.cwd.as_path()).map_err(|error| error.to_string())?;
+            let ctx = ToolContext::new(seed.cwd.as_path())
+                .map(|ctx| ctx.with_profile(execution))
+                .map_err(|error| error.to_string())?;
             let skills = skill_catalog(&ctx.root);
             for warning in skills.warnings() {
                 eprintln!("niki: warning: {}", sanitize_terminal(&warning.to_string()));
@@ -1140,6 +1557,7 @@ fn acp(options: Options, config: Config, config_path: PathBuf) -> Result<i32> {
                 .with_hooks(hooks)
                 .with_cancel(seed.cancel)
                 .with_approver(seed.approver)
+                .with_history(seed.history)
                 .with_session_id(session_id);
             if let Some(notify) = &notify {
                 agent = agent.with_notify(Arc::clone(notify), spec.clone());
@@ -1338,6 +1756,11 @@ struct Options {
     trust_list: bool,
     update: bool,
     update_check: bool,
+    preview: bool,
+    preview_url: Option<String>,
+    preview_screenshot: Option<PathBuf>,
+    preview_selector: Option<String>,
+    preview_compare: Option<(PathBuf, PathBuf)>,
     json: bool,
     model: Option<String>,
     config: Option<PathBuf>,
@@ -1345,6 +1768,7 @@ struct Options {
     mode: Option<String>,
     allow: Option<String>,
     read_only: bool,
+    sandbox: Option<String>,
     max_steps: Option<u32>,
     images: Vec<PathBuf>,
     system: Option<String>,
@@ -1393,6 +1817,7 @@ fn parse_options(args: Vec<String>) -> Result<Parsed> {
             "--mode" => options.mode = Some(value(&argument, iter.next())?),
             "--allow" => options.allow = Some(value(&argument, iter.next())?),
             "--read-only" => options.read_only = true,
+            "--sandbox" => options.sandbox = Some(value(&argument, iter.next())?),
             "--max-steps" => {
                 let raw = value(&argument, iter.next())?;
                 options.max_steps = Some(
@@ -1426,6 +1851,18 @@ fn parse_options(args: Vec<String>) -> Result<Parsed> {
             "trust" if !options.trust && !options.untrust => options.trust = true,
             "untrust" if !options.untrust && !options.trust => options.untrust = true,
             "update" if !options.update => options.update = true,
+            "preview" if !options.preview => options.preview = true,
+            "--screenshot" if options.preview => {
+                options.preview_screenshot = Some(PathBuf::from(value(&argument, iter.next())?));
+            }
+            "--selector" if options.preview => {
+                options.preview_selector = Some(value(&argument, iter.next())?);
+            }
+            "--compare" if options.preview => {
+                let before = PathBuf::from(value(&argument, iter.next())?);
+                let after = PathBuf::from(value(&argument, iter.next())?);
+                options.preview_compare = Some((before, after));
+            }
             "--check" if options.update => options.update_check = true,
             "--list" if options.trust || options.untrust => options.trust_list = true,
             "list" if options.sessions && options.sessions_verb.is_none() => {
@@ -1436,6 +1873,9 @@ fn parse_options(args: Vec<String>) -> Result<Parsed> {
             }
             "archive" if options.sessions && options.sessions_verb.is_none() => {
                 options.sessions_verb = Some(SessionsVerb::Archive);
+            }
+            url if options.preview && options.preview_url.is_none() => {
+                options.preview_url = Some(url.to_owned());
             }
             "--all" if options.sessions => options.sessions_all = true,
             "--undo" if options.sessions => options.sessions_undo = true,
@@ -1473,6 +1913,23 @@ fn model_spec(options: &Options, config: &Config, config_path: &Path) -> Result<
                 config_path.display()
             )
         })
+}
+
+/// The message shown when the app opens without a model.
+///
+/// The full-screen app starts without one so a person can browse, read help and
+/// connect a provider first; the turn that needs inference asks for the model.
+fn no_model_message(config_path: &Path) -> String {
+    format!(
+        "no model selected: set [models].default in {} or pass --model provider:model, or run /connect",
+        config_path.display()
+    )
+}
+
+/// The configuration an agent build reads: the file as it is now, so a provider
+/// connected while the app runs is visible on the next turn.
+fn live_config(path: &Path, fallback: &Config) -> Config {
+    Config::load(path).unwrap_or_else(|_| fallback.clone())
 }
 
 fn split_spec(spec: &str) -> Result<(&str, &str)> {
@@ -1780,6 +2237,7 @@ fn report(event: &AgentEvent, quiet: bool, out: &mut impl Write) {
             name,
             output,
             is_error,
+            ..
         } if !quiet => {
             let mark = if *is_error { '✗' } else { '✓' };
             eprintln!("  {mark} {} {}", sanitize_terminal(name), one_line(output));
@@ -1867,6 +2325,7 @@ impl JsonlStream {
                 name,
                 output,
                 is_error,
+                execution,
             } => {
                 self.results += 1;
                 let id = self.pending.take().unwrap_or_else(|| {
@@ -1884,6 +2343,16 @@ impl JsonlStream {
                 if truncated {
                     value["truncated"] = json!(true);
                 }
+                if let Some(execution) = execution {
+                    value["process"] = json!({
+                        "exit_code": execution.exit_code,
+                        "duration_ms": execution.duration_ms,
+                        "stdout_bytes": execution.stdout_bytes,
+                        "stderr_bytes": execution.stderr_bytes,
+                        "stdout_truncated": execution.stdout_truncated,
+                        "stderr_truncated": execution.stderr_truncated,
+                    });
+                }
                 self.write(out, value);
             }
             AgentEvent::Usage(usage) => {
@@ -1900,6 +2369,7 @@ impl JsonlStream {
                     }),
                 );
             }
+            AgentEvent::Mutation(_) => {}
             AgentEvent::Notice(_) | AgentEvent::StepLimit { .. } | AgentEvent::Cancelled => {}
         }
     }
@@ -1989,6 +2459,39 @@ mod tests {
         let names = registry.names();
         assert!(names.contains(&"task"), "{names:?}");
         assert!(names.contains(&"tasks"), "{names:?}");
+    }
+
+    #[test]
+    fn a_recorded_image_prompt_rebuilds_with_its_image() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = SessionStore::open(temp.path().join("sessions.db")).expect("store");
+        let session = store.create(temp.path()).expect("session");
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&2u32.to_be_bytes());
+        bytes.extend_from_slice(&1u32.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let image = Image::from_bytes("shot.png", bytes).expect("a png header");
+        let outcome = RunOutcome {
+            text: "seen".to_owned(),
+            steps: 1,
+            tool_calls: 0,
+            stop: StopReason::EndTurn,
+            usage: niki_agent::Usage::default(),
+        };
+
+        store
+            .append_with_images(&session, "user", "look", std::slice::from_ref(&image))
+            .expect("prompt");
+        record(&store, &session, &outcome, &[]).expect("record");
+
+        let rows = store.load(&session).expect("load");
+        let (history, report) =
+            niki_agent::history::from_stored(&rows, store.media_dir().as_deref());
+        assert!(report.is_complete(), "{report:?}");
+        assert_eq!(history[0].content, "look");
+        assert_eq!(history[0].images.len(), 1);
     }
 
     #[test]
@@ -2136,6 +2639,37 @@ mod tests {
         assert_eq!(provider, "groq");
         assert_eq!(model, "llama-3.3-70b");
         assert!(split_spec("llama").is_err());
+    }
+
+    #[test]
+    fn a_provider_connected_while_the_app_runs_is_visible_on_the_next_build() {
+        let directory = tempfile::tempdir().expect("config directory");
+        let path = directory.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[providers.custom]\n\
+             base_url = \"http://127.0.0.1:9/v1\"\n\
+             protocol = \"openai\"\n\
+             keyless = true\n\
+             \n\
+             [models]\n\
+             default = \"custom:test-model\"\n",
+        )
+        .expect("write config");
+
+        let startup = Config::default();
+        assert!(startup.provider("custom").is_none());
+
+        let live = live_config(&path, &startup);
+        assert!(live.provider("custom").is_some());
+        assert_eq!(live.default_model.as_deref(), Some("custom:test-model"));
+    }
+
+    #[test]
+    fn the_no_model_message_says_how_to_connect() {
+        let message = no_model_message(Path::new("/tmp/niki/config.toml"));
+        assert!(message.contains("/connect"), "{message}");
+        assert!(message.contains("/tmp/niki/config.toml"), "{message}");
     }
 
     #[test]

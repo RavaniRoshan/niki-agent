@@ -40,6 +40,29 @@ CREATE TABLE IF NOT EXISTS checkpoints (
     created_at INTEGER NOT NULL,
     PRIMARY KEY (session_id, label)
 );
+CREATE TABLE IF NOT EXISTS events (
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    seq INTEGER NOT NULL,
+    turn INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    call_id TEXT,
+    name TEXT,
+    payload TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (session_id, seq)
+);
+CREATE INDEX IF NOT EXISTS events_session_turn ON events(session_id, turn);
+CREATE TABLE IF NOT EXISTS edits (
+    session_id TEXT NOT NULL REFERENCES sessions(id),
+    call_id TEXT NOT NULL,
+    path TEXT NOT NULL,
+    before_sha TEXT,
+    after_sha TEXT,
+    before_text TEXT,
+    restorable INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (session_id, call_id, path)
+);
 ";
 
 /// Opaque session identifier, generated at [`SessionStore::create`].
@@ -69,6 +92,90 @@ pub struct Message {
     /// The images the message carried, by digest. Empty for a text row.
     pub images: Vec<SavedImage>,
     pub created_at: i64,
+}
+
+/// One canonical journal event, as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventRecord {
+    /// The sequence within the session; the record's stable identity.
+    pub seq: i64,
+    /// The turn the event belongs to, counted from one within a session.
+    pub turn: i64,
+    /// `turn_start`, `tool_start`, `tool_end` or `turn_end`.
+    pub kind: String,
+    /// Pairs a tool start with its end; `None` for turn events.
+    pub call_id: Option<String>,
+    /// Tool name, when the event names one.
+    pub name: Option<String>,
+    /// Bounded JSON payload.
+    pub payload: String,
+    /// Seconds since the Unix epoch.
+    pub created_at: i64,
+}
+
+/// The longest journal text the store keeps, in bytes.
+///
+/// A journal row is the durable record, not the screen's copy: enough to
+/// reconstruct what the model saw, bounded so a runaway command cannot fill the
+/// database. Larger text is clipped on a character boundary with a marker that
+/// names how much was dropped.
+pub const EVENT_TEXT_LIMIT: usize = 8 * 1024;
+
+/// The longest before-image restore will keep, in bytes.
+///
+/// A file larger than this was not read whole into the edit journal; the record
+/// says so and [`SessionStore::restore_edit`] refuses rather than truncating.
+pub const RESTORE_TEXT_LIMIT: usize = 256 * 1024;
+
+/// Clip `text` to [`EVENT_TEXT_LIMIT`] bytes, marking what was dropped.
+#[must_use]
+pub fn bounded_text(text: &str) -> String {
+    if text.len() <= EVENT_TEXT_LIMIT {
+        return text.to_owned();
+    }
+    let mut end = EVENT_TEXT_LIMIT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let dropped = text.len() - end;
+    format!("{}\n[truncated: {dropped} bytes]", &text[..end])
+}
+
+/// Lowercase hex SHA-256 of arbitrary bytes, the fingerprint edits record.
+#[must_use]
+pub fn digest(bytes: &[u8]) -> String {
+    sha256(bytes)
+}
+
+/// One file a tool call changed, with the fingerprints on either side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditRecord {
+    /// The tool call that made the change.
+    pub call_id: String,
+    /// Absolute path of the file as the tool addressed it.
+    pub path: String,
+    /// Digest before the change; `None` when the file did not exist.
+    pub before_sha: Option<String>,
+    /// Digest after the change; `None` when the change removed the file.
+    pub after_sha: Option<String>,
+    /// Whether the before-image is kept and can be restored.
+    pub restorable: bool,
+    /// Seconds since the Unix epoch.
+    pub created_at: i64,
+}
+
+/// What [`SessionStore::restore_edit`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreOutcome {
+    /// The file matched the recorded after-state and the before-image is back.
+    Restored,
+    /// The file no longer matches what the tool left, so nothing was written.
+    Conflict {
+        /// Digest of what the file holds now; `None` when it is absent.
+        current: Option<String>,
+    },
+    /// No before-image was kept (binary, too large, or unknown call).
+    Unavailable,
 }
 
 /// One image a message carried, stored once in the media directory.
@@ -162,6 +269,18 @@ fn read_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<Summary> {
         messages: row.get(5)?,
         first_prompt: row.get(6)?,
         archived: row.get(7)?,
+    })
+}
+
+fn read_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<EventRecord> {
+    Ok(EventRecord {
+        seq: row.get(0)?,
+        turn: row.get(1)?,
+        kind: row.get(2)?,
+        call_id: row.get(3)?,
+        name: row.get(4)?,
+        payload: row.get(5)?,
+        created_at: row.get(6)?,
     })
 }
 
@@ -296,10 +415,22 @@ impl SessionStore {
             params![id.as_str(), now()?, title, session.as_str()],
         )?;
         transaction.execute(
-            "INSERT INTO messages (session_id, role, content, created_at)
-             SELECT ?1, role, content, created_at FROM messages
+            "INSERT INTO messages (session_id, role, content, images, created_at)
+             SELECT ?1, role, content, images, created_at FROM messages
              WHERE session_id = ?2
              ORDER BY id ASC",
+            params![id.as_str(), session.as_str()],
+        )?;
+        transaction.execute(
+            "INSERT INTO events (session_id, seq, turn, kind, call_id, name, payload, created_at)
+             SELECT ?1, seq, turn, kind, call_id, name, payload, created_at FROM events
+             WHERE session_id = ?2 ORDER BY seq ASC",
+            params![id.as_str(), session.as_str()],
+        )?;
+        transaction.execute(
+            "INSERT INTO edits (session_id, call_id, path, before_sha, after_sha, before_text, restorable, created_at)
+             SELECT ?1, call_id, path, before_sha, after_sha, before_text, restorable, created_at
+             FROM edits WHERE session_id = ?2",
             params![id.as_str(), session.as_str()],
         )?;
         transaction.commit()?;
@@ -470,6 +601,295 @@ impl SessionStore {
             params![session.as_str(), role, content, record, now()?],
         )?;
         Ok(self.connection.last_insert_rowid())
+    }
+
+    /// Append one canonical journal event and return its sequence number.
+    ///
+    /// Journal rows are the durable record of what a turn did, independent of
+    /// the displayed (and possibly clipped) transcript rows. `kind` is one of
+    /// `turn_start`, `tool_start`, `tool_end` or `turn_end`; `call_id` pairs a
+    /// start with its end, and `payload` is a bounded JSON object.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::UnknownSession`] for an id this store did not
+    /// create, and [`SessionError::Sqlite`] when the insert fails.
+    pub fn append_event(
+        &self,
+        session: &SessionId,
+        turn: u32,
+        kind: &str,
+        call_id: Option<&str>,
+        name: Option<&str>,
+        payload: &str,
+    ) -> Result<i64, SessionError> {
+        self.ensure_session(session)?;
+        let turn = i64::from(turn);
+        let seq: i64 = self.connection.query_row(
+            "INSERT INTO events (session_id, seq, turn, kind, call_id, name, payload, created_at)
+             SELECT ?1, COALESCE(MAX(seq), 0) + 1, ?2, ?3, ?4, ?5, ?6, ?7
+             FROM events WHERE session_id = ?1
+             RETURNING seq",
+            params![session.as_str(), turn, kind, call_id, name, payload, now()?],
+            |row| row.get(0),
+        )?;
+        Ok(seq)
+    }
+
+    /// Every journal event for a session, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Sqlite`] when the query fails.
+    pub fn events(&self, session: &SessionId) -> Result<Vec<EventRecord>, SessionError> {
+        let mut statement = self.connection.prepare(
+            "SELECT seq, turn, kind, call_id, name, payload, created_at
+             FROM events WHERE session_id = ?1 ORDER BY seq ASC",
+        )?;
+        let rows = statement.query_map(params![session.as_str()], read_event)?;
+        let mut events = Vec::new();
+        for event in rows {
+            events.push(event?);
+        }
+        Ok(events)
+    }
+
+    /// The turn number a new turn should take: one past the newest journaled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Sqlite`] when the query fails.
+    pub fn next_turn(&self, session: &SessionId) -> Result<u32, SessionError> {
+        let next: i64 = self.connection.query_row(
+            "SELECT COALESCE(MAX(turn), 0) + 1 FROM events WHERE session_id = ?1",
+            params![session.as_str()],
+            |row| row.get(0),
+        )?;
+        Ok(u32::try_from(next).unwrap_or(u32::MAX))
+    }
+
+    /// Tool calls in the newest turn that started but never reported an end.
+    ///
+    /// A row here means the process stopped mid-call: the outcome is unknown,
+    /// and nothing may be replayed until a person decides what to do.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Sqlite`] when the query fails.
+    pub fn unfinished_calls(&self, session: &SessionId) -> Result<Vec<EventRecord>, SessionError> {
+        let mut statement = self.connection.prepare(
+            "SELECT seq, turn, kind, call_id, name, payload, created_at
+             FROM events
+             WHERE session_id = ?1
+               AND turn = (SELECT MAX(turn) FROM events WHERE session_id = ?1)
+               AND kind = 'tool_start'
+               AND call_id IS NOT NULL
+               AND call_id NOT IN (
+                   SELECT call_id FROM events
+                   WHERE session_id = ?1 AND kind = 'tool_end' AND call_id IS NOT NULL
+               )
+             ORDER BY seq ASC",
+        )?;
+        let rows = statement.query_map(params![session.as_str()], read_event)?;
+        let mut calls = Vec::new();
+        for call in rows {
+            calls.push(call?);
+        }
+        Ok(calls)
+    }
+
+    /// Record one file a tool call changed, with both fingerprints.
+    ///
+    /// The before-image is kept only when it is text and within
+    /// [`RESTORE_TEXT_LIMIT`]; a binary or oversized file still records both
+    /// digests, so a restore can say the exact state is unavailable rather than
+    /// guess. `None` means the file did not exist on that side.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::UnknownSession`] for an id this store did not
+    /// create, and [`SessionError::Sqlite`] when the write fails.
+    pub fn record_edit(
+        &self,
+        session: &SessionId,
+        call_id: &str,
+        path: &str,
+        before: Option<&[u8]>,
+        after: Option<&[u8]>,
+    ) -> Result<(), SessionError> {
+        self.ensure_session(session)?;
+        let before_sha = before.map(sha256);
+        let after_sha = after.map(sha256);
+        let before_text = before.and_then(|bytes| {
+            if bytes.len() > RESTORE_TEXT_LIMIT {
+                return None;
+            }
+            std::str::from_utf8(bytes).ok().map(str::to_owned)
+        });
+        let restorable = before.is_none() || before_text.is_some();
+        self.connection.execute(
+            "INSERT INTO edits (session_id, call_id, path, before_sha, after_sha,
+                                before_text, restorable, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(session_id, call_id, path) DO UPDATE SET
+                before_sha = excluded.before_sha,
+                after_sha = excluded.after_sha,
+                before_text = excluded.before_text,
+                restorable = excluded.restorable",
+            params![
+                session.as_str(),
+                call_id,
+                path,
+                before_sha,
+                after_sha,
+                before_text,
+                i64::from(restorable),
+                now()?
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Record one edit whose fingerprints the tool already computed.
+    ///
+    /// [`SessionStore::record_edit`] hashes the bytes itself; this is the path
+    /// for a tool that read the file at its write boundary and reports the
+    /// digests rather than the bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::UnknownSession`] for an id this store did not
+    /// create, and [`SessionError::Sqlite`] when the write fails.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_edit_fingerprints(
+        &self,
+        session: &SessionId,
+        call_id: &str,
+        path: &str,
+        before_sha: Option<&str>,
+        after_sha: Option<&str>,
+        before_text: Option<&str>,
+        restorable: bool,
+    ) -> Result<(), SessionError> {
+        self.ensure_session(session)?;
+        self.connection.execute(
+            "INSERT INTO edits (session_id, call_id, path, before_sha, after_sha,
+                                before_text, restorable, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(session_id, call_id, path) DO UPDATE SET
+                before_sha = excluded.before_sha,
+                after_sha = excluded.after_sha,
+                before_text = excluded.before_text,
+                restorable = excluded.restorable",
+            params![
+                session.as_str(),
+                call_id,
+                path,
+                before_sha,
+                after_sha,
+                before_text,
+                i64::from(restorable),
+                now()?
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Every edit recorded for a session, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Sqlite`] when the query fails.
+    pub fn edits(&self, session: &SessionId) -> Result<Vec<EditRecord>, SessionError> {
+        let mut statement = self.connection.prepare(
+            "SELECT call_id, path, before_sha, after_sha, restorable, created_at
+             FROM edits WHERE session_id = ?1 ORDER BY rowid ASC",
+        )?;
+        let rows = statement.query_map(params![session.as_str()], |row| {
+            Ok(EditRecord {
+                call_id: row.get(0)?,
+                path: row.get(1)?,
+                before_sha: row.get(2)?,
+                after_sha: row.get(3)?,
+                restorable: row.get::<_, i64>(4)? != 0,
+                created_at: row.get(5)?,
+            })
+        })?;
+        let mut edits = Vec::new();
+        for edit in rows {
+            edits.push(edit?);
+        }
+        Ok(edits)
+    }
+
+    /// Put one recorded edit back, but only if the file still matches what the
+    /// tool left.
+    ///
+    /// A person's later change is never overwritten: if the current digest is
+    /// not the recorded after-state, this returns
+    /// [`RestoreOutcome::Conflict`] and writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::Sqlite`] when the record cannot be read, and
+    /// [`SessionError::Edit`] when the file cannot be read or written.
+    pub fn restore_edit(
+        &self,
+        session: &SessionId,
+        call_id: &str,
+        path: &str,
+    ) -> Result<RestoreOutcome, SessionError> {
+        type EditRow = (Option<String>, Option<String>, Option<String>, i64);
+        let row: Option<EditRow> = self
+            .connection
+            .query_row(
+                "SELECT before_sha, after_sha, before_text, restorable
+                 FROM edits WHERE session_id = ?1 AND call_id = ?2 AND path = ?3",
+                params![session.as_str(), call_id, path],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let Some((before_sha, after_sha, before_text, restorable)) = row else {
+            return Ok(RestoreOutcome::Unavailable);
+        };
+        if restorable == 0 {
+            return Ok(RestoreOutcome::Unavailable);
+        }
+        let path = Path::new(path);
+        let current = match std::fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(source) => {
+                return Err(SessionError::Edit {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
+        };
+        let current_sha = current.as_deref().map(sha256);
+        if current_sha != after_sha {
+            return Ok(RestoreOutcome::Conflict {
+                current: current_sha,
+            });
+        }
+        if before_sha.is_none() {
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(SessionError::Edit {
+                        path: path.to_path_buf(),
+                        source,
+                    });
+                }
+            }
+            return Ok(RestoreOutcome::Restored);
+        }
+        let Some(text) = before_text else {
+            return Ok(RestoreOutcome::Unavailable);
+        };
+        write_atomically(path, text.as_bytes())?;
+        Ok(RestoreOutcome::Restored)
     }
 
     /// The directory images are kept in, beside the database file.
@@ -774,6 +1194,31 @@ fn parse_images(text: &str) -> Vec<SavedImage> {
         .collect()
 }
 
+/// Replace a file's contents through a sibling temporary file and a rename.
+///
+/// A crash leaves either the old file or the new one, never a half-written
+/// mix. The temporary name carries the process id so two writers cannot pick
+/// the same sibling.
+fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), SessionError> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .map_or_else(|| "restore".into(), |name| name.to_string_lossy());
+    let temp = parent.join(format!(".{name}.niki-{}.tmp", std::process::id()));
+    std::fs::write(&temp, bytes).map_err(|source| SessionError::Edit {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    std::fs::rename(&temp, path).map_err(|source| {
+        let _ = std::fs::remove_file(&temp);
+        SessionError::Edit {
+            path: path.to_path_buf(),
+            source,
+        }
+    })?;
+    Ok(())
+}
+
 #[cfg(unix)]
 fn restrict_permissions(path: &Path) -> Result<(), SessionError> {
     use std::os::unix::fs::PermissionsExt;
@@ -820,6 +1265,12 @@ pub enum SessionError {
     },
     #[error("cannot write {path}: {source}")]
     Media {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("cannot restore {path}: {source}")]
+    Edit {
         path: PathBuf,
         #[source]
         source: io::Error,
@@ -1061,6 +1512,91 @@ mod tests {
         );
         assert_eq!(contents(&reopened, &listed[0].id).len(), 2);
     }
+
+    #[test]
+    fn journal_events_get_sequence_numbers_and_pair_by_call_id() {
+        let temp = TempDir::new().expect("temp");
+        let store = open(&temp);
+        let session = store.create(temp.path()).expect("create");
+
+        assert_eq!(store.next_turn(&session).expect("turn"), 1);
+        let first = store
+            .append_event(&session, 1, "turn_start", None, None, r#"{"prompt":"hi"}"#)
+            .expect("append");
+        let start = store
+            .append_event(
+                &session,
+                1,
+                "tool_start",
+                Some("1.1"),
+                Some("shell"),
+                r#"{"arguments":"{}"}"#,
+            )
+            .expect("append");
+        assert_eq!((first, start), (1, 2), "seq counts within the session");
+        assert_eq!(store.next_turn(&session).expect("turn"), 2);
+
+        assert_eq!(
+            store.unfinished_calls(&session).expect("unfinished").len(),
+            1
+        );
+        store
+            .append_event(
+                &session,
+                1,
+                "tool_end",
+                Some("1.1"),
+                Some("shell"),
+                r#"{"output":"ok","is_error":false}"#,
+            )
+            .expect("append");
+        assert!(
+            store
+                .unfinished_calls(&session)
+                .expect("unfinished")
+                .is_empty(),
+            "a paired call is not unfinished"
+        );
+
+        let events = store.events(&session).expect("events");
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[1].kind, "tool_start");
+        assert_eq!(events[1].call_id.as_deref(), Some("1.1"));
+        assert_eq!(events[2].name.as_deref(), Some("shell"));
+    }
+
+    #[test]
+    fn a_fork_copies_the_journal_and_keeps_its_own_sequence() {
+        let temp = TempDir::new().expect("temp");
+        let store = open(&temp);
+        let session = store.create(temp.path()).expect("create");
+        store
+            .append_event(&session, 1, "turn_start", None, None, "{}")
+            .expect("append");
+        store
+            .append_event(&session, 1, "tool_start", Some("1.1"), Some("shell"), "{}")
+            .expect("append");
+
+        let forked = store.fork(&session).expect("fork");
+
+        let events = store.events(&forked).expect("events");
+        assert_eq!(events.len(), 2, "the copy carries the journal");
+        assert_eq!(events[0].seq, 1);
+        assert_eq!(
+            store.unfinished_calls(&forked).expect("unfinished").len(),
+            1,
+            "an unfinished call stays visible in the copy"
+        );
+        store
+            .append_event(&forked, 2, "turn_start", None, None, "{}")
+            .expect("append");
+        assert_eq!(
+            store.events(&session).expect("events").len(),
+            2,
+            "source untouched"
+        );
+        assert_eq!(store.events(&forked).expect("events").len(), 3);
+    }
 }
 
 #[cfg(test)]
@@ -1129,5 +1665,181 @@ mod image_tests {
         store.append(&session, "user", "hello").expect("append");
         let rows = store.load(&session).expect("load");
         assert!(rows[0].images.is_empty());
+    }
+
+    #[test]
+    fn a_fork_copies_every_image_reference() {
+        let temp = TempDir::new().expect("temp");
+        let store = SessionStore::open(temp.path().join("sessions.db")).expect("store");
+        let source = store.create(temp.path()).expect("create");
+        for count in 0..=2 {
+            let images: Vec<Image> = (0..count).map(|_| png(2, 1)).collect();
+            store
+                .append_with_images(&source, "user", &format!("row-{count}"), &images)
+                .expect("append");
+        }
+
+        let forked = store.fork(&source).expect("fork");
+        let counts = |id: &SessionId| {
+            store
+                .load(id)
+                .expect("load")
+                .iter()
+                .map(|message| message.images.len())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(counts(&source), [0, 1, 2]);
+        assert_eq!(counts(&forked), [0, 1, 2], "the copy keeps every reference");
+
+        let media = store.media_dir().expect("media dir");
+        let copied = store.load(&forked).expect("load");
+        assert!(
+            SessionStore::image(&media, &copied[2].images[1]).is_some(),
+            "both rows point at the same bytes under the digest"
+        );
+        assert_eq!(
+            std::fs::read_dir(&media).expect("read").count(),
+            1,
+            "identical bytes are stored once"
+        );
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn store(temp: &TempDir) -> (SessionStore, SessionId) {
+        let store = SessionStore::open(temp.path().join("sessions.db")).expect("store");
+        let session = store.create(temp.path()).expect("create");
+        (store, session)
+    }
+
+    #[test]
+    fn bounded_text_clips_on_a_character_boundary() {
+        let short = "hello";
+        assert_eq!(bounded_text(short), short);
+
+        let long = "é".repeat(EVENT_TEXT_LIMIT);
+        let clipped = bounded_text(&long);
+        assert!(clipped.len() > EVENT_TEXT_LIMIT);
+        assert!(clipped.contains("[truncated:"));
+        assert!(std::str::from_utf8(clipped.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn an_edit_restores_only_while_the_file_still_matches() {
+        let temp = TempDir::new().expect("temp");
+        let (store, session) = store(&temp);
+        let path = temp.path().join("note.txt");
+        std::fs::write(&path, "before").expect("write");
+        let before = std::fs::read(&path).expect("read");
+        std::fs::write(&path, "after").expect("write");
+        let after = std::fs::read(&path).expect("read");
+        store
+            .record_edit(
+                &session,
+                "1.1",
+                path.to_str().expect("utf8"),
+                Some(&before),
+                Some(&after),
+            )
+            .expect("record");
+
+        assert_eq!(
+            store
+                .restore_edit(&session, "1.1", path.to_str().expect("utf8"))
+                .expect("restore"),
+            RestoreOutcome::Restored
+        );
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "before");
+
+        // A person's later edit is not overwritten.
+        store
+            .record_edit(
+                &session,
+                "1.2",
+                path.to_str().expect("utf8"),
+                Some(&before),
+                Some(&after),
+            )
+            .expect("record");
+        std::fs::write(&path, "human").expect("write");
+        let outcome = store
+            .restore_edit(&session, "1.2", path.to_str().expect("utf8"))
+            .expect("restore");
+        match outcome {
+            RestoreOutcome::Conflict { current } => {
+                assert_eq!(current, Some(digest(b"human")));
+            }
+            other => panic!("expected a conflict, got {other:?}"),
+        }
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "human");
+    }
+
+    #[test]
+    fn a_created_file_restores_by_being_removed() {
+        let temp = TempDir::new().expect("temp");
+        let (store, session) = store(&temp);
+        let path = temp.path().join("new.txt");
+        std::fs::write(&path, "made").expect("write");
+        let after = std::fs::read(&path).expect("read");
+        store
+            .record_edit(
+                &session,
+                "1.1",
+                path.to_str().expect("utf8"),
+                None,
+                Some(&after),
+            )
+            .expect("record");
+
+        assert_eq!(
+            store
+                .restore_edit(&session, "1.1", path.to_str().expect("utf8"))
+                .expect("restore"),
+            RestoreOutcome::Restored
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_binary_before_image_is_recorded_but_not_restorable() {
+        let temp = TempDir::new().expect("temp");
+        let (store, session) = store(&temp);
+        let path = temp.path().join("blob.bin");
+        let before = [0xff, 0x00, 0xfe];
+        let after = [0x01, 0x02];
+        store
+            .record_edit(
+                &session,
+                "1.1",
+                path.to_str().expect("utf8"),
+                Some(&before),
+                Some(&after),
+            )
+            .expect("record");
+        let edits = store.edits(&session).expect("edits");
+        assert_eq!(edits.len(), 1);
+        assert!(!edits[0].restorable);
+        assert_eq!(
+            store
+                .restore_edit(&session, "1.1", path.to_str().expect("utf8"))
+                .expect("restore"),
+            RestoreOutcome::Unavailable
+        );
+    }
+
+    #[test]
+    fn a_fork_copies_the_edit_journal() {
+        let temp = TempDir::new().expect("temp");
+        let (store, session) = store(&temp);
+        store
+            .record_edit(&session, "1.1", "/tmp/note.txt", Some(b"a"), Some(b"b"))
+            .expect("record");
+        let forked = store.fork(&session).expect("fork");
+        assert_eq!(store.edits(&forked).expect("edits").len(), 1);
+        assert_eq!(store.edits(&session).expect("edits").len(), 1);
     }
 }

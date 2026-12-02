@@ -1,11 +1,13 @@
 //! The `[ui]` settings, changed from the app instead of the file.
 //!
-//! Every row is one key in the configuration's `[ui]` table. `Enter` or space
-//! cycles the value; the app applies it live and writes the file, so the next
-//! launch starts with the same choice. There is no save step and no hidden
-//! state: what the list shows is what the file now holds.
+//! Every row is one key in the configuration's `[ui]` table. Typing filters
+//! the rows through the shared fuzzy matcher. `Enter` or space previews the
+//! next value on the running screen; nothing is written yet. `Ctrl+S` commits
+//! every staged change to the file and to the next launch; `Ctrl+Z` undoes the
+//! staged changes; `Esc` undoes them and closes. The footer and the detail line
+//! say which of those a row is in, so a preview never reads as a saved value.
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::Outcome;
 
@@ -88,12 +90,15 @@ impl Default for SettingsState {
     }
 }
 
-/// The settings list: fixed rows, a moving highlight, one change per key.
+/// The settings list: a moving highlight, a search, staged changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingsModal {
     state: SettingsState,
+    original: SettingsState,
     themes: Vec<String>,
     selected: usize,
+    query: String,
+    sources: [Option<&'static str>; 7],
 }
 
 /// The rows, in drawing order.
@@ -106,106 +111,215 @@ impl SettingsModal {
     #[must_use]
     pub fn new(state: SettingsState, themes: Vec<String>) -> Self {
         Self {
+            original: state.clone(),
             state,
             themes,
             selected: 0,
+            query: String::new(),
+            sources: [None; 7],
         }
     }
 
-    /// The values the list currently shows.
+    /// Attach where each label's effective value came from, in `LABELS` order.
+    ///
+    /// `Some("config")` and `Some("environment")` mark an inherited value;
+    /// `None` is the built-in default.
+    #[must_use]
+    pub fn with_sources(mut self, sources: [Option<&'static str>; 7]) -> Self {
+        self.sources = sources;
+        self
+    }
+
+    /// The values the list currently shows, including staged changes.
     #[must_use]
     pub fn state(&self) -> &SettingsState {
         &self.state
     }
 
-    /// Which row the highlight is on.
+    /// Which row the highlight is on, counted within the filtered list.
     #[must_use]
     pub fn selected(&self) -> usize {
         self.selected
     }
 
-    /// Every row: its key and the value it holds.
+    /// The search text, for the screen to show above the rows.
     #[must_use]
-    pub fn rows(&self) -> Vec<(&'static str, String)> {
-        let on_off = |value: bool| if value { "on" } else { "off" }.to_owned();
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// Whether any row holds a staged change that has not been applied.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.state != self.original
+    }
+
+    /// The staged changes, in `LABELS` order.
+    #[must_use]
+    pub fn changed(&self) -> Vec<Setting> {
+        diff(&self.original, &self.state)
+    }
+
+    /// Record that the file now holds every staged value.
+    pub fn mark_applied(&mut self) {
+        self.original = self.state.clone();
+    }
+
+    /// Record that the file now holds one value; other staged rows stay dirty.
+    pub fn mark_saved(&mut self, setting: &Setting) {
+        set_field(&mut self.original, setting);
+    }
+
+    /// Where one row's effective value came from.
+    #[must_use]
+    pub fn source(&self, label: &str) -> &'static str {
         LABELS
             .iter()
-            .map(|label| {
-                let value = match *label {
-                    "theme" => self.state.theme.clone(),
-                    "motion" => self.state.motion.clone(),
-                    "glyphs" => self.state.glyphs.clone(),
-                    "welcome" => on_off(self.state.welcome),
-                    "progress" => on_off(self.state.progress),
-                    "shimmer" => on_off(self.state.shimmer),
-                    _ => on_off(self.state.title),
-                };
-                (*label, value)
-            })
+            .position(|candidate| *candidate == label)
+            .and_then(|index| self.sources.get(index).copied().flatten())
+            .unwrap_or("default")
+    }
+
+    /// When one row's value applies and whether a save is still needed.
+    #[must_use]
+    pub fn timing(&self, label: &str) -> &'static str {
+        if self.source(label) == "environment" {
+            "applies now; this launch is environment-owned"
+        } else if self.is_changed(label) {
+            "preview only; Ctrl+S saves it for the next launch"
+        } else {
+            "applies now; saved for the next launch"
+        }
+    }
+
+    /// Whether one row's value differs from the value it opened with.
+    #[must_use]
+    pub fn is_changed(&self, label: &str) -> bool {
+        self.changed().iter().any(|setting| setting.key() == label)
+    }
+
+    /// The labels that match the search, best first.
+    fn visible(&self) -> Vec<&'static str> {
+        niki_fuzzy::rank(&self.query, &LABELS, |label| label)
+            .into_iter()
+            .map(|(label, _)| *label)
+            .collect()
+    }
+
+    /// The value one label holds.
+    fn value(&self, label: &str) -> String {
+        let on_off = |value: bool| if value { "on" } else { "off" }.to_owned();
+        match label {
+            "theme" => self.state.theme.clone(),
+            "motion" => self.state.motion.clone(),
+            "glyphs" => self.state.glyphs.clone(),
+            "welcome" => on_off(self.state.welcome),
+            "progress" => on_off(self.state.progress),
+            "shimmer" => on_off(self.state.shimmer),
+            _ => on_off(self.state.title),
+        }
+    }
+
+    /// Every row the search leaves: its key and the value it holds.
+    #[must_use]
+    pub fn rows(&self) -> Vec<(&'static str, String)> {
+        self.visible()
+            .into_iter()
+            .map(|label| (label, self.value(label)))
             .collect()
     }
 
     /// Handle one key press.
     pub fn handle_key(&mut self, key: KeyEvent) -> Outcome {
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => Outcome::Close,
-            KeyCode::Up | KeyCode::Char('k') => {
+            KeyCode::Char('s') if control => {
+                let changed = self.changed();
+                if changed.is_empty() {
+                    Outcome::Stay
+                } else {
+                    Outcome::Apply(changed)
+                }
+            }
+            KeyCode::Char('z') if control => {
+                self.state = self.original.clone();
+                Outcome::Sync
+            }
+            KeyCode::Esc => {
+                if !self.query.is_empty() {
+                    self.query.clear();
+                    self.selected = 0;
+                    Outcome::Stay
+                } else {
+                    self.state = self.original.clone();
+                    Outcome::Close
+                }
+            }
+            KeyCode::Up => {
                 self.selected = self.selected.saturating_sub(1);
                 Outcome::Stay
             }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.selected = (self.selected + 1).min(LABELS.len() - 1);
+            KeyCode::Down => {
+                let len = self.visible().len();
+                if len > 0 {
+                    self.selected = (self.selected + 1).min(len - 1);
+                }
                 Outcome::Stay
             }
-            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right | KeyCode::Char('l') => {
-                Outcome::Setting(self.cycle())
+            KeyCode::Backspace => {
+                self.query.pop();
+                self.selected = 0;
+                Outcome::Stay
             }
-            KeyCode::Left | KeyCode::Char('h') => Outcome::Setting(self.cycle_back()),
+            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Right => {
+                self.cycle();
+                Outcome::Sync
+            }
+            KeyCode::Left => {
+                self.cycle_back();
+                Outcome::Sync
+            }
+            KeyCode::Char(character) if !control => {
+                self.query.push(character);
+                self.selected = 0;
+                Outcome::Stay
+            }
             _ => Outcome::Stay,
         }
     }
 
-    /// The next value for the selected row.
-    fn cycle(&mut self) -> Setting {
-        match LABELS[self.selected] {
+    /// The next value for the selected row, when the search left one.
+    fn cycle(&mut self) {
+        let Some(label) = self.visible().get(self.selected).copied() else {
+            return;
+        };
+        match label {
             "theme" => {
                 let theme = next_in(&self.themes, &self.state.theme);
                 self.state.theme.clone_from(&theme);
-                Setting::Theme(theme)
             }
             "motion" => {
                 let motion = flip(&self.state.motion, "full", "reduced");
                 self.state.motion.clone_from(&motion);
-                Setting::Motion(motion)
             }
             "glyphs" => {
                 let glyphs = flip(&self.state.glyphs, "unicode", "ascii");
                 self.state.glyphs.clone_from(&glyphs);
-                Setting::Glyphs(glyphs)
             }
-            "welcome" => {
-                self.state.welcome = !self.state.welcome;
-                Setting::Welcome(self.state.welcome)
-            }
-            "progress" => {
-                self.state.progress = !self.state.progress;
-                Setting::Progress(self.state.progress)
-            }
-            "shimmer" => {
-                self.state.shimmer = !self.state.shimmer;
-                Setting::Shimmer(self.state.shimmer)
-            }
-            _ => {
-                self.state.title = !self.state.title;
-                Setting::Title(self.state.title)
-            }
+            "welcome" => self.state.welcome = !self.state.welcome,
+            "progress" => self.state.progress = !self.state.progress,
+            "shimmer" => self.state.shimmer = !self.state.shimmer,
+            _ => self.state.title = !self.state.title,
         }
     }
 
     /// The previous value for the selected row, which is the same toggle for
     /// everything but the theme list.
-    fn cycle_back(&mut self) -> Setting {
-        if LABELS[self.selected] == "theme" {
+    fn cycle_back(&mut self) {
+        let Some(label) = self.visible().get(self.selected).copied() else {
+            return;
+        };
+        if label == "theme" {
             let index = self
                 .themes
                 .iter()
@@ -214,10 +328,49 @@ impl SettingsModal {
             let index = (index + self.themes.len().saturating_sub(1)) % self.themes.len().max(1);
             let theme = self.themes.get(index).cloned().unwrap_or_default();
             self.state.theme.clone_from(&theme);
-            Setting::Theme(theme)
         } else {
-            self.cycle()
+            self.cycle();
         }
+    }
+}
+
+/// Every field that differs between two states.
+fn diff(from: &SettingsState, to: &SettingsState) -> Vec<Setting> {
+    let mut changed = Vec::new();
+    if from.theme != to.theme {
+        changed.push(Setting::Theme(to.theme.clone()));
+    }
+    if from.motion != to.motion {
+        changed.push(Setting::Motion(to.motion.clone()));
+    }
+    if from.glyphs != to.glyphs {
+        changed.push(Setting::Glyphs(to.glyphs.clone()));
+    }
+    if from.welcome != to.welcome {
+        changed.push(Setting::Welcome(to.welcome));
+    }
+    if from.progress != to.progress {
+        changed.push(Setting::Progress(to.progress));
+    }
+    if from.shimmer != to.shimmer {
+        changed.push(Setting::Shimmer(to.shimmer));
+    }
+    if from.title != to.title {
+        changed.push(Setting::Title(to.title));
+    }
+    changed
+}
+
+/// Copy one value into a state.
+fn set_field(state: &mut SettingsState, setting: &Setting) {
+    match setting {
+        Setting::Theme(value) => state.theme.clone_from(value),
+        Setting::Motion(value) => state.motion.clone_from(value),
+        Setting::Glyphs(value) => state.glyphs.clone_from(value),
+        Setting::Welcome(on) => state.welcome = *on,
+        Setting::Progress(on) => state.progress = *on,
+        Setting::Shimmer(on) => state.shimmer = *on,
+        Setting::Title(on) => state.title = *on,
     }
 }
 
@@ -242,7 +395,6 @@ fn flip(current: &str, first: &str, second: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::KeyModifiers;
 
     fn modal() -> SettingsModal {
         SettingsModal::new(
@@ -255,46 +407,102 @@ mod tests {
         modal.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
     }
 
+    fn press_ctrl(modal: &mut SettingsModal, character: char) -> Outcome {
+        modal.handle_key(KeyEvent::new(
+            KeyCode::Char(character),
+            KeyModifiers::CONTROL,
+        ))
+    }
+
     #[test]
-    fn enter_flips_a_switch_and_reports_it() {
+    fn enter_stages_a_switch_without_saving_it() {
         let mut modal = modal();
         for _ in 0..3 {
             press(&mut modal, KeyCode::Down);
         }
-        assert_eq!(
-            press(&mut modal, KeyCode::Enter),
-            Outcome::Setting(Setting::Welcome(false))
-        );
+        assert_eq!(press(&mut modal, KeyCode::Enter), Outcome::Sync);
         assert!(!modal.state().welcome);
+        assert!(modal.is_dirty());
+        assert_eq!(
+            modal.changed(),
+            vec![Setting::Welcome(false)],
+            "one staged change"
+        );
         assert_eq!(modal.rows()[3].1, "off");
     }
 
     #[test]
     fn the_theme_row_cycles_through_the_names_it_was_given() {
         let mut modal = modal();
-        assert_eq!(
-            press(&mut modal, KeyCode::Enter),
-            Outcome::Setting(Setting::Theme("mono".to_owned()))
-        );
-        assert_eq!(
-            press(&mut modal, KeyCode::Enter),
-            Outcome::Setting(Setting::Theme("niki".to_owned()))
-        );
+        assert_eq!(press(&mut modal, KeyCode::Enter), Outcome::Sync);
+        assert_eq!(modal.state().theme, "mono");
+        assert_eq!(press(&mut modal, KeyCode::Enter), Outcome::Sync);
+        assert_eq!(modal.state().theme, "niki");
+        assert!(!modal.is_dirty(), "a full cycle returns to the start");
     }
 
     #[test]
     fn motion_and_glyphs_swap_between_their_two_values() {
         let mut modal = modal();
         press(&mut modal, KeyCode::Down);
-        assert_eq!(
-            press(&mut modal, KeyCode::Enter),
-            Outcome::Setting(Setting::Motion("reduced".to_owned()))
-        );
+        assert_eq!(press(&mut modal, KeyCode::Enter), Outcome::Sync);
+        assert_eq!(modal.state().motion, "reduced");
         press(&mut modal, KeyCode::Down);
+        assert_eq!(press(&mut modal, KeyCode::Enter), Outcome::Sync);
+        assert_eq!(modal.state().glyphs, "ascii");
+    }
+
+    #[test]
+    fn ctrl_s_applies_only_the_changed_keys() {
+        let mut modal = modal();
+        press(&mut modal, KeyCode::Enter); // theme -> mono
+        press(&mut modal, KeyCode::Down);
+        press(&mut modal, KeyCode::Down);
+        press(&mut modal, KeyCode::Enter); // glyphs -> ascii
         assert_eq!(
-            press(&mut modal, KeyCode::Enter),
-            Outcome::Setting(Setting::Glyphs("ascii".to_owned()))
+            press_ctrl(&mut modal, 's'),
+            Outcome::Apply(vec![
+                Setting::Theme("mono".to_owned()),
+                Setting::Glyphs("ascii".to_owned())
+            ])
         );
+        assert!(modal.is_dirty(), "the app has not reported the write yet");
+        modal.mark_applied();
+        assert!(!modal.is_dirty());
+        assert_eq!(press_ctrl(&mut modal, 's'), Outcome::Stay);
+    }
+
+    #[test]
+    fn mark_saved_clears_one_row_and_leaves_the_rest_staged() {
+        let mut modal = modal();
+        press(&mut modal, KeyCode::Enter); // theme
+        press(&mut modal, KeyCode::Down);
+        press(&mut modal, KeyCode::Down);
+        press(&mut modal, KeyCode::Enter); // glyphs
+        modal.mark_saved(&Setting::Theme("mono".to_owned()));
+        assert!(modal.is_dirty());
+        assert_eq!(modal.changed(), vec![Setting::Glyphs("ascii".to_owned())]);
+    }
+
+    #[test]
+    fn ctrl_z_restores_every_staged_value() {
+        let mut modal = modal();
+        press(&mut modal, KeyCode::Enter);
+        press(&mut modal, KeyCode::Down);
+        press(&mut modal, KeyCode::Enter);
+        assert!(modal.is_dirty());
+        assert_eq!(press_ctrl(&mut modal, 'z'), Outcome::Sync);
+        assert!(!modal.is_dirty());
+        assert_eq!(modal.state(), &SettingsState::default());
+    }
+
+    #[test]
+    fn escape_restores_staged_values_before_it_closes() {
+        let mut modal = modal();
+        press(&mut modal, KeyCode::Enter);
+        assert!(modal.is_dirty());
+        assert_eq!(press(&mut modal, KeyCode::Esc), Outcome::Close);
+        assert_eq!(modal.state(), &SettingsState::default());
     }
 
     #[test]
@@ -309,9 +517,78 @@ mod tests {
     }
 
     #[test]
-    fn escape_closes() {
+    fn escape_closes_when_nothing_is_staged() {
         let mut modal = modal();
         assert_eq!(press(&mut modal, KeyCode::Esc), Outcome::Close);
+    }
+
+    #[test]
+    fn typing_filters_the_rows_through_the_shared_matcher() {
+        let mut modal = modal();
+        press(&mut modal, KeyCode::Char('g'));
+        let rows = modal.rows();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "glyphs");
+        assert_eq!(modal.query(), "g");
+        // Enter cycles the row the search left, not registry row 0.
+        assert_eq!(press(&mut modal, KeyCode::Enter), Outcome::Sync);
+        assert_eq!(modal.state().glyphs, "ascii");
+    }
+
+    #[test]
+    fn escape_clears_the_search_before_it_closes() {
+        let mut modal = modal();
+        for character in "the".chars() {
+            press(&mut modal, KeyCode::Char(character));
+        }
+        assert_eq!(press(&mut modal, KeyCode::Esc), Outcome::Stay);
+        assert_eq!(modal.query(), "");
+        assert_eq!(modal.rows().len(), LABELS.len());
+        assert_eq!(press(&mut modal, KeyCode::Esc), Outcome::Close);
+    }
+
+    #[test]
+    fn backspace_restores_the_full_list() {
+        let mut modal = modal();
+        press(&mut modal, KeyCode::Char('x'));
+        press(&mut modal, KeyCode::Char('y'));
+        assert!(modal.rows().is_empty(), "nothing matches xy");
+        assert_eq!(press(&mut modal, KeyCode::Enter), Outcome::Sync);
+        press(&mut modal, KeyCode::Backspace);
+        press(&mut modal, KeyCode::Backspace);
+        assert_eq!(modal.rows().len(), LABELS.len());
+    }
+
+    #[test]
+    fn the_highlight_stays_inside_a_filtered_list() {
+        let mut modal = modal();
+        for character in "the".chars() {
+            press(&mut modal, KeyCode::Char(character));
+        }
+        for _ in 0..10 {
+            press(&mut modal, KeyCode::Down);
+        }
+        assert_eq!(modal.selected(), 0, "one row, so the cursor stays on it");
+    }
+
+    #[test]
+    fn sources_and_timing_name_where_a_value_came_from() {
+        let mut sources = [None; 7];
+        sources[2] = Some("environment");
+        sources[0] = Some("config");
+        let mut modal = modal().with_sources(sources);
+        assert_eq!(modal.source("theme"), "config");
+        assert_eq!(modal.source("glyphs"), "environment");
+        assert_eq!(modal.source("welcome"), "default");
+        assert!(modal.timing("glyphs").contains("environment-owned"));
+        assert!(modal.timing("theme").contains("saved for the next launch"));
+        press(&mut modal, KeyCode::Enter);
+        assert!(
+            modal.timing("theme").contains("preview only"),
+            "a staged row says so: {}",
+            modal.timing("theme")
+        );
+        assert!(modal.timing("welcome").contains("applies now"));
     }
 
     #[test]

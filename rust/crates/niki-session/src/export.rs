@@ -73,6 +73,33 @@ pub fn write(
     write_unique(&candidate, &text)
 }
 
+/// Write `text` inside `root`, or to the path named by `requested`.
+///
+/// `default_name` is used when no path is requested; either way the write is
+/// created fresh and never replaces an existing file, and a requested path
+/// that leaves the workspace is refused.
+///
+/// # Errors
+///
+/// Returns [`ExportError::OutsideRoot`] for a path that leaves the workspace
+/// and [`ExportError::Io`] when the file cannot be written.
+pub fn write_text(
+    root: &Path,
+    requested: Option<&str>,
+    default_name: &str,
+    text: &str,
+) -> Result<PathBuf, ExportError> {
+    let root = root.canonicalize().map_err(|source| ExportError::Io {
+        path: root.to_path_buf(),
+        source,
+    })?;
+    let candidate = match requested {
+        Some(raw) => resolve(&root, raw)?,
+        None => root.join(default_name),
+    };
+    write_unique(&candidate, text)
+}
+
 /// The Markdown a session reads as.
 ///
 /// The heading is the title, or the first prompt, or a placeholder when the

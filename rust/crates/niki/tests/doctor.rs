@@ -46,8 +46,8 @@ fn doctor_reports_a_usable_install_without_a_terminal() {
     );
 
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 10, "nine checks and a summary: {text}");
-    for line in &lines[..9] {
+    assert_eq!(lines.len(), 11, "ten checks and a summary: {text}");
+    for line in &lines[..10] {
         assert!(line.starts_with("ok   "), "{line:?} in {text}");
     }
     assert!(
@@ -63,9 +63,9 @@ fn doctor_reports_a_usable_install_without_a_terminal() {
         "{text}"
     );
     assert!(
-        lines[9].starts_with("summary: 9 check(s): 9 ok, 0 warning(s), 0 failure(s)"),
+        lines[10].starts_with("summary: 10 check(s): 10 ok, 0 warning(s), 0 failure(s)"),
         "{:?}",
-        lines[9]
+        lines[10]
     );
 
     assert!(
@@ -183,11 +183,11 @@ fn an_unparseable_config_fails() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines.len(),
-        10,
+        11,
         "one line per check plus the summary: {text}"
     );
     assert!(
-        lines[..9]
+        lines[..10]
             .iter()
             .any(|line| line.starts_with("fail config:")),
         "{text}"

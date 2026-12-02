@@ -144,22 +144,6 @@ export function FeatureBenchmarksSection({
     return () => ctx.revert();
   }, []);
 
-  // Re-animate before/after bars whenever carousel slide changes
-  useEffect(() => {
-    const el = trackRef.current;
-    if (!el || prefersReducedMotion()) return;
-
-    const ctx = gsap.context(() => {
-      gsap.fromTo(
-        '.bench-bar-fill',
-        { scaleX: 0.15, transformOrigin: 'left center' },
-        { scaleX: 1, duration: 0.5, stagger: 0.05, ease: 'power2.out' }
-      );
-    }, el);
-
-    return () => ctx.revert();
-  }, [activeSlide]);
-
   const orderedStories = Array.from({ length: BENCHMARK_STORIES.length }, (_, offset) => {
     const idx = (activeSlide + offset) % BENCHMARK_STORIES.length;
     return { story: BENCHMARK_STORIES[idx], originalIdx: idx };
@@ -226,12 +210,6 @@ export function FeatureBenchmarksSection({
                         {story.before}
                       </span>
                     </div>
-                    <div className="h-1.5 rounded-[1px] bg-muted overflow-hidden">
-                      <div
-                        style={{ width: `${story.beforePct}%` }}
-                        className="bench-bar-fill h-full bg-muted-foreground/40"
-                      />
-                    </div>
                   </div>
                   <div className="space-y-1">
                     <div className="flex justify-between text-foreground">
@@ -239,12 +217,6 @@ export function FeatureBenchmarksSection({
                       <span className="tabular-nums text-chart-1 truncate max-w-[60%] text-right">
                         {story.after}
                       </span>
-                    </div>
-                    <div className="h-1.5 rounded-[1px] bg-muted overflow-hidden">
-                      <div
-                        style={{ width: `${story.afterPct}%` }}
-                        className="bench-bar-fill h-full bg-chart-1"
-                      />
                     </div>
                   </div>
                 </div>

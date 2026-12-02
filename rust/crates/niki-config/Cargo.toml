@@ -8,6 +8,7 @@ repository.workspace = true
 description = "User configuration, provider blocks, and protocol selection for Niki"
 
 [dependencies]
+niki-exec = { path = "../niki-exec" }
 serde.workspace = true
 thiserror.workspace = true
 toml.workspace = true

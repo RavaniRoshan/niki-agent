@@ -18,11 +18,19 @@ pub enum AgentEvent {
         name: String,
         /// Text handed back to the model.
         output: String,
-        /// Whether the output reports a failure rather than a result.
+        /// Whether dispatching the tool failed, not whether a process it ran
+        /// exited zero. A command that ran and exited 1 dispatched fine, so
+        /// this stays `false` and [`execution`](Self::ToolEnd::execution)
+        /// carries the exit.
         is_error: bool,
+        /// The process outcome, for a tool that ran a command.
+        execution: Option<niki_tools::CommandOutcome>,
     },
     /// Token accounting for one model turn.
     Usage(Usage),
+    /// A file a mutating tool changed, reported at the write boundary and
+    /// before the tool's [`ToolEnd`](Self::ToolEnd).
+    Mutation(niki_tools::FileMutation),
     /// A message the person should see but that does not end the turn: a hook
     /// warning, or a hook's `systemMessage`.
     Notice(String),

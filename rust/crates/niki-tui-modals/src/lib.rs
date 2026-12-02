@@ -15,6 +15,7 @@ mod connect;
 mod help;
 mod model;
 mod overlay;
+mod palette;
 mod question;
 mod settings;
 mod status;
@@ -25,6 +26,7 @@ pub use approval::{ApprovalModal, ellipsize};
 pub use connect::{CatalogEntry, ConnectModal, ConnectRequest, Stage};
 pub use help::{HelpOverlay, describe};
 pub use model::{ModelChoice, ModelPicker};
+pub use palette::{PaletteChoice, PaletteEntry, PaletteKind, PaletteModal};
 pub use question::{QuestionModal, QuestionReply, QuestionRow};
 pub use settings::{Setting, SettingsModal, SettingsState};
 pub use status::{StatusCard, StatusField};
@@ -58,6 +60,8 @@ pub enum Modal {
     Status(StatusCard),
     /// The one-time workspace trust question.
     Trust(TrustModal),
+    /// Search over the commands and the workspace actions.
+    Palette(PaletteModal),
 }
 
 /// What a key press did to the modal it reached.
@@ -77,10 +81,15 @@ pub enum Outcome {
     Connected(ConnectRequest),
     /// The person chose a session to resume.
     Session(String),
-    /// The person changed one setting; the modal stays open.
-    Setting(Setting),
+    /// The settings screen staged a change; apply its whole preview live but
+    /// write nothing yet.
+    Sync,
+    /// The person asked to save these staged settings to the file.
+    Apply(Vec<Setting>),
     /// The person granted this workspace their trust.
     Trust,
+    /// The person chose a palette row to run.
+    Palette(PaletteChoice),
 }
 
 impl Modal {
@@ -97,6 +106,7 @@ impl Modal {
             Self::Help(_) => "Keys",
             Self::Status(_) => "Status",
             Self::Trust(_) => "Trust this workspace",
+            Self::Palette(_) => "Commands",
         }
     }
 
@@ -112,6 +122,7 @@ impl Modal {
             Self::Help(modal) => modal.handle_key(key),
             Self::Status(modal) => modal.handle_key(key),
             Self::Trust(modal) => modal.handle_key(key),
+            Self::Palette(modal) => modal.handle_key(key),
         }
     }
 
@@ -127,6 +138,7 @@ impl Modal {
             Self::Help(modal) => overlay::help(frame, area, modal, palette, glyphs),
             Self::Status(modal) => overlay::status(frame, area, modal, palette, glyphs),
             Self::Trust(modal) => overlay::trust(frame, area, modal, palette, glyphs),
+            Self::Palette(modal) => overlay::palette(frame, area, modal, palette, glyphs),
         }
     }
 }

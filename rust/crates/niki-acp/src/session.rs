@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use niki_agent::{Agent, CancelHandle, Mode};
+use niki_provider::Message;
 use niki_session::SessionId;
 
 /// One tool call the model started, with the id the client saw.
@@ -102,6 +103,11 @@ pub(crate) struct SessionHandle {
 pub(crate) struct Inner {
     pub(crate) mode: Mode,
     pub(crate) agent: Option<Agent>,
+    /// The model-visible conversation a rebuilt agent continues.
+    ///
+    /// A live agent keeps its own history; this copy is what a fresh agent is
+    /// seeded with after `session/load` drops the old one.
+    pub(crate) history: Vec<Message>,
 }
 
 impl SessionHandle {
@@ -111,7 +117,11 @@ impl SessionHandle {
             cwd,
             store_id,
             control: Arc::new(Control::new(CancelHandle::new())),
-            inner: tokio::sync::Mutex::new(Inner { mode, agent: None }),
+            inner: tokio::sync::Mutex::new(Inner {
+                mode,
+                agent: None,
+                history: Vec::new(),
+            }),
         }
     }
 

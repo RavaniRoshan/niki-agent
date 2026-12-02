@@ -2,9 +2,11 @@
 
 ## Configure a model
 
-The full-screen app needs a model before it starts. A built-in provider needs
-only its endpoint (already known) and a key in the environment; name the default
-model in `~/.niki/config.toml`:
+The full-screen app opens without one: you can read the help, change settings and
+connect a provider first. It asks for a model when you send a prompt that needs
+the model. A built-in provider needs only its endpoint (already known) and a key
+in the environment; name the default model in `~/.niki/config.toml`, or run
+`/connect` in the app:
 
 ```toml
 [models]
@@ -19,7 +21,8 @@ Replace the model ID with one your provider serves. The built-in providers and
 their key variables are listed in [Providers](/providers/); any
 OpenAI-compatible gateway is a `[providers.<name>]` block.
 
-Without a default model and without `--model`, Niki exits with:
+Without a default model and without `--model`, a headless run (`-n`) has nobody
+to ask, so it exits with:
 
 ```text
 niki: no model selected: set [models].default in ~/.niki/config.toml or pass --model provider:model
@@ -35,9 +38,10 @@ niki
 
 The session starts in the current directory, or in `--root <PATH>`. Type a
 request and press <kbd>Enter</kbd>. Niki reads the repository, proposes a tool
-call, and asks before running a shell command that is not on the allow-list.
-Built-in file writes run without asking in this build; see
-[Permissions](/permissions) for the exact gate.
+call, and asks before a shell command that is not on the allow-list. A built-in
+file write asks in Manual and runs unattended in Auto only when the target
+resolves inside the workspace; see [Permissions](/permissions) for the exact
+gate.
 
 `niki` with no `-n` opens the full-screen app and must have a terminal. When
 stdout is not a terminal, use `-n`:
@@ -48,7 +52,7 @@ niki: the full-screen app needs a terminal; pass -n <PROMPT> to run one prompt h
 
 ## Flags
 
-The complete option list:
+The turn options:
 
 | Flag | What it does |
 | --- | --- |
@@ -62,8 +66,9 @@ The complete option list:
 | `--read-only` | Refuse the file tools' writes in every mode. Shell still follows `--mode` and `--allow`. |
 | `--max-steps <N>` | Model turns allowed. Default 40. |
 | `--system <TEXT>` | Replace the system prompt. |
+| `--image <PATH>` | Attach an image to the headless prompt. Repeatable. |
 | `--quiet` | Do not report tool calls or the summary on stderr. |
-| `--output-format <text\|json>` | `text` streams the answer. `json` prints one object for a program to read. |
+| `--output-format <text\|json\|jsonl>` | `text` streams the answer; `json` prints one object; `jsonl` streams one event per line. |
 | `--resume <ID\|last>` | Continue a saved session by id, or the newest one. |
 | `--continue` | Continue the newest session for this workspace. |
 | `--version`, `-V` | Print the version line and exit. |
@@ -85,7 +90,8 @@ An unknown `--mode` is a warning, and the run continues in `manual`.
 
 ## Slash commands
 
-Type these in the composer. `/help` lists the same set.
+Type these in the composer. This is a short list; `/help` and the
+[keyboard reference](/keyboard) have every command.
 
 | Command | What it does |
 | --- | --- |
@@ -98,10 +104,13 @@ Type these in the composer. `/help` lists the same set.
 | `/skills` | List project and user skills. |
 | `/theme` | Choose a palette, or cycle to the next one. |
 | `/tools` | List the registered tools. |
+| `/tour` | A five-step tour of the workspace layout and the review keys. |
 | `/version` | Show the version. |
+| `/whats-new` | Show what this release added, in one screen. |
 
 `/exit` is an alias for `/quit`, and `/keys` is an alias for `/help`.
-`/compact` only hides older rows; this build has no summarising model.
+`/compact` asks the model to summarise older turns and folds the replaced rows
+out of the view; the session store keeps every message.
 
 ## Keys worth knowing
 
@@ -119,6 +128,35 @@ Type these in the composer. `/help` lists the same set.
 
 Every binding is in the [keyboard reference](/keyboard).
 
+## Review and steer while Niki works
+
+The workspace opens when a turn needs review, and it is usable while the turn is
+still running.
+
+| Key | Action |
+| --- | --- |
+| <kbd>F4</kbd> | Open the change view for the current turn. |
+| <kbd>F3</kbd> | Cycle the scope: this turn, the working tree, all files. |
+| <kbd>F7</kbd> | Expand the selected file in the all-files scope. |
+| <kbd>F8</kbd> | Pin the selected hunk; the pin is anchored to a content fingerprint and range. |
+| <kbd>F9</kbd> | Attach the pinned hunk or check to the draft. |
+| <kbd>Alt</kbd>+<kbd>Enter</kbd> | Steer the correction into the running turn. Plain <kbd>Enter</kbd> queues it for the next turn. |
+| <kbd>F11</kbd> | Checks: every shell call with its real exit and bounded output. |
+| <kbd>F12</kbd> | Processes: background work that is still running. |
+| <kbd>Ctrl</kbd>+<kbd>X</kbd> | Stop the process selected in the process pane. |
+| <kbd>Esc</kbd> | Close the inspector and keep the draft. |
+
+Each hunk says who touched it — `agent`, `pre-existing`, or `mixed/unknown` when
+the evidence cannot prove authorship. A check reads its process outcome, never
+the tool's success: exit 0 is `exited 0`, a nonzero exit is `failed <code>`, and
+an edit made after the run appends `stale`. This build has no test-result
+parser, so assertion counts are not shown, and only edits made by this process
+mark a result stale. A completed command is not a passed test.
+
+The pin follows the content, not the line number: if the code moves, the review
+shows the original context and offers relocation instead of silently applying
+the correction to a different line.
+
 ## Themes and terminal settings
 
 Four palettes are built in: `niki`, `high-contrast`, `colorblind`, and `mono`.
@@ -129,6 +167,13 @@ startup palette.
 NIKI_ASCII=1 niki          # draw the app with ASCII characters only
 NIKI_REDUCED_MOTION=1 niki # stop the spinner without changing the layout
 ```
+
+`/settings` opens the same values as a searchable list: type to filter, `Enter`
+previews a value on the running screen, `Ctrl`+`S` saves it, and `Ctrl`+`Z` or
+`Esc` restores what was there. Each row says whether the effective value came
+from the file, the environment (`NIKI_ASCII`, `NIKI_REDUCED_MOTION`) or a
+built-in default, and a save keeps every other table and comment in
+`config.toml`.
 
 ## Headless mode
 
@@ -180,11 +225,12 @@ runs; warnings go to stderr. `--acp` cannot be combined with `-n`:
 niki: --acp and -n cannot be combined; --acp serves an editor on stdin/stdout and -n runs one prompt
 ```
 
-This build emits text and tool-call updates but no reasoning chunks, refuses
-image and audio prompt blocks, ignores `mcpServers` and `additionalDirectories`
-in the protocol, and `session/load` replays the transcript without seeding the
-model's context. Tools still come from `config.toml` at startup. The workspace
-comes from the editor's session `cwd`, not from `--root`.
+This build emits text and tool-call updates but no reasoning chunks, accepts text
+and image prompt blocks (audio is refused), ignores `mcpServers` and
+`additionalDirectories` in the protocol, and `session/load` now restores the
+model's context as well as redrawing the transcript. Tools still come from
+`config.toml` at startup. The workspace comes from the editor's session `cwd`,
+not from `--root`.
 
 ## Where your session lives
 

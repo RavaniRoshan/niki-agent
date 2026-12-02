@@ -15,6 +15,9 @@ pub const OPTIONS: [(Approval, &str); 3] = [
 pub struct ApprovalModal {
     request: ApprovalRequest,
     selected: usize,
+    /// One line naming the boundary a shell command runs inside, when the
+    /// host set one.
+    boundary: Option<String>,
 }
 
 impl ApprovalModal {
@@ -24,6 +27,24 @@ impl ApprovalModal {
         Self {
             request,
             selected: 0,
+            boundary: None,
+        }
+    }
+
+    /// Say which boundary the command runs inside, so the person approving a
+    /// shell line can see whether it is sandboxed.
+    #[must_use]
+    pub fn with_boundary(mut self, boundary: impl Into<String>) -> Self {
+        self.boundary = Some(boundary.into());
+        self
+    }
+
+    /// The boundary line, when one applies to this action.
+    #[must_use]
+    pub fn boundary(&self) -> Option<&str> {
+        match self.request.action {
+            ApprovalAction::Command(_) => self.boundary.as_deref(),
+            _ => None,
         }
     }
 

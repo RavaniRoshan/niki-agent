@@ -16,23 +16,35 @@ These apply when no dialog is open.
 | `Ctrl+Enter` | Steer the running turn, when the terminal reports the chord. |
 | `Shift+Enter` | Insert a newline instead of sending. |
 | `Tab` | Put the highlighted slash command in the draft, when the command list is open. |
-| `Esc` | Close the command list first; then clear a non-empty draft; with an empty draft, stop the running turn. A second `Esc` within two seconds of the first restores the last prompt. |
+| `Esc` | With the workspace open, close its top layer: a maximized inspector first, then the inspector, then a focused pane. Otherwise close the command list first, then clear a non-empty draft; with an empty draft, stop the running turn. A second `Esc` within two seconds of the first restores the last prompt. |
 | `Ctrl+C` | Close an open dialog and stop the running turn. It does not leave the app. |
 | `Ctrl+D` | Leave the app. |
 | `Ctrl+E` | Show every tool row in the transcript, or fold each run of more than three back to its newest three. Nothing is lost either way: the rows stay in the conversation and `Ctrl+T` opens all of it. |
 | `Ctrl+G` | Open the draft in `$VISUAL`, then `$EDITOR`, then `vi` (`notepad` on Windows). What you save replaces the draft. |
 | `Ctrl+N` | Start a fresh session in place: clears the transcript and the queue, and asks for approvals again. |
+| `Ctrl+P` | Open the command palette: every slash command and workspace action, ranked exact name first, with the chord in force and the reason a row cannot run. `Enter` runs the highlight. |
 | `Ctrl+R` | Open the session browser, the same list `/threads` draws. |
 | `Ctrl+T` | Open the whole conversation in a scrollable overlay: `Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End`, `Esc` closes. |
 | `Ctrl+V` | Attach the image on the clipboard to the next prompt. |
 | `Ctrl+Y` | Copy the newest answer to the terminal clipboard (OSC 52). `NIKI_NO_CLIPBOARD=1` turns it off. |
 | `F1` | Open the key list. `?` does the same from an empty composer. |
+| `F3` | In the change view, switch scope between `changed this turn`, `working tree` and `all files`. |
+| `F4` | Open the change view: the files the current turn wrote, the owner of each hunk and its lines. |
+| `F5` | Open or close the workspace layout. |
+| `F6` | Move focus to the next workspace pane the width can show. |
+| `F7` | Open the inspector on the selected row, expand the selected `all files` entry, or collect the change view's current scope again. |
+| `F8` | Pin the inspected row or hunk so new output cannot move it. |
+| `F9` | Put the inspected row or hunk in the draft, at the caret. |
+| `F10` | Let the inspector fill the body, or give it back. |
+| `F11` | Show the checks pane: what each shell call did, its exit, bounded output and whether a later edit made it stale. |
+| `F12` | Show the processes pane: background shell work, its id, state and bounded stdout/stderr tails. |
+| `Ctrl+X` | Stop the process selected in the processes pane. No other process is touched. |
 | `Ctrl+Z` | Undo the last run of edits in the draft. A word typed in one go, or a run of backspaces, comes back in one press. |
 | `Ctrl+Shift+Z` / `Alt+Z` | Redo the last undone run. `Alt+Z` is there for terminals that do not report the shift bit with `Ctrl`. |
 | `Shift+Tab` | Cycle Manual, Auto and YOLO. |
 | `?` | Open the key list, when the composer is empty. |
-| `PageUp` / `PageDown` | Scroll the transcript one page. |
-| `Up` / `Down` | Move the command-list highlight while it is open, take a queued prompt back into an empty composer while a turn runs, recall older prompts in an empty composer, and otherwise move the cursor between lines. |
+| `PageUp` / `PageDown` | Scroll the transcript one page, or the selected check or process detail when its pane has focus. |
+| `Up` / `Down` | Move the command-list highlight while it is open; with the workspace open and an empty composer, move the selected row or rail entry; take a queued prompt back into an empty composer while a turn runs; recall older prompts in an empty composer; otherwise move the cursor between lines. |
 | `Home` / `End` | Move the cursor to the start or end of its line. |
 | `Backspace` / `Delete` | Delete the character before or after the cursor. |
 | Mouse wheel | Scroll the transcript. |
@@ -53,10 +65,13 @@ chord keeps working, so an override is another way in, not a replacement.
 ```
 
 The action names are `cancel`, `quit`, `new`, `sessions`, `transcript`,
-`copy`, `image`, `tools`, `editor`, `help` and `mode`. A chord is written the way the
+`copy`, `image`, `tools`, `editor`, `help`, `mode`, `workspace`, `focus`,
+`changes`, `scope`, `inspect`, `pin`, `attach`, `maximize`, `checks`,
+`processes`, `stop-process` and `back`. A chord is written the way the
 help overlay spells it: `f1` to `f12`, a single character, or a combination of
 `ctrl`, `shift` and `alt` joined by `+`. Quote a chord that contains `+`: TOML
-reads an unquoted `ctrl+r` as a syntax error.
+reads an unquoted `ctrl+r` as a syntax error. The command palette has no action
+name; its chord is fixed at `Ctrl+P`.
 
 `Ctrl+C` and `Ctrl+D` are fixed. Neither the app nor a `[keys]` entry moves
 them, and both keep working while a dialog is open.
@@ -217,13 +232,25 @@ Typing filters the list case-insensitively by preview, cwd or id. Because `j`
 and `k` move the highlight, type `J` or `K` to filter for those letters. A
 session with no prompt previews as `(no prompt)`.
 
-## Keys the help overlay lists that do nothing
+## The workspace layout
 
-The Session column lists `Ctrl+Shift+P` (`Slash command`). The shipped app does
-not act on that chord; type `/` in the composer instead.
+`F5` opens a second body: a sessions rail on the left, the conversation in the
+middle and an inspector on the right. The width decides how much of that
+survives — at 144 columns and wider all three panes sit side by side, from 100
+to 143 the inspector shares the body and the rail folds away, and below 100 one
+pane is shown at a time. `F6` cycles focus through the panes the width can
+show; `Up`/`Down` move the selected row; `F7` opens the inspector, `F8` pins it,
+`F9` puts the row in the draft, and `F10` lets the inspector fill the body.
+`Esc` gives back one layer at a time.
 
-One binding remains in the widget registry but is no longer drawn in the map,
-and it does nothing in this build: `Ctrl+O` (tool output).
+`F11` opens the checks pane and `F12` the processes pane in the same inspector.
+`Up`/`Down` move their own cursors, `PageUp`/`PageDown` scroll the selected
+detail, `F9` puts the selected check in the draft, and `Ctrl+X` stops only the
+selected background process.
+
+The classic layout is the default: the workspace changes nothing until `F5` or
+`/workspace` asks for it, and the composer, its chords and `Ctrl+E` keep their
+meaning in both layouts.
 
 ## Connect a provider
 
@@ -257,36 +284,54 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/auto` | Switch to Auto approval mode without restarting. |
 | `/clear` | Start a fresh session and empty the view. |
 | `/compact` | Fold older rows out of the view; the session store keeps them. |
-| `/connect` | Add a provider: pick one, paste its key, name a model. The key lands in `credentials.toml`, the model in `config.toml`. |
+| `/connect` | Add a provider: pick one, paste its key, name a model. The key lands in `credentials.toml`, the model in `config.toml`. `/auth` is an alias. |
 | `/context` | Show the conversation's size and the session's token total. |
+| `/context-doctor` | Split the next request's tokens into system, tools and messages. |
+| `/copy` | Copy the latest answer to the terminal clipboard. |
+| `/cost` | Show the session's token totals. `/tokens` is an alias. |
+| `/debug` | Show the screen's draw timings and event counts. |
 | `/diff` | Show the working tree's staged, unstaged and untracked changes; `/diff staged`, `/diff unstaged`, `/diff untracked` narrow it. |
+| `/docs` | Print where the documentation lives. |
+| `/editor` | Compose the prompt in `$VISUAL`, then `$EDITOR`. |
 | `/export` | Write the session to `niki-<id>.md` in the workspace, or to a path you give. |
+| `/review` | Preview a local review summary — selected change, each check's real outcome and freshness, and the approval still waiting — or write it with `/review review.md`. It carries no conversation text, redacts the home path and credential-looking values, stays inside the workspace and never replaces a file. |
+| `/feedback` | Print where to file an issue. |
 | `/fork` | Copy a saved session — this one by default — and open the copy, so an experiment does not write over the conversation it came from. |
 | `/help` | This list. `/keys` is an alias. |
 | `/init` | Write a starter `AGENTS.md` when the workspace has none. |
 | `/image` | Attach an image by path; with no argument, list the images already attached. `/img` is an alias. |
 | `/manual` | Switch to Manual approval mode without restarting. |
+| `/mcp` | List the configured MCP servers and their state. |
 | `/model` | Choose a model, or name one with `/model provider:model`. |
 | `/new` | Start a fresh session; the same reset `/clear` performs, under the name people reach for. |
+| `/preview` | Read a local page's structure — title, headings, controls and console errors — in a headless browser. `/preview shot <url> [--selector <css>]` takes a PNG; `/preview attach` puts the outline in the draft, `/preview attach-image` adds the PNG, and `/preview compare` reads the newest two shots as identical, differ or unmatched. With no argument, report the last result. Nothing starts until this command runs. |
 | `/ps` | List the background shell commands this session started: id, state, how long it has run and the command line. |
 | `/quit` | Leave the app. `/exit` is an alias. |
 | `/recap` | Summarise the conversation so far in a few sentences, written by the model. It is one notice row; nothing is added to the conversation. |
 | `/rename` | Name the current session; with no argument, report the current name. |
 | `/resume` | List saved sessions, or resume one by id or one-based index. |
+| `/settings` | Change the `[ui]` settings: theme, motion, glyphs and the effects. |
 | `/skills` | List the skills discovery found. |
+| `/status` | Show the running session's model, mode, paths and counts. |
 | `/stop` | Ask one background process to end: `/stop 2` for the id `/ps` printed. A process that already finished says so. |
 | `/theme` | Choose a palette, or cycle to the next one. |
 | `/threads` | Browse saved sessions and resume the one you choose. |
 | `/tools` | List the registered tools. |
+| `/tour` | Walk through the workspace layout and the review keys in five steps. |
+| `/update` | Install the newest release over this binary. |
 | `/version` | Show the version. |
+| `/whats-new` | Show what this release added, in one screen. |
+| `/workspace` | Open or close the workspace layout: sessions, conversation and inspector. |
 | `/yolo` | Switch to YOLO approval mode without restarting. |
 
 `/compact` asks the model to fold older turns into a summary, then keeps the
 newest rows in the view. The session store keeps the original rows, so a
 `/resume` shows the uncompressed record.
 
-`/resume` redraws the selected session on screen. This build does not replay
-the resumed session into the model's context.
+`/resume` redraws the selected session and seeds the model with its stored
+prompts and answers, so the next turn continues where the last one stopped.
+Tool rows stay in the store: a stored row carries no tool-call id, so replaying
+one would send the model a result it cannot answer.
 
 A turn can start a shell command with `background: true` on the `shell` tool.
 The turn returns at once with the process id, and the command keeps running

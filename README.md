@@ -59,7 +59,7 @@ what a long session actually costs you: attention, trust, and startup time.
 | **The gate is the product** | Every gated action arrives as a card that names the command or the absolute path, says whether it resolves inside the workspace, offers *allow once / allow for this session / refuse*, and keeps the conversation on screen behind it. |
 | **One binary, no runtime** | The turn loop, providers, tools, policy, sessions, MCP, and UI compile into a single executable. The release archive is about 5 MiB and needs nothing else installed. |
 | **Open providers, no proxy** | Eleven providers are built in — Anthropic, OpenAI, Gemini, Groq, OpenRouter, Together, DeepSeek, NVIDIA, Mistral, xAI, Ollama — plus any OpenAI-compatible endpoint by config. `/connect` picks one, stores the key, and switches the session without leaving the terminal. You pay your provider directly; there is no billing layer in between. |
-| **Local by conviction** | Sessions, skills, credentials, and the trust store live in `~/.niki`. No account, no cloud sync, no update check, no remote config. |
+| **Local by conviction** | Sessions, skills, credentials, and the trust store live in `~/.niki`. No account, no cloud sync, no automatic update check, no remote config. |
 | **Starts in milliseconds** | `niki --version` returns in 1.8 ms on a Ryzen 7 4800H (mean of 20 runs after 5 warm-ups); there is no interpreter to boot and no import graph to warm. |
 | **Quiet by default** | An idle session draws a welcome block and one composer rule, not a box. Tool output collapses to a row you can open. |
 | **Delegation with a budget** | The `task` tool gives one child agent a fresh history, a fixed step budget, and no way to spawn further children. |
@@ -87,9 +87,10 @@ release's `SHA256SUMS`, and places one executable under `~/.local/niki`
 you pass `NIKI_SHELL=1`. To remove Niki, delete `~/.local/niki` and `~/.niki`.
 
 Every archive, its size, its checksum, and the one-line verification command are
-on the [download page](https://niki-site.vercel.app/download). Linux, WSL, and
-macOS are exercised by the release workflow; the Windows archive is built by CI
-but has not been executed on Windows, and the
+on the [download page](https://niki-site.vercel.app/download). The release
+workflow installs and starts all four archives and runs one headless turn from
+the Linux and macOS arm64 binaries; Windows and macOS Intel are started
+(`--version`) but have not run a full turn in CI. The
 [beta page](https://niki-docs.vercel.app/beta) tracks platform support.
 
 Requires a 64-bit Linux, macOS (Apple silicon or Intel), or Windows machine.

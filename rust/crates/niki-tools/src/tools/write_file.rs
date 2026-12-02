@@ -2,7 +2,7 @@ use std::fs;
 
 use serde_json::{Value, json};
 
-use crate::{Tool, ToolContext, ToolError, ToolOutput, args, io_error};
+use crate::{FileMutation, Tool, ToolContext, ToolError, ToolOutput, args, io_error};
 
 /// Write a text file, creating parent directories as needed.
 pub struct WriteFile;
@@ -50,8 +50,12 @@ impl Tool for WriteFile {
         if let Some(parent) = resolved.parent() {
             fs::create_dir_all(parent).map_err(|source| io_error(parent, source))?;
         }
+        // Read before writing: the digest is what a later restore compares
+        // against, and the bytes are gone once the write lands.
+        let before = fs::read(&resolved).ok();
         fs::write(&resolved, content).map_err(|source| io_error(&resolved, source))?;
 
-        Ok(ToolOutput::new(format!("Updated file {path}")))
+        let mutation = FileMutation::new(&resolved, before.as_deref(), Some(content.as_bytes()));
+        Ok(ToolOutput::new(format!("Updated file {path}")).with_mutations(vec![mutation]))
     }
 }

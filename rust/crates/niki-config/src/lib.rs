@@ -5,12 +5,14 @@
 //! model, `[ui]` for the theme, the motion preference and the per-effect
 //! switches, `[mcp_servers.<name>]` for MCP servers, and `[notify]` for the
 //! program run when a turn ends. Unknown keys are
-//! ignored, so a file written for a newer release still loads. This crate only
-//! reads `config.toml`; the binary does not write it. [`instructions`] is the
-//! one part that writes a file, and only when `/init` asks it to.
+//! ignored, so a file written for a newer release still loads. [`edit`] makes
+//! the small comment-preserving changes the app and `/connect` need, and
+//! [`write`] commits one to disk atomically, refusing to overwrite a file that
+//! changed since it was read.
 //!
-//! [`trust`] holds the persisted workspace trust decisions that gate project
-//! skills, hooks and instruction files.
+//! [`instructions`] writes a workspace `AGENTS.md` when `/init` asks it to,
+//! and [`trust`] holds the persisted workspace trust decisions that gate
+//! project skills, hooks and instruction files.
 
 #![forbid(unsafe_code)]
 
@@ -29,6 +31,7 @@ pub mod credentials;
 pub mod edit;
 pub mod instructions;
 pub mod trust;
+pub mod write;
 
 /// The providers the product ships, in picker order.
 ///
@@ -231,6 +234,8 @@ pub struct Config {
     pub theme: Option<String>,
     /// `[ui].motion`: `full` or `reduced`.
     pub motion: Option<String>,
+    /// `[ui].glyphs`: `unicode` or `ascii`.
+    pub glyphs: Option<String>,
     /// `[ui].welcome`, `.progress`, `.shimmer` and `.title`.
     pub effects: Effects,
     /// MCP servers, keyed by the table name after `mcp_servers.`.
@@ -249,6 +254,12 @@ pub struct Config {
     /// Filled by [`Config::load`] from the file beside the configuration; an
     /// in-memory config built from text has none.
     pub credentials: BTreeMap<String, String>,
+    /// `[execution].profile`: which boundary a shell command runs inside.
+    ///
+    /// Defaults to [`niki_exec::Profile::Host`]. `restricted` is validated here
+    /// and enforced by the tool that builds the command; a host without the
+    /// sandbox program refuses the command rather than running it unprotected.
+    pub execution: niki_exec::Profile,
 }
 
 /// The per-effect switches under `[ui]`, each absent meaning on.
@@ -415,6 +426,12 @@ pub enum ConfigError {
         /// What the entry needs or got wrong.
         message: String,
     },
+    /// `[execution].profile` names a boundary this build does not have.
+    #[error("config.toml: [execution].profile: {message}")]
+    Execution {
+        /// What is wrong and which values are accepted.
+        message: String,
+    },
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -423,10 +440,18 @@ struct RawConfig {
     providers: BTreeMap<String, Provider>,
     models: RawModels,
     ui: RawUi,
+    execution: RawExecution,
     mcp_servers: BTreeMap<String, toml::Value>,
     notify: Notify,
     status_line: StatusLine,
     keys: BTreeMap<String, String>,
+}
+
+/// The `[execution]` block, before validation.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawExecution {
+    profile: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -441,6 +466,7 @@ struct RawModels {
 struct RawUi {
     theme: Option<String>,
     motion: Option<String>,
+    glyphs: Option<String>,
     welcome: Option<bool>,
     progress: Option<bool>,
     shimmer: Option<bool>,
@@ -622,6 +648,7 @@ fn normalize_kind(kind: &str) -> String {
 
 impl RawConfig {
     fn into_config(self) -> Result<Config, ConfigError> {
+        let execution = execution_profile(self.execution.profile.as_deref())?;
         let mut providers = self.models.providers;
         // The README documents `[providers.<name>]`; the reader also accepts
         // `[models.providers.<name>]`. A name present in both resolves to the
@@ -648,6 +675,7 @@ impl RawConfig {
             default_model: self.models.default,
             theme: self.ui.theme,
             motion: self.ui.motion,
+            glyphs: self.ui.glyphs,
             effects: Effects {
                 welcome: self.ui.welcome,
                 progress: self.ui.progress,
@@ -659,7 +687,23 @@ impl RawConfig {
             status_line: self.status_line,
             keys: self.keys,
             credentials: BTreeMap::new(),
+            execution,
         })
+    }
+}
+
+/// Read `[execution].profile`; an unrecognised value is an error, not a silent
+/// downgrade of a profile someone asked for.
+fn execution_profile(value: Option<&str>) -> Result<niki_exec::Profile, ConfigError> {
+    match value.map(str::trim) {
+        None | Some("") => Ok(niki_exec::Profile::Host),
+        Some(value) => match value.to_ascii_lowercase().as_str() {
+            "host" => Ok(niki_exec::Profile::Host),
+            "restricted" | "sandbox" | "sandboxed" => Ok(niki_exec::Profile::Restricted),
+            _ => Err(ConfigError::Execution {
+                message: format!("unknown profile `{value}`; use \"host\" or \"restricted\""),
+            }),
+        },
     }
 }
 
@@ -770,6 +814,7 @@ anything = "goes"
         let config =
             Config::from_str("[ui]\nmotion = \"reduced\"\nwelcome = false\nshimmer = false\n")?;
         assert_eq!(config.motion.as_deref(), Some("reduced"));
+        assert_eq!(config.glyphs, None);
         assert_eq!(
             config.effects,
             Effects {
@@ -783,6 +828,36 @@ anything = "goes"
         let plain = Config::from_str("[ui]\ntheme = \"mono\"\n")?;
         assert_eq!(plain.motion, None);
         assert_eq!(plain.effects, Effects::default());
+        Ok(())
+    }
+
+    #[test]
+    fn every_ui_setting_written_by_the_app_reads_back() -> Result<(), ConfigError> {
+        let mut text = String::new();
+        for (key, value) in [
+            ("theme", "\"mono\""),
+            ("motion", "\"reduced\""),
+            ("glyphs", "\"ascii\""),
+            ("welcome", "false"),
+            ("progress", "false"),
+            ("shimmer", "false"),
+            ("title", "false"),
+        ] {
+            text = crate::edit::set_ui(&text, key, value);
+        }
+        let config = Config::from_str(&text)?;
+        assert_eq!(config.theme.as_deref(), Some("mono"));
+        assert_eq!(config.motion.as_deref(), Some("reduced"));
+        assert_eq!(config.glyphs.as_deref(), Some("ascii"));
+        assert_eq!(
+            config.effects,
+            Effects {
+                welcome: Some(false),
+                progress: Some(false),
+                shimmer: Some(false),
+                title: Some(false),
+            }
+        );
         Ok(())
     }
 
@@ -1215,6 +1290,25 @@ models = ["claude-custom"]
             assert!(output.contains("api_key_env_set: true"));
             assert!(!output.contains(&path));
         }
+    }
+
+    #[test]
+    fn the_execution_profile_is_read_and_a_typo_is_refused() -> Result<(), ConfigError> {
+        assert_eq!(Config::from_str("")?.execution, niki_exec::Profile::Host);
+        assert_eq!(
+            Config::from_str("[execution]\nprofile = \"restricted\"\n")?.execution,
+            niki_exec::Profile::Restricted
+        );
+        // The same words the shell builder accepts, through the usual path.
+        assert_eq!(
+            Config::from_str("[execution]\nprofile = \" Sandbox \"\n")?.execution,
+            niki_exec::Profile::Restricted
+        );
+        let error = Config::from_str("[execution]\nprofile = \"restrictd\"\n")
+            .expect_err("an unknown profile is not a silent host run");
+        assert!(error.to_string().contains("[execution].profile"), "{error}");
+        assert!(error.to_string().contains("restrictd"), "{error}");
+        Ok(())
     }
 
     #[test]

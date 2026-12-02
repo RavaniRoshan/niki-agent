@@ -2,7 +2,7 @@ use std::fs;
 
 use serde_json::{Value, json};
 
-use crate::{Tool, ToolContext, ToolError, ToolOutput, args, io_error};
+use crate::{FileMutation, Tool, ToolContext, ToolError, ToolOutput, args, io_error};
 
 /// Replace an exact substring in a file.
 pub struct EditFile;
@@ -93,11 +93,17 @@ impl Tool for EditFile {
         } else {
             original.replacen(old, new, 1)
         };
-        fs::write(&resolved, updated).map_err(|source| io_error(&resolved, source))?;
+        fs::write(&resolved, &updated).map_err(|source| io_error(&resolved, source))?;
 
+        let mutation = FileMutation::new(
+            &resolved,
+            Some(original.as_bytes()),
+            Some(updated.as_bytes()),
+        );
         Ok(ToolOutput::new(format!(
             "edited {relative}: {count} replacement{}",
             if count == 1 { "" } else { "s" }
-        )))
+        ))
+        .with_mutations(vec![mutation]))
     }
 }

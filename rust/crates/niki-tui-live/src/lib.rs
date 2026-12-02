@@ -12,6 +12,8 @@
 
 mod app;
 pub mod attach;
+pub mod change;
+pub mod checks;
 pub mod clipboard;
 mod completion;
 mod composer;
@@ -20,6 +22,7 @@ pub mod diff_source;
 mod editor;
 mod history;
 mod motion;
+pub mod review;
 mod run;
 mod scroll;
 mod status;
@@ -29,8 +32,11 @@ mod transcript_overlay;
 mod ui;
 mod usage;
 mod worker;
+mod workspace;
 
 pub use app::{App, Command, McpServerInfo, SessionInfo, WHEEL_LINES};
+pub use change::{Anchor, ChangeEntry, ChangeHunk, ChangeSet, EditRecord, Owner, Scope};
+pub use checks::{CheckExit, CheckRecord};
 pub use completion::{Completion, MAX_COMPLETIONS};
 pub use composer::Composer;
 pub use history::History;
@@ -46,3 +52,4 @@ pub use transcript_overlay::TranscriptOverlay;
 pub use ui::{PLACEHOLDER, draw};
 pub use usage::CommandUsage;
 pub use worker::{SessionParts, WorkerEvent, WorkerHandle};
+pub use workspace::{Band, Pane, RailEntry, WorkspaceState};

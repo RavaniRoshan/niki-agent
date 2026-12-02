@@ -20,6 +20,14 @@ impl Scroll {
         self.offset = 0;
     }
 
+    /// Put back an offset a person had before switching sessions.
+    ///
+    /// The next draw clamps it through [`Scroll::start`], so an offset saved
+    /// against a longer transcript lands at the top rather than past it.
+    pub fn restore(&mut self, offset: usize) {
+        self.offset = offset;
+    }
+
     /// Scroll back by `lines`.
     pub fn up(&mut self, lines: usize) {
         self.offset = self.offset.saturating_add(lines);

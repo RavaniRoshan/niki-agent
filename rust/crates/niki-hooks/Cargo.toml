@@ -9,6 +9,7 @@ description = "Lifecycle hooks for the Niki agent: PreToolUse, PostToolUse and U
 
 [dependencies]
 niki-config = { path = "../niki-config" }
+niki-exec = { path = "../niki-exec" }
 regex.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

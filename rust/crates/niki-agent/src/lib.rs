@@ -48,6 +48,7 @@ mod cancel;
 mod context;
 mod error;
 mod event;
+pub mod history;
 mod steering;
 mod turn;
 
@@ -58,6 +59,7 @@ pub use context::{
 };
 pub use error::AgentError;
 pub use event::{AgentEvent, RunOutcome};
+pub use history::ReplayReport;
 pub use niki_policy::{AllowList, Decision, Mode, WriteAccess};
 pub use niki_provider::{Message, Provider, Role, StopReason, Usage};
 pub use steering::Steering;

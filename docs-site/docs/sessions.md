@@ -25,7 +25,7 @@ Two tables carry what you see and resume:
 | Table | Row |
 | --- | --- |
 | `sessions` | `id`, `created_at`, `title`, `cwd` |
-| `messages` | autoincrement `id`, `session_id`, `role`, `content`, `created_at` |
+| `messages` | autoincrement `id`, `session_id`, `role`, `content`, `images`, `created_at` |
 
 Timestamps are Unix seconds. Message order is the autoincrement `id`, so a
 transcript replays in the order it was written. A session id is opaque: 32 hex
@@ -113,8 +113,10 @@ store that lists nothing prints `no sessions are saved yet`.
 Without an argument, `/resume` lists the newest 20 sessions and prints their
 indices. With one, it accepts an index or the beginning of an id, rebuilds the
 saved transcript into the view and makes that session the one the app writes
-into. In this build the redrawn transcript is the view's only: the resumed
-session is not replayed into the model's context.
+into. The stored `user` and `assistant` rows are also handed to the model, so
+the next turn continues with the earlier prompts, answers and attached images;
+tool rows stay in the store because they carry no tool-call id. If an attached
+image is no longer on disk, the app says how many were skipped.
 
 ```text
 /resume
@@ -134,7 +136,9 @@ reference](/keyboard) covers the `/threads` keys.
 `/fork` copies a session and opens the copy. With no argument it copies the
 session you are in; `/fork <id>` copies a saved one by id, id prefix or the
 index `/resume` prints. The original is left untouched, so an experiment can
-run without writing over the conversation it came from.
+run without writing over the conversation it came from. A copied session keeps
+every message and every image reference; an image both sessions share is stored
+once on disk.
 
 ```text
 /fork

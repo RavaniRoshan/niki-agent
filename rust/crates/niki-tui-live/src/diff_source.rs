@@ -75,6 +75,9 @@ pub struct FileChange {
     pub additions: usize,
     /// Lines the file lost.
     pub deletions: usize,
+    /// The parsed diff, when the file has one. The rendered lines are what the
+    /// transcript paints; this is what the change inspector anchors hunks in.
+    pub diff: Option<FileDiff>,
 }
 
 /// One section of the working tree, capped for display.
@@ -240,6 +243,104 @@ fn collect_with(
     Ok(views)
 }
 
+/// Every path under `root` that git tracks or would track, sorted.
+///
+/// `.gitignore` applies through `--exclude-standard`, so an ignored build
+/// directory does not fill the list. A directory that is not a work tree is an
+/// error like it is for `/diff`: the inspector then says so instead of
+/// pretending the tree is empty.
+///
+/// # Errors
+///
+/// Returns [`DiffError`] when git is missing, `root` is not a work tree, or the
+/// listing fails.
+pub fn list_files(root: &Path) -> Result<Vec<String>, DiffError> {
+    ensure_repository("git", root)?;
+    let output = git(
+        "git",
+        root,
+        &[
+            "-c",
+            "core.quotepath=false",
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ],
+    )?;
+    if !output.status.success() {
+        return Err(DiffError::GitFailed {
+            command: "ls-files",
+            message: one_line(&String::from_utf8_lossy(&output.stderr)),
+        });
+    }
+    let listing = String::from_utf8_lossy(&output.stdout);
+    let mut paths: Vec<String> = listing
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect();
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// One named file's change: unstaged first, then staged, then untracked.
+///
+/// A tracked file with neither change gets a note rather than an empty diff,
+/// so an expanded entry explains itself. The path is bound as an argument and
+/// never goes through a shell.
+///
+/// # Errors
+///
+/// Returns [`DiffError`] when git is missing, `root` is not a work tree, or a
+/// git command fails.
+pub fn collect_path(
+    root: &Path,
+    path: &str,
+    width: usize,
+    theme: &DiffTheme,
+) -> Result<FileChange, DiffError> {
+    ensure_repository("git", root)?;
+    for cached in [false, true] {
+        let mut arguments = vec!["-c", "core.quotepath=false", "diff"];
+        if cached {
+            arguments.push("--cached");
+        }
+        arguments.extend([
+            "--relative",
+            "--no-color",
+            "-U3",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--",
+            path,
+        ]);
+        let output = git("git", root, &arguments)?;
+        if !output.status.success() {
+            return Err(DiffError::GitFailed {
+                command: "diff",
+                message: one_line(&String::from_utf8_lossy(&output.stderr)),
+            });
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        if !text.trim().is_empty() {
+            return Ok(file_change(&text, width, theme));
+        }
+    }
+    let tracked = git("git", root, &["ls-files", "--error-unmatch", "--", path])?;
+    if tracked.status.success() {
+        return Ok(note(path, "no changes in this file"));
+    }
+    if !root.join(path).exists() {
+        return Ok(note(path, "not in the working tree"));
+    }
+    Ok(untracked_file(root, path, width, theme))
+}
+
 /// Run git with the path bound as an argument, never through a shell.
 fn git(program: &str, root: &Path, arguments: &[&str]) -> Result<std::process::Output, DiffError> {
     Command::new(program)
@@ -335,6 +436,7 @@ fn file_change(chunk: &str, width: usize, theme: &DiffTheme) -> FileChange {
                 note: None,
                 additions,
                 deletions,
+                diff: Some(diff),
             }
         }
         None => FileChange {
@@ -343,6 +445,7 @@ fn file_change(chunk: &str, width: usize, theme: &DiffTheme) -> FileChange {
             note: Some(note_for(chunk)),
             additions: 0,
             deletions: 0,
+            diff: None,
         },
     }
 }
@@ -496,6 +599,7 @@ fn untracked_file(root: &Path, path: &str, width: usize, theme: &DiffTheme) -> F
         note: None,
         additions: lines.len(),
         deletions: 0,
+        diff: Some(diff),
     }
 }
 
@@ -506,6 +610,7 @@ fn note(path: &str, note: impl Into<String>) -> FileChange {
         note: Some(note.into()),
         additions: 0,
         deletions: 0,
+        diff: None,
     }
 }
 
@@ -840,5 +945,96 @@ index 1111111..2222222 100644
             Some(DiffSection::Unstaged)
         );
         assert_eq!(DiffSection::from_argument("all"), None);
+    }
+
+    #[test]
+    fn the_file_list_names_tracked_and_untracked_files_and_respects_ignore() {
+        let temp = temp_repo();
+        let root = temp.path();
+        std::fs::write(root.join("tracked.txt"), "base\n").expect("write");
+        run_git(root, &["add", "tracked.txt"]);
+        run_git(root, &["commit", "-qm", "base"]);
+        std::fs::write(root.join("untracked.txt"), "new\n").expect("write");
+        std::fs::write(root.join(".gitignore"), "target/\n").expect("write");
+        std::fs::create_dir(root.join("target")).expect("mkdir");
+        std::fs::write(root.join("target/ignored.txt"), "x\n").expect("write");
+
+        let paths = list_files(root).expect("list");
+        assert_eq!(paths, [".gitignore", "tracked.txt", "untracked.txt"]);
+    }
+
+    #[test]
+    fn an_expanded_path_reads_an_untracked_file_and_notes_a_clean_one() {
+        let temp = temp_repo();
+        let root = temp.path();
+        std::fs::write(root.join("clean.txt"), "base\n").expect("write");
+        run_git(root, &["add", "clean.txt"]);
+        run_git(root, &["commit", "-qm", "base"]);
+        std::fs::write(root.join("new.txt"), "first\nsecond\n").expect("write");
+        std::fs::write(root.join("clean.txt"), "changed\n").expect("write");
+
+        let clean =
+            collect_path(root, "new.txt", RENDER_WIDTH, &DiffTheme::default()).expect("untracked");
+        assert_eq!(clean.path, "new.txt");
+        assert_eq!((clean.additions, clean.deletions), (2, 0));
+        assert!(clean.diff.is_some());
+
+        let changed =
+            collect_path(root, "clean.txt", RENDER_WIDTH, &DiffTheme::default()).expect("modified");
+        assert_eq!((changed.additions, changed.deletions), (1, 1));
+
+        run_git(root, &["add", "clean.txt"]);
+        let staged =
+            collect_path(root, "clean.txt", RENDER_WIDTH, &DiffTheme::default()).expect("staged");
+        assert_eq!((staged.additions, staged.deletions), (1, 1));
+        run_git(root, &["commit", "-qm", "change"]);
+        let clean =
+            collect_path(root, "clean.txt", RENDER_WIDTH, &DiffTheme::default()).expect("clean");
+        assert_eq!(clean.note.as_deref(), Some("no changes in this file"));
+        assert!(clean.diff.is_none());
+    }
+
+    #[test]
+    fn the_file_list_outside_a_repository_is_an_error() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let error = list_files(temp.path()).expect_err("no repository");
+        assert!(matches!(error, DiffError::NotARepository { .. }), "{error}");
+    }
+
+    #[test]
+    fn an_expanded_deletion_keeps_the_path_and_counts_the_lines() {
+        let temp = temp_repo();
+        let root = temp.path();
+        std::fs::write(root.join("gone.txt"), "one\ntwo\n").expect("write");
+        run_git(root, &["add", "gone.txt"]);
+        run_git(root, &["commit", "-qm", "base"]);
+        std::fs::remove_file(root.join("gone.txt")).expect("remove");
+
+        let file =
+            collect_path(root, "gone.txt", RENDER_WIDTH, &DiffTheme::default()).expect("deleted");
+        assert_eq!(file.path, "gone.txt");
+        assert_eq!((file.additions, file.deletions), (0, 2));
+        assert!(file.diff.is_some());
+    }
+
+    #[test]
+    fn an_expanded_rename_shows_the_new_path_as_added() {
+        let temp = temp_repo();
+        let root = temp.path();
+        std::fs::write(root.join("a.txt"), "same\n").expect("write");
+        run_git(root, &["add", "a.txt"]);
+        run_git(root, &["commit", "-qm", "base"]);
+        run_git(root, &["mv", "a.txt", "b.txt"]);
+
+        // The expansion binds one path, so git compares that path with `HEAD`:
+        // the rename is a deletion of `a.txt` in the list and an addition of
+        // `b.txt` here, not a rename record that would name both.
+        let file =
+            collect_path(root, "b.txt", RENDER_WIDTH, &DiffTheme::default()).expect("renamed");
+        assert_eq!(file.path, "b.txt");
+        assert_eq!((file.additions, file.deletions), (1, 0));
+        assert!(file.diff.is_some());
+        let paths = list_files(root).expect("list");
+        assert_eq!(paths, ["b.txt"], "the index already tracks the new name");
     }
 }

@@ -51,10 +51,14 @@ pub enum SlashCommand {
     Archive(Option<String>),
     /// Write the current session as Markdown, or to the path named.
     Export(Option<String>),
+    /// Preview a local review summary, or write it to the path named.
+    Review(Option<String>),
     /// Name the current session, or show its title.
     Rename(Option<String>),
     /// Attach an image by path, or list the ones already attached.
     Image(Option<String>),
+    /// Read a local page in a headless browser, take a PNG, or attach a result.
+    Preview(Option<String>),
     /// List background shell work a turn started.
     Ps,
     /// End one background process by the id `/ps` shows.
@@ -87,6 +91,12 @@ pub enum SlashCommand {
     Update,
     /// Show the version line.
     Version,
+    /// Switch to the workspace layout, or back to the classic screen.
+    Workspace,
+    /// Walk through the workspace layout and its review keys.
+    Tour,
+    /// Summarise what this release added.
+    WhatsNew,
 }
 
 /// A command name and what it does, in words for the help overlay.
@@ -190,7 +200,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/image",
         summary: "Attach an image by path, or list the attached ones",
-        aliases: &[],
+        aliases: &["/img"],
     },
     CommandInfo {
         name: "/init",
@@ -218,6 +228,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         aliases: &[],
     },
     CommandInfo {
+        name: "/preview",
+        summary: "Read a local page in a headless browser; shot takes a PNG; attach/attach-image add the result to the draft",
+        aliases: &[],
+    },
+    CommandInfo {
         name: "/ps",
         summary: "List background shell work a turn started",
         aliases: &[],
@@ -240,6 +255,11 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/resume",
         summary: "List saved sessions, or resume one by id or index",
+        aliases: &[],
+    },
+    CommandInfo {
+        name: "/review",
+        summary: "Preview the local review summary, or write it to a path",
         aliases: &[],
     },
     CommandInfo {
@@ -278,6 +298,11 @@ pub const COMMANDS: &[CommandInfo] = &[
         aliases: &[],
     },
     CommandInfo {
+        name: "/tour",
+        summary: "A five-step tour of the workspace layout and the review keys",
+        aliases: &[],
+    },
+    CommandInfo {
         name: "/update",
         summary: "Install the newest release over this binary",
         aliases: &[],
@@ -286,6 +311,16 @@ pub const COMMANDS: &[CommandInfo] = &[
         name: "/version",
         summary: "Show the version",
         aliases: &["/about"],
+    },
+    CommandInfo {
+        name: "/whats-new",
+        summary: "Show what this release added, in one screen",
+        aliases: &[],
+    },
+    CommandInfo {
+        name: "/workspace",
+        summary: "Switch between the classic screen and the workspace layout",
+        aliases: &[],
     },
     CommandInfo {
         name: "/yolo",
@@ -395,8 +430,8 @@ pub fn canonical(word: &str) -> Option<&'static CommandInfo> {
 
 /// Parse one line typed into the composer.
 ///
-/// Only the first word is the command. `/rename` and `/export` take the rest of
-/// the line as their argument, because a title and a path can both hold spaces;
+/// Only the first word is the command. `/rename`, `/export` and `/review` take
+/// the rest of the line as their argument, because a title and a path can both hold spaces;
 /// every other command takes only the second word, and a command that takes no
 /// argument ignores anything after it.
 ///
@@ -433,11 +468,13 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/resume" => SlashCommand::Resume(argument),
         "/fork" => SlashCommand::Fork(argument),
         "/recap" => SlashCommand::Recap,
+        "/preview" => SlashCommand::Preview(remainder(text)),
         "/ps" => SlashCommand::Ps,
         "/stop" => SlashCommand::Stop(argument),
         "/archive" => SlashCommand::Archive(argument),
         "/threads" => SlashCommand::Threads,
         "/export" => SlashCommand::Export(remainder(text)),
+        "/review" => SlashCommand::Review(remainder(text)),
         "/rename" => SlashCommand::Rename(remainder(text)),
         "/image" | "/img" => SlashCommand::Image(remainder(text)),
         "/tokens" => SlashCommand::Cost,
@@ -448,6 +485,9 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/status" => SlashCommand::Status,
         "/init" => SlashCommand::Init,
         "/version" | "/about" => SlashCommand::Version,
+        "/workspace" => SlashCommand::Workspace,
+        "/tour" => SlashCommand::Tour,
+        "/whats-new" => SlashCommand::WhatsNew,
         other => {
             return Err(UnknownCommand {
                 name: other.to_owned(),
@@ -488,6 +528,7 @@ mod tests {
             (SlashCommand::Docs, "/docs"),
             (SlashCommand::Feedback, "/feedback"),
             (SlashCommand::Export(None), "/export"),
+            (SlashCommand::Review(None), "/review"),
             (SlashCommand::Fork(None), "/fork"),
             (SlashCommand::Help, "/help"),
             (SlashCommand::Init, "/init"),
@@ -495,6 +536,7 @@ mod tests {
             (SlashCommand::Mcp, "/mcp"),
             (SlashCommand::Model(None), "/model"),
             (SlashCommand::New, "/new"),
+            (SlashCommand::Preview(None), "/preview"),
             (SlashCommand::Quit, "/quit"),
             (SlashCommand::Recap, "/recap"),
             (SlashCommand::Rename(None), "/rename"),
@@ -509,6 +551,9 @@ mod tests {
             (SlashCommand::Status, "/status"),
             (SlashCommand::Init, "/init"),
             (SlashCommand::Version, "/version"),
+            (SlashCommand::Workspace, "/workspace"),
+            (SlashCommand::Tour, "/tour"),
+            (SlashCommand::WhatsNew, "/whats-new"),
             (SlashCommand::Mode(Mode::Yolo), "/yolo"),
         ];
         for (expected, name) in commands {
@@ -544,7 +589,7 @@ mod tests {
     #[test]
     fn the_command_list_and_the_parser_agree() {
         let listed: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(listed.len(), 38);
+        assert_eq!(listed.len(), 43);
         for (index, info) in COMMANDS.iter().enumerate() {
             assert!(parse(info.name).is_ok(), "{} does not parse", info.name);
             assert!(!info.summary.is_empty(), "{} has no summary", info.name);
@@ -600,6 +645,11 @@ mod tests {
             Ok(SlashCommand::Rename(Some("plan the port".to_owned())))
         );
         assert_eq!(parse("/export"), Ok(SlashCommand::Export(None)));
+        assert_eq!(parse("/review"), Ok(SlashCommand::Review(None)));
+        assert_eq!(
+            parse("/review notes/review.md"),
+            Ok(SlashCommand::Review(Some("notes/review.md".to_owned())))
+        );
         assert_eq!(
             parse("/export notes/today.md"),
             Ok(SlashCommand::Export(Some("notes/today.md".to_owned())))

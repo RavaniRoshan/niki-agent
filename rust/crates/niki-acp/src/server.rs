@@ -16,8 +16,8 @@ use futures_util::future::BoxFuture;
 use niki_agent::{
     Agent, Approval, ApprovalRequest, Approver, CancelHandle, Mode, RunOutcome, StopReason,
 };
-use niki_provider::Image;
-use niki_session::{Message, SessionStore};
+use niki_provider::{Image, Message};
+use niki_session::{Message as StoredMessage, SessionStore};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -38,6 +38,11 @@ pub struct SessionSeed {
     pub cancel: CancelHandle,
     /// Asks the editor for permission, and waits for its answer.
     pub approver: Approver,
+    /// The model-visible conversation a loaded session continues.
+    ///
+    /// Empty for a new session. A load rebuilds it from the store so the next
+    /// request carries the same prompts and answers the client replayed.
+    pub history: Vec<Message>,
 }
 
 /// Builds the agent for one session.
@@ -197,7 +202,7 @@ impl Server {
             "protocolVersion": params.protocol_version,
             "agentCapabilities": {
                 "loadSession": self.store.is_some(),
-                "promptCapabilities": { "image": false, "audio": false },
+                "promptCapabilities": { "image": true, "audio": false },
             },
             "agentInfo": {
                 "name": "niki",
@@ -302,6 +307,26 @@ impl Server {
             }
         };
         self.replay(&session, &rows);
+        // Drop any live agent and hand the next request the same conversation
+        // the editor just replayed, rebuilt from the store the same way the
+        // screen and headless surfaces do.
+        let media = store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .media_dir();
+        let (history, report) = niki_agent::history::from_stored(&rows, media.as_deref());
+        if !report.is_complete() {
+            eprintln!(
+                "niki: warning: the loaded session lacks {} image(s) and {} tool row(s); \
+                 only prompts and answers will replay to the model",
+                report.missing_images, report.skipped_tool_rows
+            );
+        }
+        {
+            let mut inner = session.inner.lock().await;
+            inner.agent = None;
+            inner.history = history;
+        }
         let mode = session.mode().await;
         Ok(json!({
             "modes": protocol::modes_state(mode),
@@ -344,21 +369,34 @@ impl Server {
                     Arc::clone(&session.control),
                     session.id.clone(),
                 ),
+                history: inner.history.clone(),
             };
             let agent = (self.factory)(seed).map_err(RpcError::internal)?;
             inner.agent = Some(agent);
         }
-        let Some(agent) = inner.agent.as_mut() else {
-            return Err(RpcError::internal("the session agent was not built"));
-        };
 
         session.control.cancel.reset();
-        self.append(session, "user", text);
+        self.append_with_images(session, "user", text, &images);
         let mut emitter = Emitter::new(session, self.connection.clone(), self.store.clone());
-        let outcome = agent
-            .run_with_images(text, images, &mut |event| emitter.on_event(event))
-            .await;
-        emitter.finish();
+        emitter.begin_journal(text, images.len());
+        let (outcome, history) = {
+            let Some(agent) = inner.agent.as_mut() else {
+                return Err(RpcError::internal("the session agent was not built"));
+            };
+            let outcome = agent
+                .run_with_images(text, images, &mut |event| emitter.on_event(event))
+                .await;
+            let reason = match &outcome {
+                Ok(outcome) if matches!(&outcome.stop, StopReason::Other(reason) if reason == "cancelled") => {
+                    "cancelled"
+                }
+                Ok(_) => "end_turn",
+                Err(_) => "error",
+            };
+            emitter.finish(reason);
+            (outcome, agent.history().to_vec())
+        };
+        inner.history = history;
         match outcome {
             Ok(outcome) => Ok(json!({ "stopReason": stop_reason(&outcome) })),
             Err(error) => {
@@ -417,21 +455,28 @@ impl Server {
         self.sessions.lock().await.get(id).cloned()
     }
 
-    fn append(&self, session: &SessionHandle, role: &str, content: &str) {
+    /// Store one row and every image it carried.
+    fn append_with_images(
+        &self,
+        session: &SessionHandle,
+        role: &str,
+        content: &str,
+        images: &[Image],
+    ) {
         let (Some(store), Some(id)) = (&self.store, &session.store_id) else {
             return;
         };
         if let Err(error) = store
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .append(id, role, content)
+            .append_with_images(id, role, content, images)
         {
             eprintln!("niki: warning: the session was not saved: {error}");
         }
     }
 
     /// Replay stored rows as the session updates a client renders.
-    fn replay(&self, session: &SessionHandle, rows: &[Message]) {
+    fn replay(&self, session: &SessionHandle, rows: &[StoredMessage]) {
         let mut pending: VecDeque<Call> = VecDeque::new();
         let mut replay_calls = 0usize;
         for row in rows {

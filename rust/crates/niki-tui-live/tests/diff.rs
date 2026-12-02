@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use niki_policy::Mode;
@@ -43,12 +44,17 @@ fn type_text(app: &mut App, text: &str) {
     }
 }
 
+/// Type a command and wait for the collection it starts.
+///
+/// `/diff` collects on its own thread so it answers during a turn; a test has
+/// no frame loop, so it waits here instead of polling.
 fn run(app: &mut App, line: &str) {
     type_text(app, line);
     assert_eq!(
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
         None
     );
+    app.wait_for_diff(Duration::from_secs(20));
 }
 
 fn texts(app: &App) -> Vec<String> {
@@ -227,19 +233,23 @@ fn a_clean_tree_prints_no_changes_and_nothing_else() {
 }
 
 #[test]
-fn a_turn_in_flight_refuses_the_diff() {
+fn a_turn_in_flight_still_answers_the_diff() {
     let temp = repo();
+    std::fs::write(temp.path().join("hello.txt"), "hello\n").expect("write");
     let mut app = app_at(temp.path());
     app.status.turn = TurnState::Working;
 
-    run(&mut app, "/diff");
+    run(&mut app, "/diff untracked");
 
-    assert!(diff_titles(&app).is_empty());
-    let last = app.transcript.rows().last().expect("a notice");
-    assert!(
-        last.text.contains("/diff waits until the turn finishes"),
-        "{}",
-        last.text
+    assert_eq!(
+        diff_titles(&app),
+        ["hello.txt"],
+        "the result arrived in the turn"
+    );
+    assert_eq!(
+        app.status.turn,
+        TurnState::Working,
+        "collecting must not finish or pause the turn"
     );
 }
 

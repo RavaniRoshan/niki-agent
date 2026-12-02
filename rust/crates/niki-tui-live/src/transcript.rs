@@ -46,6 +46,12 @@ pub struct Row {
 pub struct Transcript {
     rows: Vec<Row>,
     streaming: bool,
+    /// Bumped when rows are removed or replaced wholesale.
+    ///
+    /// Appending a row or growing the streaming row leaves the earlier rows
+    /// untouched, so the layout cache can keep them. `truncate`, `clear` and
+    /// `fold` move or drop rows, which makes every cached position suspect.
+    epoch: u64,
 }
 
 /// A tool result longer than this is shortened: a shell command can print more
@@ -200,6 +206,13 @@ impl Transcript {
         self.streaming
     }
 
+    /// Bumped whenever rows move or leave, so a layout cache keyed on it can
+    /// never reuse a line that belonged to a different row.
+    #[must_use]
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     /// The index of the newest row the person typed.
     #[must_use]
     pub fn last_user(&self) -> Option<usize> {
@@ -217,6 +230,7 @@ impl Transcript {
         let dropped = self.rows.len() - index;
         self.rows.truncate(index);
         self.streaming = false;
+        self.epoch = self.epoch.wrapping_add(1);
         dropped
     }
 
@@ -224,6 +238,7 @@ impl Transcript {
     pub fn clear(&mut self) {
         self.rows.clear();
         self.streaming = false;
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
     /// Keep only the newest `keep` rows and return how many left the view.
@@ -235,6 +250,7 @@ impl Transcript {
         if dropped > 0 {
             self.rows.drain(..dropped);
             self.streaming = false;
+            self.epoch = self.epoch.wrapping_add(1);
         }
         dropped
     }
@@ -409,6 +425,28 @@ mod tests {
             transcript.rows().last().map(|row| row.kind),
             Some(RowKind::SummaryFailed)
         );
+    }
+
+    #[test]
+    fn growing_rows_keep_the_layout_epoch_and_moving_rows_bump_it() {
+        let mut transcript = Transcript::default();
+        let epoch = transcript.epoch();
+        transcript.push_user("first");
+        transcript.push_assistant("answer");
+        transcript.push_assistant(" grows");
+        assert_eq!(
+            transcript.epoch(),
+            epoch,
+            "append and stream leave earlier rows in place"
+        );
+        transcript.truncate(1);
+        assert_ne!(transcript.epoch(), epoch, "truncate moves rows");
+        let after_truncate = transcript.epoch();
+        transcript.fold(0);
+        assert_ne!(transcript.epoch(), after_truncate, "fold drops rows");
+        let after_fold = transcript.epoch();
+        transcript.clear();
+        assert_ne!(transcript.epoch(), after_fold, "clear drops rows");
     }
 
     #[test]
