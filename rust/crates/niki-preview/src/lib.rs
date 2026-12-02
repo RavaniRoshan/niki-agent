@@ -1208,7 +1208,15 @@ mod tests {
         );
         let mut options = Options::new(url.clone());
         options.browser = Some(browser);
+        // Shared runners are much slower than a laptop; the product default
+        // stays at 20 s and this only gives CI room to finish starting a
+        // software-rendered browser.
+        options.timeout = Duration::from_secs(60);
         options.settle = Duration::from_millis(100);
+        // Shared runners are much slower than a laptop; the product default
+        // stays at 20 s and this only gives CI room to finish starting a
+        // software-rendered browser.
+        options.timeout = Duration::from_secs(60);
         let capture = capture(&options).expect("capture");
         assert_eq!(capture.protocol, PROTOCOL_VERSION);
         assert_eq!(capture.title, "Rig");
@@ -1351,6 +1359,10 @@ mod tests {
         let mut options = Options::new(url);
         options.browser = Some(browser);
         options.settle = Duration::from_millis(500);
+        // Shared runners are much slower than a laptop; the product default
+        // stays at 20 s and this only gives CI room to finish starting a
+        // software-rendered browser.
+        options.timeout = Duration::from_secs(60);
         let capture = capture(&options).expect("capture");
         assert_eq!(capture.title, "Late");
         let names: Vec<&str> = capture.controls.iter().map(|c| c.name.as_str()).collect();
