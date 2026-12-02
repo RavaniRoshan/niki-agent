@@ -71,6 +71,8 @@ export const CHANGELOG: ChangelogRelease[] = [
       {
         "title": "Security",
         "items": [
+          "Every release archive carries a signed build-provenance attestation; `gh attestation verify <archive> -R RavaniRoshan/niki-agent` checks it. The release workflow runs the Rust gate at the tagged commit before it builds, and pins every action it uses to a commit.",
+          "CI checks dependency licences, sources and bans with `cargo deny`, reports RustSec advisories, and runs the test suite on macOS and Windows beside Linux.",
           "`web_fetch` reaches public addresses only. Loopback, private, link-local (including cloud metadata), carrier-grade NAT and unique-local addresses are refused, whether named literally, reached through a redirect, or returned by DNS for a public name. Network errors now include their cause.",
           "On Windows, a session or allow-list rule no longer covers a command that `cmd.exe` would chain or expand: an unquoted `&`, `|`, `<`, `>`, `(`, `)` or `^`, any `%` or `!`, or a quote closed after a backslash.",
           "The restricted sandbox starts commands with a cleared environment that keeps only locale, terminal and toolchain variables, so API keys and tokens do not reach them, and it hides credential files under the home directory (`.ssh`, `.gnupg`, `.aws`, `.netrc`, `.git-credentials`, the `gh` and `niki` config and others)."

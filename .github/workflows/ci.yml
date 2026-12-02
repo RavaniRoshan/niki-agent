@@ -1,8 +1,12 @@
 # Niki Agent CI.
 #
 # The product is the Rust workspace in `rust/`: tests, formatting, and clippy
-# at deny-warnings. The aggregate **✅ CI Success** check is what branch
-# protection requires.
+# at deny-warnings on Linux, plus the cargo-deny supply-chain policy. The
+# aggregate **✅ CI Success** check is what branch protection requires.
+#
+# macOS and Windows run the same tests as an advisory job: the release ships
+# both, so a platform break is seen on the pull request that causes it. The job
+# joins the gate once both platforms have run green on `niki-agent`.
 
 name: "🔧 CI"
 
@@ -35,7 +39,7 @@ jobs:
           rustup default stable
 
       - name: "📦 Cache the cargo registry and target dir"
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -61,18 +65,87 @@ jobs:
         working-directory: rust
         run: cargo clippy -j 4 --workspace --all-targets --locked -- -D warnings
 
+  deny:
+    name: "🛡️ cargo deny (${{ matrix.checks }})"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        checks:
+          - advisories
+          - bans licenses sources
+    # A RustSec advisory published today must not block every open pull
+    # request; it is reported here and fixed in its own change. Licences, bans
+    # and sources are this repository's own policy and always block.
+    continue-on-error: ${{ matrix.checks == 'advisories' }}
+    steps:
+      - name: "📋 Checkout Code"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: "🛡️ cargo deny"
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: rust/Cargo.toml
+          command: check ${{ matrix.checks }}
+          arguments: --config rust/deny.toml
+
+  platforms:
+    name: "🧭 ${{ matrix.os }} (advisory)"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - name: "📋 Checkout Code"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: "🦀 Install the Rust toolchain"
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+
+      - name: "📦 Cache the cargo registry and target dir"
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-cargo-
+
+      - name: "🔍 cargo clippy"
+        working-directory: rust
+        run: cargo clippy -j 4 --workspace --all-targets --locked -- -D warnings
+
+      - name: "🧪 cargo test"
+        working-directory: rust
+        env:
+          NIKI_PREVIEW_NO_SANDBOX: "1"
+        run: cargo test -j 4 --workspace --locked --no-fail-fast
+
   ci_success:
     name: "✅ CI Success"
-    needs: [rust]
+    needs: [rust, deny]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: "Aggregate result"
         env:
           RUST_RESULT: ${{ needs.rust.result }}
+          DENY_RESULT: ${{ needs.deny.result }}
         run: |
           if [ "$RUST_RESULT" != "success" ]; then
             echo "rust client finished as '$RUST_RESULT'"
             exit 1
           fi
-          echo "the rust client passed"
+          if [ "$DENY_RESULT" != "success" ]; then
+            echo "cargo deny finished as '$DENY_RESULT'"
+            exit 1
+          fi
+          echo "the rust client and the supply-chain policy passed"

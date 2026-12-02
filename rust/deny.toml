@@ -1,0 +1,44 @@
+# cargo-deny policy for the Niki Agent workspace.
+#
+# CI runs `cargo deny check` from `rust/`: `bans licenses sources` must pass,
+# and `advisories` reports RustSec entries without blocking a merge, so a new
+# advisory against a dependency is seen the day it is published and fixed in
+# its own pull request.
+
+[graph]
+all-features = false
+
+[advisories]
+version = 2
+yanked = "warn"
+
+[licenses]
+version = 2
+# Every licence a locked dependency is offered under, as SPDX identifiers.
+# A dependency whose expression these do not satisfy fails the check, and
+# adding to this list is a reviewed decision.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+    "0BSD",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+# The workspace's own crates depend on each other by path with no version,
+# which cargo-deny counts as a wildcard; registry dependencies all pin one.
+wildcards = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -29,15 +29,16 @@ Reporters are credited in the advisory unless they ask not to be.
 
 | Version | Supported |
 | --- | --- |
-| 2.4.x | Yes |
-| 2.3.x | Security fixes only |
-| 2.2.x | No |
-| < 2.2 | No |
+| 2.10.x | Yes |
+| 2.9.x | Security fixes only |
+| < 2.9 | No |
 
 ## What the agent can do
 
 Niki runs shell commands and reads and writes files with your user's
-permissions. It is not a sandbox by itself.
+permissions. On Linux, the restricted profile adds a kernel boundary around
+shell commands; everywhere else, and in the default profile, the boundary is
+the approval policy below.
 
 - **Manual** asks before every gated action that is not on the shell
   allow-list: a shell command, a write, an edit, a delete, or a mutating MCP
@@ -59,9 +60,22 @@ permissions. It is not a sandbox by itself.
   the editor through `session/request_permission`, and that answer feeds the
   same gate.
 
-For a hard boundary, run Niki inside a container or a dedicated user account,
-keep the shell allow-list narrow, and stay in Manual mode. There is no sandbox
-flag in this build.
+- **The restricted profile** (`--sandbox restricted`, or `profile =
+  "restricted"` under `[execution]`) runs every shell command inside
+  bubblewrap on Linux: the workspace is writable, the rest of the filesystem is
+  read-only, `/tmp` and `HOME` are private, there is no network, and the
+  command starts with a cleared environment that keeps only locale, terminal
+  and toolchain variables, so API keys and tokens do not reach it. Credential
+  files under your home directory (`.ssh`, `.gnupg`, `.aws`, `.netrc`,
+  `.git-credentials`, the `gh` and Niki configuration and others) are hidden.
+  When bubblewrap is missing the command is refused, never run on the host.
+- **`web_fetch` reaches public addresses only.** Loopback, private,
+  link-local (including cloud metadata) and unique-local addresses are refused,
+  whether named in the URL, reached through a redirect, or returned by DNS.
+
+For a hard boundary on macOS or Windows, run Niki inside a container or a
+dedicated user account, keep the shell allow-list narrow, and stay in Manual
+mode.
 
 ## Trust boundaries
 
@@ -71,9 +85,9 @@ flag in this build.
 | MCP servers you configure | They run as you, with your filesystem and network access. |
 | Hooks | `hooks.json` commands are shell code and run as you. A project file is read only after `niki trust` records the workspace; review it before granting that. |
 | Skills | Instruction files the model reads. A skill cannot execute code by itself, but it can direct the model to call a tool, and those calls meet the same policy gate. |
-| Release artifacts | `SHA256SUMS` covers every archive; the installer verifies it before installing. |
+| Release artifacts | `SHA256SUMS` covers every archive and the installer verifies it before installing. Each archive also carries a signed build-provenance attestation: `gh attestation verify <archive> -R RavaniRoshan/niki-agent` proves it was built by this repository's release workflow from the tagged commit, after that commit passed the Rust gate. |
 | Configuration and keys | Niki reads `config.toml`. `/connect` can store a provider key in `credentials.toml` beside it, written with owner-only permissions where the platform has them; `/settings` writes the `[ui]` block back and `niki trust` writes `trusted_workspaces.toml`. A key is never written into `config.toml`. |
-| Network | The only outbound requests are to the provider endpoint and the MCP endpoints you configure. This build makes no update check, telemetry request, pricing refresh, or remote-configuration fetch. |
+| Network | Outbound requests go to the provider endpoint and the MCP endpoints you configure; to the page a `web_fetch` or `web_search` call names, after you approve it; to GitHub's release API when you run `niki update` or `/update`; and to the local page `/preview` opens. This build makes no automatic update check, telemetry request, pricing refresh, or remote-configuration fetch. |
 | Session data | `sessions.db` holds prompts, answers and tool output under `~/.niki` (or `NIKI_HOME`). Protect that directory like any other transcript. |
 | The composer | A draft is cleaned of invisible characters — the tag block, bidi overrides, zero-width spaces, joiners' non-printing neighbours — before it is sent. The cleaned text goes back into the composer with a notice, and the next Enter sends it, so an instruction hidden in a paste is never sent unseen. |
 
@@ -87,8 +101,11 @@ flag in this build.
 
 ## Known gaps in this build
 
-- No sandbox and no sandbox flag. Approval decides what asks, not what an
-  approved command can do.
+- Outside the Linux restricted profile there is no kernel boundary: approval
+  decides what asks, not what an approved command can do. The restricted
+  profile is not implemented for macOS or Windows yet.
+- A shell command in the default profile inherits the whole environment,
+  including provider keys.
 - Reads and runs share one approval axis. `--read-only` refuses the writes the
   file tools (`write_file`, `edit_file`) would make, in every mode including
   YOLO. A shell command is a run decision, not a write decision: it follows

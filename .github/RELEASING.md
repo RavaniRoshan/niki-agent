@@ -54,11 +54,17 @@ and `CHANGELOG.md`, then:
   most macOS users download; the Intel macOS and Windows jobs exercise start-up
   only, and smoke-testing the Intel archive would add a whole macOS runner to
   every release for the same code at a different word size;
-- uploads the archive, and the `release` job attaches every archive plus a
+- uploads the archive, and the `release` job signs a build-provenance
+  attestation for every archive, then attaches every archive plus a
   `SHA256SUMS` file to a GitHub Release named `Niki Agent v<version>`, using
   `.github/RELEASE_NOTES_niki.md` as the body. The release step names all four
   archives, so a missing one fails the publish instead of shipping a release
   without it.
+
+No archive is built until the `verify` job has run `cargo fmt --check`,
+`cargo clippy -D warnings` and `cargo test` at the tagged commit, so a tag
+pushed before CI finished cannot publish. Every action the workflow uses is
+pinned to a commit.
 
 A version print alone cannot catch a binary that fails on its first turn, so the
 smoke turn is the gate, not `--version`.
@@ -83,6 +89,14 @@ The installer downloads the archive for the host (`linux-x86_64`,
 `macos-aarch64`, `macos-x86_64`, or `windows-x86_64`), verifies it against
 `SHA256SUMS`, and installs one executable under `~/.local/niki`
 (`%LOCALAPPDATA%\niki` on Windows). It prints `niki --version` on success.
+
+To check where an archive came from, with the GitHub CLI:
+
+```bash
+gh attestation verify niki-X.Y.Z-linux-x86_64.tar.gz -R RavaniRoshan/niki-agent
+```
+
+It succeeds only for an archive this repository's release workflow built.
 
 ## What a release must include
 

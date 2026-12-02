@@ -12,6 +12,15 @@
 #   macos-x86_64    built on macos-26-intel (x86_64), checked for start-up.
 #   windows-x86_64  built on windows-latest, checked for start-up.
 #
+# Every archive gets a signed build-provenance attestation (Sigstore, through
+# GitHub's attestation service), so a download can be checked against the
+# workflow run that built it:
+#
+#   gh attestation verify niki-X.Y.Z-linux-x86_64.tar.gz -R RavaniRoshan/niki-agent
+#
+# Nothing is built until the Rust gate (fmt, clippy, tests) passes at the
+# tagged commit, so a tag pushed before CI finished cannot publish a release.
+#
 # Trigger: push a `v*` tag, or dispatch manually.
 
 name: "Niki Release"
@@ -25,12 +34,49 @@ on:
         required: true
         description: "Version without the leading v (e.g. 2.0.0)"
 
+# Builds read the repository; only the publishing job writes, and it asks for
+# that itself.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  verify:
+    name: verify the tagged commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+
+      - name: Cache cargo
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-
+
+      - name: Rust gate
+        working-directory: rust
+        env:
+          NIKI_PREVIEW_NO_SANDBOX: "1"
+        run: |
+          set -euo pipefail
+          cargo fmt --all -- --check
+          cargo clippy -j 4 --workspace --all-targets --locked -- -D warnings
+          cargo test -j 4 --workspace --locked
+
   build:
     name: build (${{ matrix.platform }}-${{ matrix.arch }})
+    needs: verify
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -64,13 +110,15 @@ jobs:
             binary: niki.exe
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Install the Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
 
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -182,7 +230,7 @@ jobs:
           cargo build -q -p niki-smoke
           ./target/debug/niki-smoke --niki "$prefix/bin/niki" --timeout 300
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: niki-${{ steps.version.outputs.value }}-${{ matrix.platform }}-${{ matrix.arch }}
           path: |
@@ -195,8 +243,14 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: write
+      # Signing the provenance attestation: an OIDC token for Sigstore, and
+      # the right to store the attestation beside the repository.
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Resolve version
         id: version
@@ -209,7 +263,7 @@ jobs:
             echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
 
@@ -227,8 +281,15 @@ jobs:
             > SHA256SUMS
           cat SHA256SUMS
 
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: |
+            artifacts/**/niki-*.tar.gz
+            artifacts/**/niki-*.zip
+
       - name: Create the release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: v${{ steps.version.outputs.value }}
           name: Niki Agent v${{ steps.version.outputs.value }}
@@ -252,7 +313,7 @@ jobs:
           fail_on_unmatched_files: true
 
       - name: Upload checksums
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: v${{ steps.version.outputs.value }}
           files: artifacts/SHA256SUMS

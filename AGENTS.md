@@ -130,6 +130,7 @@ cd rust
 cargo fmt --all -- --check
 cargo clippy -j 2 --workspace --all-targets -- -D warnings
 cargo test -j 2 --workspace
+cargo deny check --config deny.toml   # when cargo-deny is installed
 
 # Helper scripts (no npm install needed)
 node --test \
@@ -159,13 +160,17 @@ cargo run -q -p niki-smoke -- --niki rust/target/release/niki
 
 ## CI — what a pull request must pass
 
-`ci.yml` runs the Rust gate and exposes the aggregate **✅ CI Success**.
+`ci.yml` runs the Rust gate and `cargo deny` (licences, bans and sources
+block; RustSec advisories are reported without blocking) and exposes the
+aggregate **✅ CI Success**. An advisory `platforms` job runs clippy and the
+tests on macOS and Windows; it joins the gate once both run green.
 `site.yml` and `docs-site.yml` typecheck, brand-check, and build each site.
 `helper-tests.yml` tests `.github/scripts`. PR hygiene jobs enforce the branch
 name (`<user>/<scope>/<short-description>`), the Conventional Commit title and
 scope (`ci`, `deps`, `docs`, `examples`, `infra`, `repo`, `rust`, `site`), the
 issue link, Markdown links, and no banned trailers. `niki-release.yml` runs on a
-`v*` tag only.
+`v*` tag only: it re-runs the Rust gate at the tag, builds, signs a provenance
+attestation per archive, and publishes.
 
 ## Independence and public voice
 

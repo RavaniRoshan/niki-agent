@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 408d73436d49e9ac3f2aa410449b985a3d87d3da88f2283ceea2456ad8b648c6
+  source-sha256: acfcfe54ad0c17ac0c5852eab9124ae0cc2495f79d167422266d4e42a50fb1cb
 -->
 # Changelog
 
@@ -185,6 +185,13 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Security
 
+- Every release archive carries a signed build-provenance attestation;
+  `gh attestation verify <archive> -R RavaniRoshan/niki-agent` checks it. The
+  release workflow runs the Rust gate at the tagged commit before it builds,
+  and pins every action it uses to a commit.
+- CI checks dependency licences, sources and bans with `cargo deny`, reports
+  RustSec advisories, and runs the test suite on macOS and Windows beside
+  Linux.
 - `web_fetch` reaches public addresses only. Loopback, private, link-local
   (including cloud metadata), carrier-grade NAT and unique-local addresses are
   refused, whether named literally, reached through a redirect, or returned by
