@@ -1127,7 +1127,11 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let address = listener.local_addr().expect("address");
         std::thread::spawn(move || {
-            for stream in listener.incoming().take(8) {
+            // One page load opens several connections (document, favicon,
+            // retries), and a screenshot test captures the page more than
+            // once. Serve until the test process exits instead of capping the
+            // count, which made later captures see a closed port.
+            for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let mut request = [0u8; 2048];
                 let _ = stream.read(&mut request);
