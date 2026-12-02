@@ -4922,8 +4922,9 @@ impl App {
             "3. F4 opens Changes; F3 switches this turn / working tree; F8 pins a hunk; F9 attaches it",
             "4. Alt+Enter steers the running turn with what is attached; Enter queues it for the next",
             "5. F11 checks, F12 processes, Ctrl+X stops the selected one. Esc closes overlays",
-            "more: /resume reopens a session, /review exports a summary, /preview inspects a local page",
-            "nearly-ready text waits at /park (or Ctrl+P -> park); /drafts brings it back with its caret",
+            "keep work: /park and /drafts set a draft aside; /recipe keeps an instruction with its check command",
+            "send and return: /receipt lists what will send; /resume reopens the last visit",
+            "more: /review exports a summary, /preview inspects a local page, /help has every key",
         ] {
             self.transcript.push_notice(line);
         }
@@ -4937,7 +4938,8 @@ impl App {
             "- live hunk review: pin a change with F8 and steer the running turn with Alt+Enter",
             "- checks that stay honest: a command's exit code is never painted green as a passing test",
             "- /review writes a local Markdown summary of the chosen changes and checks",
-            "- /park sets the composer aside under a name; /drafts brings it back with its caret and images",
+            "- /receipt lists what the draft will send; /recipe keeps an instruction with its check command",
+            "- /resume reopens the last visit; /park and /drafts set a draft aside with its caret and images",
             "- /preview inspects a local dev page in a headless browser, on request only",
             "the full record is in CHANGELOG.md under Unreleased",
         ] {
@@ -7125,7 +7127,15 @@ mod tests {
             .map(|row| row.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        for expected in ["F5", "F4", "F8", "Alt+Enter", "Ctrl+X"] {
+        for expected in [
+            "F5",
+            "F4",
+            "F8",
+            "Alt+Enter",
+            "Ctrl+X",
+            "/receipt",
+            "/recipe",
+        ] {
             assert!(
                 text.contains(expected),
                 "tour is missing {expected}: {text}"
@@ -7149,6 +7159,9 @@ mod tests {
         assert!(text.contains("/review"), "{text}");
         assert!(text.contains("/park"), "{text}");
         assert!(text.contains("/drafts"), "{text}");
+        assert!(text.contains("/receipt"), "{text}");
+        assert!(text.contains("/recipe"), "{text}");
+        assert!(text.contains("/resume"), "{text}");
         assert!(text.contains("Unreleased"), "{text}");
         assert!(app.composer.is_empty());
     }

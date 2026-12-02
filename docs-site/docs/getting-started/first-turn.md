@@ -103,6 +103,8 @@ Type these in the composer. This is a short list; `/help` and the
 | `/resume` | List saved sessions, or resume one by id or index. |
 | `/park` | Keep the composer on the draft shelf under a name. |
 | `/drafts` | Recall or remove a parked draft. |
+| `/receipt` | List what the draft will send, item by item, and remove one attachment. |
+| `/recipe` | Save the draft as a workspace exercise with a printed verification command; recall or delete one. |
 | `/skills` | List project and user skills. |
 | `/theme` | Choose a palette, or cycle to the next one. |
 | `/tools` | List the registered tools. |
@@ -158,6 +160,22 @@ mark a result stale. A completed command is not a passed test.
 The pin follows the content, not the line number: if the code moves, the review
 shows the original context and offers relocation instead of silently applying
 the correction to a different line.
+
+## Keep work across a turn and a restart
+
+These surfaces are local. None of them calls the model or runs a command.
+
+| Action | What it does |
+| --- | --- |
+| `/park` from <kbd>Ctrl</kbd>+<kbd>P</kbd> | Keep the composer on the draft shelf under its first line; nothing is sent. |
+| `/drafts` | Recall a parked draft with its caret and images, rename it, or delete it. |
+| `/receipt` from <kbd>Ctrl</kbd>+<kbd>P</kbd> | List what the draft will send — tracked references, images, the pinned revision and a rough token estimate — and remove one item. |
+| `/recipe` from <kbd>Ctrl</kbd>+<kbd>P</kbd> | Save the draft, per workspace, with the newest check's command. `/recipe` with an empty composer lists them; a recall by name fills the composer and prints the command without running it. |
+| `/resume` | Reopen a saved session. After a restart it restores the selection, pin, inspected pane and scroll, and says whether the working tree changed while Niki was closed. |
+
+`/tour` walks the workspace and these keys in one screen, and `/whats-new`
+lists what the current release added. Taken together they are the in-app
+first-run guide; the full command list stays under `/help`.
 
 ## Themes and terminal settings
 
