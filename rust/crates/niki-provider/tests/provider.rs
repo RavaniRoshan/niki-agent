@@ -418,6 +418,23 @@ async fn openai_retries_two_503s_then_streams_once() {
 }
 
 #[tokio::test]
+async fn a_json_error_body_is_shown_as_its_message() {
+    let server = MockServer::start(vec![MockResponse::status(
+        400,
+        "{\"error\":{\"message\":\"Rate limit reached on tokens per day (TPD). Please try again in 8m27.6s.\",\"type\":\"tokens\",\"code\":\"rate_limit_exceeded\"}}",
+    )]);
+    let provider = OpenAiProvider::new("groq", server.url(), "k", RetryPolicy::default_policy())
+        .expect("provider");
+
+    let events: Vec<_> = provider.stream(request()).collect().await;
+    let error = events[0].as_ref().expect_err("an error");
+    assert_eq!(
+        error.to_string(),
+        "groq returned HTTP 400: Rate limit reached on tokens per day (TPD). Please try again in 8m27.6s."
+    );
+}
+
+#[tokio::test]
 async fn openai_reports_a_400_with_provider_and_status() {
     let server = MockServer::start(vec![MockResponse::status(400, "{\"error\":\"bad model\"}")]);
     let provider = OpenAiProvider::new("groq", server.url(), "k", RetryPolicy::default_policy())

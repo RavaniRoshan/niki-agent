@@ -25,8 +25,10 @@ pub const BASE_DELAY_MS: u64 = 300;
 /// within seconds, so the last wait is long enough to outlast one.
 pub const MAX_DELAY_MS: u64 = 8_000;
 
-/// Longest `Retry-After` the client honours, so a header cannot park a turn for
-/// minutes.
+/// Longest `Retry-After` the client waits out. A server that asks for longer,
+/// as Groq does when a daily token budget is spent, gets no retry: the
+/// failure is returned at once with the server's own message, instead of a
+/// turn sitting through three waits it cannot outlast.
 pub const RETRY_AFTER_CAP_MS: u64 = 20_000;
 
 /// Jitter applied to each backoff, as a percentage of the nominal delay.
@@ -116,11 +118,12 @@ pub fn backoff_ms(policy: RetryPolicy, retry: u32, sample: f64) -> u64 {
 /// Parse a `Retry-After` header value as a whole number of seconds.
 ///
 /// An HTTP-date is not a number, so it is ignored and the caller falls back to
-/// the exponential backoff. The result is capped at [`RETRY_AFTER_CAP_MS`].
+/// the exponential backoff. A value past [`RETRY_AFTER_CAP_MS`] is kept as it
+/// is, so the retry loop can tell it will not wait that long.
 #[must_use]
 pub fn retry_after_ms(value: &str) -> Option<u64> {
     let seconds: u64 = value.trim().parse().ok()?;
-    Some(seconds.saturating_mul(1_000).min(RETRY_AFTER_CAP_MS))
+    Some(seconds.saturating_mul(1_000))
 }
 
 /// One failed attempt, with the server's requested wait when it sent one.
@@ -163,7 +166,11 @@ where
         match attempt().await {
             Ok(value) => return Ok(value),
             Err(failure) => {
-                if !may_retry(policy, made, &failure.error) {
+                if !may_retry(policy, made, &failure.error)
+                    || failure
+                        .retry_after_ms
+                        .is_some_and(|wait| wait > RETRY_AFTER_CAP_MS)
+                {
                     return Err(failure.error);
                 }
                 let delay = failure
@@ -256,12 +263,12 @@ mod tests {
     }
 
     #[test]
-    fn retry_after_is_seconds_capped_and_ignores_dates() {
+    fn retry_after_is_whole_seconds_and_ignores_dates() {
         assert_eq!(retry_after_ms("3"), Some(3_000));
         assert_eq!(retry_after_ms(" 0 "), Some(0));
         assert_eq!(retry_after_ms("10"), Some(10_000));
         assert_eq!(retry_after_ms("20"), Some(RETRY_AFTER_CAP_MS));
-        assert_eq!(retry_after_ms("120"), Some(RETRY_AFTER_CAP_MS));
+        assert_eq!(retry_after_ms("565"), Some(565_000));
         assert_eq!(retry_after_ms("Wed, 21 Oct 2015 07:28:00 GMT"), None);
         assert_eq!(retry_after_ms("1.5"), None);
         assert_eq!(retry_after_ms(""), None);
@@ -320,6 +327,62 @@ mod tests {
         assert_eq!(calls.get(), 1);
         assert!(waits.borrow().is_empty());
         assert!(matches!(error, ProviderError::Http { status: 400, .. }));
+    }
+
+    #[tokio::test]
+    async fn a_wait_past_the_cap_is_returned_at_once() {
+        // Groq's answer once the day's token budget is spent.
+        let calls = Cell::new(0);
+        let waits = RefCell::new(Vec::new());
+        let error = with_retries(
+            RetryPolicy::default(),
+            || {
+                calls.set(calls.get() + 1);
+                ready(Err::<(), _>(Failure::new(http(429), Some(565_000))))
+            },
+            |delay| {
+                waits.borrow_mut().push(delay);
+                ready(())
+            },
+        )
+        .await
+        .expect_err("no retry can outlast the wait");
+
+        assert_eq!(calls.get(), 1);
+        assert!(waits.borrow().is_empty());
+        assert!(matches!(error, ProviderError::Http { status: 429, .. }));
+    }
+
+    #[tokio::test]
+    async fn a_wait_at_the_cap_is_waited_out() {
+        let calls = Cell::new(0);
+        let waits = RefCell::new(Vec::new());
+        with_retries(
+            RetryPolicy::default(),
+            || {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    ready(Err::<(), _>(Failure::new(
+                        http(429),
+                        Some(RETRY_AFTER_CAP_MS),
+                    )))
+                } else {
+                    ready(Ok(()))
+                }
+            },
+            |delay| {
+                waits.borrow_mut().push(delay);
+                ready(())
+            },
+        )
+        .await
+        .expect("the retry succeeds");
+
+        assert_eq!(calls.get(), 2);
+        assert_eq!(
+            waits.borrow().as_slice(),
+            [Duration::from_millis(RETRY_AFTER_CAP_MS)]
+        );
     }
 
     #[tokio::test]

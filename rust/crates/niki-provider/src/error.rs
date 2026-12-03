@@ -86,7 +86,7 @@ impl ProviderError {
         Self::Http {
             provider: provider.to_owned(),
             status,
-            body: body.chars().take(400).collect(),
+            body: error_message(body).chars().take(400).collect(),
         }
     }
 
@@ -118,6 +118,23 @@ impl ProviderError {
             _ => false,
         }
     }
+}
+
+/// The sentence a JSON error body carries, or the body as it came.
+///
+/// OpenAI-compatible servers answer `{"error": {"message": "..."}}` and some
+/// put a bare string in `error`; showing that sentence instead of the JSON
+/// keeps the part a person acts on, such as when a rate limit resets.
+fn error_message(body: &str) -> String {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return body.to_owned();
+    };
+    let error = value.get("error").unwrap_or(&value);
+    error
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| error.as_str())
+        .map_or_else(|| body.to_owned(), str::to_owned)
 }
 
 /// Whether an error text says the prompt does not fit.

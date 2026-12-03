@@ -184,6 +184,12 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- A spent daily token budget made a turn wait a minute and then print the
+  provider's raw JSON. Groq answers it with a `Retry-After` of several minutes,
+  which the client cut to 20 seconds and waited out three times, failing each
+  time. A wait longer than 20 seconds now ends the turn at once, and an error
+  shows the server's own sentence, which says when to try again, instead of
+  its JSON.
 - Tool schemas no longer set numeric bounds. Groq checks each tool call
   against its schema and refuses the whole turn when one is broken, so a model
   that asked `read_file` for offset 0 lost its turn although the tool reads
