@@ -40,6 +40,8 @@ const IDLE_WAIT: Duration = Duration::from_secs(60);
 const STATUS_SCRIPT_WAIT: Duration = Duration::from_millis(50);
 /// How often an idle loop checks for a finished `/diff` collection.
 const DIFF_WAIT: Duration = Duration::from_millis(20);
+/// Most lines the conversation leaves in the terminal when the app closes.
+const EXIT_RECORD_LINES: usize = 400;
 /// Turns `/compact` keeps verbatim when the agent summarises the rest.
 const COMPACT_KEEP_TURNS: usize = 6;
 
@@ -59,6 +61,16 @@ pub fn run(app: &mut App, worker: &mut WorkerHandle) -> io::Result<i32> {
     let outcome = event_loop(&mut screen, app, worker);
     screen.leave();
     let code = outcome?;
+    // The alternate screen took the conversation with it; put a plain copy in
+    // the terminal's own scrollback, where it can be scrolled and copied.
+    if std::env::var("NIKI_EXIT_TRANSCRIPT").map_or(true, |value| value.trim() != "0") {
+        let width = crossterm::terminal::size().map_or(100, |(columns, _)| usize::from(columns));
+        if let Some(record) = app.exit_record(width, EXIT_RECORD_LINES) {
+            let mut out = io::stdout();
+            let _ = out.write_all(record.as_bytes());
+            let _ = out.flush();
+        }
+    }
     Ok(code)
 }
 

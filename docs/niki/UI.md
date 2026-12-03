@@ -63,6 +63,16 @@ word boundaries, a command summary with no room left ends in `…`, and a state
 line wider than the footer is ellipsized the same way. A footer hint that does
 not fit is dropped whole, never cut mid-word.
 
+## After you quit
+
+The full-screen view uses the terminal's alternate screen, which takes its
+contents with it when the app closes. So on the way out Niki prints a plain
+copy of the conversation into the terminal's own scrollback: each prompt and
+answer in full, each tool call, result, failure and closing line on one line,
+notices left out, at most 400 lines with the newest last. A saved session ends
+with the `/resume` line that reopens it. `NIKI_EXIT_TRANSCRIPT=0` turns this
+off.
+
 ## The footer
 
 Line one is the state contract and never carries counts:

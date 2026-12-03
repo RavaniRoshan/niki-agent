@@ -22,6 +22,7 @@ export const CHANGELOG: ChangelogRelease[] = [
       {
         "title": "Added",
         "items": [
+          "Quitting the app leaves a plain copy of the conversation in the terminal's scrollback: prompts and answers in full, one line per tool call and result, and the `/resume` line for a saved session. `NIKI_EXIT_TRANSCRIPT=0` turns it off.",
           "Takes. `/takes <prompt>` (or `/takes 3 <prompt>`) runs the prompt two or three times as separate headless runs, each in its own git worktree started from the current working tree, uncommitted and untracked files included. Each finished take reports its result, files and lines changed, steps and tool calls; `/takes diff <n>` shows one, `/takes keep <n>` applies it only while the working tree still matches the snapshot, and `/takes drop` removes them. The person's tree is never touched before a keep.",
           "`niki -n --ephemeral` saves no session, and `--system-file <PATH>` reads the system prompt from a file.",
           "Answers in the transcript are drawn from their Markdown, as the `Ctrl+T` overlay already was. Pipe tables get aligned columns, and a table too wide for the screen becomes one `header: value` line per cell. Fenced code that names its language (Rust, Python, JavaScript and TypeScript, Go, C-family and Java, shell, SQL, Ruby, JSON, TOML and YAML) is coloured by keyword, string, comment and number.",

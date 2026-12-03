@@ -982,6 +982,84 @@ impl App {
         self.new_session();
     }
 
+    /// The conversation as plain text for the terminal's own scrollback, once
+    /// the full-screen view is gone.
+    ///
+    /// Prompts and answers are kept whole and wrapped to `width`; a tool call,
+    /// its result, a failure and a turn's closing line are one line each;
+    /// notices are left out. At most `max_lines` lines are kept, newest last,
+    /// and a saved session ends with how to reopen it. `None` when nothing was
+    /// said.
+    #[must_use]
+    pub fn exit_record(&self, width: usize, max_lines: usize) -> Option<String> {
+        if !self.transcript.has_conversation() {
+            return None;
+        }
+        let width = width.clamp(20, 200);
+        let marks = self.marks();
+        let one_line = |text: &str| -> String {
+            let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut out = String::new();
+            for character in flat.chars() {
+                if niki_render::display_width(&out) + 2 > width {
+                    out.push('…');
+                    break;
+                }
+                out.push(character);
+            }
+            out
+        };
+        let wrapped = |lines: &mut Vec<String>, marker: &str, text: &str| {
+            let indent = " ".repeat(niki_render::display_width(marker) + 1);
+            let inner = width.saturating_sub(indent.len()).max(10);
+            for (index, chunk) in niki_render::wrap(text, inner).into_iter().enumerate() {
+                if index == 0 {
+                    lines.push(format!("{marker} {chunk}"));
+                } else {
+                    lines.push(format!("{indent}{chunk}"));
+                }
+            }
+        };
+        let mut lines: Vec<String> = Vec::new();
+        for row in self.transcript.rows() {
+            let title = row.title.as_deref().unwrap_or("");
+            match row.kind {
+                RowKind::User => {
+                    if !lines.is_empty() {
+                        lines.push(String::new());
+                    }
+                    wrapped(&mut lines, marks.user, &row.text);
+                }
+                RowKind::Assistant => wrapped(&mut lines, marks.assistant, row.text.trim()),
+                RowKind::ToolCall => {
+                    lines.push(one_line(&format!("{} {title} {}", marks.tool, row.text)));
+                }
+                RowKind::ToolResult => {
+                    let first = row.text.lines().next().unwrap_or("");
+                    lines.push(one_line(&format!("  {} {title} {first}", marks.ok)));
+                }
+                RowKind::Error => {
+                    let first = row.text.lines().next().unwrap_or("");
+                    lines.push(one_line(&format!("  {} {title} {first}", marks.failed)));
+                }
+                RowKind::Diff => lines.push(one_line(&format!("  diff {title}"))),
+                RowKind::Summary | RowKind::SummaryFailed => lines.push(one_line(&row.text)),
+                RowKind::Notice => {}
+            }
+        }
+        if lines.len() > max_lines {
+            let dropped = lines.len() - max_lines;
+            lines.drain(..dropped);
+            lines.insert(0, format!("… {}", plural(dropped, "earlier line")));
+        }
+        if let (true, Some(id)) = (self.saved_turn, self.session_id()) {
+            lines.push(String::new());
+            lines.push("this session is saved; to return to it, run niki and type:".to_owned());
+            lines.push(format!("  /resume {id}"));
+        }
+        Some(lines.join("\n") + "\n")
+    }
+
     /// The session the screen is writing to, when the host opened a store.
     #[must_use]
     pub fn session_id(&self) -> Option<&str> {
@@ -11202,6 +11280,61 @@ mod tests {
             .find(|row| row.kind == RowKind::Notice)
             .map(|row| row.text.clone())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn the_exit_record_keeps_the_conversation_and_drops_notices() {
+        let mut app = app();
+        assert_eq!(
+            app.exit_record(80, 100),
+            None,
+            "nothing said, nothing printed"
+        );
+        app.transcript.push_notice("trust warning");
+        assert_eq!(
+            app.exit_record(80, 100),
+            None,
+            "a notice alone is not a conversation"
+        );
+
+        app.transcript.push_user("fix the login redirect");
+        app.apply(AgentEvent::ToolStart {
+            name: "read_file".to_owned(),
+            arguments: r#"{"file_path":"auth.py"}"#.to_owned(),
+        });
+        app.apply(AgentEvent::ToolEnd {
+            name: "read_file".to_owned(),
+            output: "line one\nline two".to_owned(),
+            is_error: false,
+            execution: None,
+        });
+        app.apply(AgentEvent::Text(
+            "Patched auth.py so the query string survives.".to_owned(),
+        ));
+        let record = app.exit_record(80, 100).expect("a record");
+        let lines: Vec<&str> = record.lines().collect();
+        assert!(lines[0].ends_with("fix the login redirect"), "{record}");
+        assert!(
+            lines.iter().any(|line| line.contains("read_file")),
+            "{record}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("line one") && !line.contains("line two")),
+            "a tool result is one line: {record}"
+        );
+        assert!(record.contains("Patched auth.py"), "{record}");
+        assert!(!record.contains("trust warning"), "{record}");
+        assert!(
+            lines
+                .iter()
+                .all(|line| niki_render::display_width(line) <= 80)
+        );
+
+        let short = app.exit_record(80, 2).expect("a record");
+        assert!(short.starts_with("… "), "{short}");
+        assert_eq!(short.lines().count(), 3);
     }
 
     #[test]

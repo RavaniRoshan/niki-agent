@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 39af2f6c473573e1d64e7d5daff037e2dbcadbeeea4685fd94b40f9b1573b076
+  source-sha256: 739a61df16f16a50d24e1a039e8fcc0de8944b22309c01f5d2a81a13aef900b2
 -->
 # Changelog
 
@@ -15,6 +15,10 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Quitting the app leaves a plain copy of the conversation in the terminal's
+  scrollback: prompts and answers in full, one line per tool call and result,
+  and the `/resume` line for a saved session. `NIKI_EXIT_TRANSCRIPT=0` turns
+  it off.
 - Takes. `/takes <prompt>` (or `/takes 3 <prompt>`) runs the prompt two or
   three times as separate headless runs, each in its own git worktree started
   from the current working tree, uncommitted and untracked files included.

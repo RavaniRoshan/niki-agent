@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/INDEPENDENCE.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 7082dfa26c7a109dd19872174f30e2ade29b0a7c0fa325957bc0f9100f48d60e
+  source-sha256: 8e4e0a68a03b3db22d8968d2d611050afe159335691bb7153d8c996ee8b4580f
 -->
 # Independent by design
 
@@ -75,6 +75,7 @@ and so on) so an existing shell profile works unchanged.
 | `NIKI_HOME` | Moves the configuration, skills, hooks and session store. |
 | `NIKI_ASCII` | Draws the full-screen app with ASCII characters only. |
 | `NIKI_REDUCED_MOTION` | Stops the spinner. |
+| `NIKI_EXIT_TRANSCRIPT` | `0` stops the app from printing the conversation into the terminal's scrollback when it closes. |
 | `NIKI_COLOR` | `truecolor`, `256` or `none`: the colour depth, instead of the guess from the terminal. `NO_COLOR` turns colour off too. |
 | `NIKI_MCP_STARTUP_TIMEOUT_SECS` | Startup budget for each MCP server, in seconds. |
 
