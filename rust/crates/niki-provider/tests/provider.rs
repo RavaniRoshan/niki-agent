@@ -175,6 +175,7 @@ fn fast_retry(attempts: u32) -> RetryPolicy {
     RetryPolicy {
         attempts,
         base_delay_ms: 1,
+        rate_limit_delay_ms: 1,
     }
 }
 

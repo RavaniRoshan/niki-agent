@@ -184,6 +184,10 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- A rate limit that names no wait ended the turn within four seconds. NVIDIA's
+  free endpoints refuse a quick burst to one model with a bare 429 and accept
+  again about five seconds later, which the retries (0.3, 0.9 and 2.7 seconds
+  apart) never reached. After a 429 the client now waits 2, 6 and 18 seconds.
 - A spent daily token budget made a turn wait a minute and then print the
   provider's raw JSON. Groq answers it with a `Retry-After` of several minutes,
   which the client cut to 20 seconds and waited out three times, failing each

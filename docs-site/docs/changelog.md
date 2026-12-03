@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: a6fc468e229420bfb3f4cc25e5accaa9663e3093d4dd54cabe0444c038fe1d3b
+  source-sha256: fe246b79013665432b55c6f957164c2df5a48a5c0932f969a9799acab579b5a7
 -->
 # Changelog
 
@@ -189,6 +189,10 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- A rate limit that names no wait ended the turn within four seconds. NVIDIA's
+  free endpoints refuse a quick burst to one model with a bare 429 and accept
+  again about five seconds later, which the retries (0.3, 0.9 and 2.7 seconds
+  apart) never reached. After a 429 the client now waits 2, 6 and 18 seconds.
 - A spent daily token budget made a turn wait a minute and then print the
   provider's raw JSON. Groq answers it with a `Retry-After` of several minutes,
   which the client cut to 20 seconds and waited out three times, failing each

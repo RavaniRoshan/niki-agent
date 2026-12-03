@@ -25,6 +25,14 @@ pub const BASE_DELAY_MS: u64 = 300;
 /// within seconds, so the last wait is long enough to outlast one.
 pub const MAX_DELAY_MS: u64 = 8_000;
 
+/// First backoff after a 429 that names no wait, before jitter.
+///
+/// A rate limit is a window, not a fault: NVIDIA's free endpoints refuse a
+/// burst of three requests to one model and accept again about five seconds
+/// later, which the general schedule (0.3, 0.9 and 2.7 seconds) never
+/// reaches. Tripling from two seconds waits 2, 6 and 18 seconds.
+pub const RATE_LIMIT_DELAY_MS: u64 = 2_000;
+
 /// Longest `Retry-After` the client waits out. A server that asks for longer,
 /// as Groq does when a daily token budget is spent, gets no retry: the
 /// failure is returned at once with the server's own message, instead of a
@@ -41,15 +49,19 @@ pub struct RetryPolicy {
     pub attempts: u32,
     /// First backoff, tripled per attempt and capped at [`MAX_DELAY_MS`].
     pub base_delay_ms: u64,
+    /// First backoff after a 429 without `Retry-After`, tripled per attempt
+    /// and capped at [`RETRY_AFTER_CAP_MS`].
+    pub rate_limit_delay_ms: u64,
 }
 
 impl RetryPolicy {
-    /// The default: four attempts starting at 300 ms.
+    /// The default: four attempts starting at 300 ms, or at 2 s after a 429.
     #[must_use]
     pub const fn default_policy() -> Self {
         Self {
             attempts: MAX_ATTEMPTS,
             base_delay_ms: BASE_DELAY_MS,
+            rate_limit_delay_ms: RATE_LIMIT_DELAY_MS,
         }
     }
 }
@@ -115,6 +127,24 @@ pub fn backoff_ms(policy: RetryPolicy, retry: u32, sample: f64) -> u64 {
     jittered_delay_ms(nominal_delay_ms(policy.base_delay_ms, retry), sample).min(MAX_DELAY_MS)
 }
 
+/// Backoff before retry `retry` after a 429 that named no wait.
+#[must_use]
+pub fn rate_limit_backoff_ms(policy: RetryPolicy, retry: u32, sample: f64) -> u64 {
+    jittered_delay_ms(nominal_delay_ms(policy.rate_limit_delay_ms, retry), sample)
+        .min(RETRY_AFTER_CAP_MS)
+}
+
+/// The wait before the next attempt after `failure`, the `made`th attempt.
+fn delay_after(policy: RetryPolicy, failure: &Failure, made: u32, sample: f64) -> u64 {
+    match (&failure.error, failure.retry_after_ms) {
+        (_, Some(wait)) => wait,
+        (ProviderError::Http { status: 429, .. }, None) => {
+            rate_limit_backoff_ms(policy, made - 1, sample)
+        }
+        (_, None) => backoff_ms(policy, made - 1, sample),
+    }
+}
+
 /// Parse a `Retry-After` header value as a whole number of seconds.
 ///
 /// An HTTP-date is not a number, so it is ignored and the caller falls back to
@@ -173,9 +203,7 @@ where
                 {
                     return Err(failure.error);
                 }
-                let delay = failure
-                    .retry_after_ms
-                    .unwrap_or_else(|| backoff_ms(policy, made - 1, jitter_sample()));
+                let delay = delay_after(policy, &failure, made, jitter_sample());
                 sleep(Duration::from_millis(delay)).await;
                 made += 1;
             }
@@ -239,7 +267,7 @@ mod tests {
         assert!(!may_retry(
             RetryPolicy {
                 attempts: 9,
-                base_delay_ms: BASE_DELAY_MS,
+                ..RetryPolicy::default()
             },
             4,
             &error
@@ -327,6 +355,41 @@ mod tests {
         assert_eq!(calls.get(), 1);
         assert!(waits.borrow().is_empty());
         assert!(matches!(error, ProviderError::Http { status: 400, .. }));
+    }
+
+    #[tokio::test]
+    async fn a_429_without_a_wait_backs_off_from_two_seconds() {
+        let calls = Cell::new(0);
+        let waits = RefCell::new(Vec::new());
+        let error = with_retries(
+            RetryPolicy::default(),
+            || {
+                calls.set(calls.get() + 1);
+                ready(Err::<(), _>(Failure::new(http(429), None)))
+            },
+            |delay| {
+                waits.borrow_mut().push(delay);
+                ready(())
+            },
+        )
+        .await
+        .expect_err("every attempt was refused");
+
+        assert_eq!(calls.get(), 4);
+        assert!(matches!(error, ProviderError::Http { status: 429, .. }));
+        let waits: Vec<u128> = waits.borrow().iter().map(Duration::as_millis).collect();
+        assert!((1_600..=2_400).contains(&waits[0]), "{waits:?}");
+        assert!((4_800..=7_200).contains(&waits[1]), "{waits:?}");
+        assert!((14_400..=20_000).contains(&waits[2]), "{waits:?}");
+    }
+
+    #[test]
+    fn a_rate_limit_backoff_stops_at_the_retry_after_cap() {
+        let policy = RetryPolicy::default();
+        assert_eq!(rate_limit_backoff_ms(policy, 0, 0.5), 2_000);
+        assert_eq!(rate_limit_backoff_ms(policy, 1, 0.5), 6_000);
+        assert_eq!(rate_limit_backoff_ms(policy, 2, 0.5), 18_000);
+        assert_eq!(rate_limit_backoff_ms(policy, 3, 0.5), RETRY_AFTER_CAP_MS);
     }
 
     #[tokio::test]
