@@ -184,6 +184,11 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- Token counts were doubled for Groq, and for any OpenAI-compatible server that
+  sends a request's totals more than once. Groq repeats them on the finish chunk
+  and again on the usage chunk, and both were added to the footer, `/cost`, the
+  turn's closing line and the JSONL `end` event. Each request is now counted
+  once, from the last totals it sent.
 - A local model server that silently drops most of a request, as Ollama does past
   its default 4,096-token context, is now reported once per session with the
   setting that fixes it, instead of the model answering without its

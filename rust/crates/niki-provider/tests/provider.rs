@@ -237,6 +237,37 @@ async fn openai_streams_text_then_done() {
 }
 
 #[tokio::test]
+async fn usage_repeated_across_frames_is_reported_once() {
+    // Groq's shape: the finish chunk carries the request's totals (and a copy
+    // under `x_groq`), and the `include_usage` chunk repeats them.
+    let body = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],",
+        "\"usage\":{\"prompt_tokens\":77,\"completion_tokens\":42},",
+        "\"x_groq\":{\"usage\":{\"prompt_tokens\":77,\"completion_tokens\":42}}}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":77,\"completion_tokens\":42}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let server = MockServer::start(vec![MockResponse::sse(body)]);
+    let provider = OpenAiProvider::new("mock", server.url(), "k", RetryPolicy::default_policy())
+        .expect("provider");
+
+    let events = collect(provider.stream(request())).await;
+
+    assert_eq!(
+        events,
+        vec![
+            StreamEvent::TextDelta("hi".to_owned()),
+            StreamEvent::Done(StopReason::EndTurn),
+            StreamEvent::Usage(Usage {
+                input_tokens: 77,
+                output_tokens: 42,
+            }),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn openai_assembles_tool_call_fragments() {
     let body = concat!(
         "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"pa\"}}]}}]}\n\n",

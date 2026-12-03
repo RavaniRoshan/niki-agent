@@ -236,8 +236,33 @@ impl Provider for OpenAiProvider {
                 }
             }
         });
-        Box::pin(stream)
+        usage_once(Box::pin(stream))
     }
+}
+
+/// Pass every event through except usage, which is reported once, when the
+/// stream ends, with the last totals the server sent.
+///
+/// The totals in a usage frame cover the whole request, and servers differ in
+/// how often they send them: OpenAI sends one usage chunk after the finish
+/// reason, while Groq repeats the same totals on the finish chunk and again on
+/// the usage chunk. Reporting each frame counted such a request twice.
+fn usage_once(
+    inner: BoxStream<'static, Result<StreamEvent, ProviderError>>,
+) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
+    Box::pin(futures_util::stream::unfold(
+        (Some(inner), None::<Usage>),
+        |(inner, mut usage)| async move {
+            let mut inner = inner?;
+            loop {
+                match inner.next().await {
+                    Some(Ok(StreamEvent::Usage(latest))) => usage = Some(latest),
+                    Some(other) => return Some((other, (Some(inner), usage))),
+                    None => return usage.map(|last| (Ok(StreamEvent::Usage(last)), (None, None))),
+                }
+            }
+        },
+    ))
 }
 
 /// Parse one OpenAI chunk.
