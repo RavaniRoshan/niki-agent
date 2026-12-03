@@ -45,7 +45,7 @@ fn set_in_table(text: &str, table: &str, key: &str, value: &str) -> String {
     let mut replaced = false;
     for line in &lines[header + 1..end] {
         if !replaced && key_of(line) == Some(key) {
-            out.push(format!("{key} = {value}"));
+            out.push(replace_line(line, key, value));
             replaced = true;
         } else {
             out.push(line.clone());
@@ -147,6 +147,36 @@ fn key_of(line: &str) -> Option<&str> {
     }
     let (key, _) = trimmed.split_once('=')?;
     Some(key.trim())
+}
+
+/// Replace a `key = value` line, keeping a trailing `# comment`.
+///
+/// The value is replaced in place, so the line keeps the comment a person put
+/// beside it rather than losing it to the edit.
+fn replace_line(line: &str, key: &str, value: &str) -> String {
+    match inline_comment(line) {
+        Some(comment) => format!("{key} = {value} {comment}"),
+        None => format!("{key} = {value}"),
+    }
+}
+
+/// The trailing `# …` on a line, when the `#` is outside a quoted string.
+fn inline_comment(line: &str) -> Option<&str> {
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, character) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match character {
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            '#' if !quoted => return Some(line[index..].trim_end()),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A TOML basic string.

@@ -8,7 +8,11 @@
 use std::time::Duration;
 
 /// Frames the rolling average covers.
-pub(crate) const WINDOW: usize = 32;
+///
+/// Large enough that a tail percentile means something: P13 measures the p95
+/// draw at 1k/10k/100k replayed rows, and a 32-frame window would report the
+/// median of the tail instead of the tail.
+pub(crate) const WINDOW: usize = 256;
 
 /// Draw time over the newest frames, and the last drain's event count.
 pub(crate) struct FrameStats {
@@ -59,6 +63,23 @@ impl FrameStats {
     pub(crate) fn events(&self) -> usize {
         self.events
     }
+
+    /// The draw time at percentile `p` (0.0..=1.0) of the recorded frames.
+    ///
+    /// Nearest-rank: the value at or above which `p` of the samples fall. The
+    /// window includes a zero for every frame not drawn yet, so a young window
+    /// reports the tail of what actually happened rather than a fabricated
+    /// speed-up.
+    pub(crate) fn percentile(&self, p: f64) -> Duration {
+        if self.drawn == 0 {
+            return Duration::ZERO;
+        }
+        let mut values = self.window[..self.drawn].to_vec();
+        values.sort_unstable();
+        let rank = (p * self.drawn as f64).ceil() as usize;
+        let index = rank.saturating_sub(1).min(self.drawn - 1);
+        values[index]
+    }
 }
 
 #[cfg(test)]
@@ -95,5 +116,17 @@ mod tests {
         let total = ms((1..WINDOW as u64).sum::<u64>() + 100);
         assert_eq!(stats.average(), total / WINDOW as u32);
         assert_eq!(stats.last(), ms(100));
+    }
+
+    #[test]
+    fn the_percentile_reports_a_tail_the_average_hides() {
+        let mut stats = FrameStats::new();
+        for value in 1..=100 {
+            stats.record(ms(value), 0);
+        }
+        assert_eq!(stats.percentile(0.5), ms(50));
+        assert_eq!(stats.percentile(0.95), ms(95));
+        assert_eq!(stats.percentile(1.0), ms(100));
+        assert_eq!(FrameStats::new().percentile(0.95), ms(0));
     }
 }

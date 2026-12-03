@@ -9,13 +9,20 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::{Block, Paragraph, Wrap};
 
-use niki_render::{RenderedLine, SpanStyle};
+use niki_render::{Glyphs, RenderedLine, SpanStyle};
 use niki_tui_modals::ellipsize;
+use niki_tui_themes::Palette;
 
 use crate::app::App;
+use crate::change::{self, Anchor, ChangeLine, Owner};
+use crate::checks;
 use crate::transcript::{Row, RowKind};
+use crate::workspace::{
+    AnchorState, Band, INSPECTOR_WIDTH, Inspector, Pane, RAIL_WIDTH, RailState, row_label_with,
+    row_lines,
+};
 
 /// The composer's hint when nothing has been typed.
 ///
@@ -68,7 +75,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let [body, live, attachments, composer, completion, footer] =
         [areas[0], areas[1], areas[2], areas[3], areas[4], areas[5]];
 
-    draw_transcript_if_any(frame, app, body);
+    if app.workspace.open {
+        draw_workspace(frame, app, body);
+    } else {
+        draw_transcript_if_any(frame, app, body);
+    }
     if let Some(line) = working {
         draw_working(frame, app, live, &line);
     }
@@ -149,6 +160,608 @@ fn draw_attachments(frame: &mut Frame, app: &App, area: Rect) {
         ),
     ]);
     frame.render_widget(Paragraph::new(row), area);
+}
+
+/// The workspace body: the panes the current width band can show.
+///
+/// The band is measured here, on the body the layout gave us, so a resize
+/// changes the shape and nothing else: the draft, the row cursor, the pin and
+/// the scroll anchor are untouched.
+fn draw_workspace(frame: &mut Frame, app: &mut App, area: Rect) {
+    if area.is_empty() {
+        return;
+    }
+    app.workspace.band = Band::of(area.width);
+    let rows = app.transcript.rows().len();
+    app.workspace.clamp(rows);
+    let maximized = app.workspace.maximized;
+    if maximized {
+        draw_inspector(frame, app, area);
+        return;
+    }
+    match app.workspace.band {
+        Band::Wide => {
+            let rail_width = if app.workspace.rail_collapsed {
+                0
+            } else {
+                RAIL_WIDTH.min(area.width / 3)
+            };
+            let inspector_width = INSPECTOR_WIDTH.min(area.width / 3).max(20);
+            let parts = Layout::horizontal([
+                Constraint::Length(rail_width),
+                Constraint::Min(1),
+                Constraint::Length(inspector_width),
+            ])
+            .split(area);
+            if rail_width > 0 {
+                draw_rail(frame, app, parts[0]);
+            }
+            draw_conversation(frame, app, parts[1]);
+            draw_inspector(frame, app, parts[2]);
+        }
+        Band::Medium => {
+            let right = if app.workspace.focus == Pane::Rail {
+                RAIL_WIDTH
+            } else {
+                INSPECTOR_WIDTH
+            }
+            .min(area.width.saturating_sub(20));
+            if right == 0 {
+                draw_conversation(frame, app, area);
+                return;
+            }
+            let parts =
+                Layout::horizontal([Constraint::Min(1), Constraint::Length(right)]).split(area);
+            draw_conversation(frame, app, parts[0]);
+            if app.workspace.focus == Pane::Rail {
+                draw_rail(frame, app, parts[1]);
+            } else {
+                draw_inspector(frame, app, parts[1]);
+            }
+        }
+        Band::Narrow => {
+            if app.workspace.inspector_open {
+                draw_inspector(frame, app, area);
+            } else {
+                draw_conversation(frame, app, area);
+            }
+        }
+    }
+}
+
+/// A bordered pane. The accent marks the pane the inspection keys address; an
+/// unfocused pane keeps the ordinary border and a quieter title.
+fn pane(frame: &mut Frame, app: &App, area: Rect, title: String, focused: bool) -> Rect {
+    let style = if focused {
+        app.palette.accent_style()
+    } else {
+        app.palette.border_style()
+    };
+    let block = Block::bordered()
+        .border_set(app.glyphs.border())
+        .border_style(style)
+        .style(app.palette.panel_style())
+        .title(Line::from(Span::styled(
+            title,
+            if focused {
+                app.palette.accent_style()
+            } else {
+                app.palette.muted_style()
+            },
+        )));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    inner
+}
+
+fn draw_conversation(frame: &mut Frame, app: &mut App, area: Rect) {
+    let focused = app.workspace.focus == Pane::Conversation;
+    let title = match app.workspace.selected {
+        Some(index) => match app.transcript.rows().get(index) {
+            Some(row) => row_label_with(index, row, app.separator()),
+            None => "Conversation".to_owned(),
+        },
+        None => "Conversation".to_owned(),
+    };
+    let inner = pane(frame, app, area, title, focused);
+    if inner.is_empty() {
+        return;
+    }
+    draw_transcript_if_any(frame, app, inner);
+}
+
+fn draw_rail(frame: &mut Frame, app: &App, area: Rect) {
+    let focused = app.workspace.focus == Pane::Rail;
+    let inner = pane(frame, app, area, "Sessions".to_owned(), focused);
+    if inner.is_empty() {
+        return;
+    }
+    let width = usize::from(inner.width);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    if app.workspace.rail.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "no sessions saved yet",
+            app.palette.muted_style(),
+        )));
+    }
+    for (index, entry) in app.workspace.rail.iter().enumerate() {
+        let chosen = index == app.workspace.rail_selected;
+        // A focused pane uses the accent; an unfocused one keeps a quieter
+        // marker, so two panes can hold a selection without looking alike.
+        let (marker, style) = if chosen && focused {
+            ("> ", app.palette.accent_style())
+        } else if chosen {
+            let marker = if app.glyphs.is_ascii() { "o " } else { "· " };
+            (marker, app.palette.body_style())
+        } else {
+            ("  ", app.palette.muted_style())
+        };
+        lines.push(Line::from(vec![
+            Span::styled(marker.to_owned(), style),
+            Span::styled(clip(&entry.title, width.saturating_sub(2)).0, style),
+        ]));
+        let word = entry.state.word();
+        let detail = match &word {
+            Some(word) => format!("{word} · {}", entry.cwd),
+            None => entry.cwd.clone(),
+        };
+        let detail_style = match entry.state {
+            RailState::Waiting(_) | RailState::Unfinished(_) => app.palette.accent_style(),
+            RailState::Failed => app.palette.error_style(),
+            _ => app.palette.muted_style(),
+        };
+        lines.push(Line::from(Span::styled(
+            format!("  {}", clip(&detail, width.saturating_sub(2)).0),
+            detail_style,
+        )));
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn draw_inspector(frame: &mut Frame, app: &App, area: Rect) {
+    let focused = app.workspace.focus == Pane::Inspector;
+    let pinned = app.workspace.pinned;
+    let title = if app.workspace.inspector == Inspector::Changes {
+        let mut title = format!(
+            "Inspector{}{}",
+            app.separator(),
+            app.workspace.scope.label()
+        );
+        if let Some(changes) = app.changes() {
+            let state = app.workspace.anchor_state(changes);
+            if !matches!(state, AnchorState::None) {
+                title.push_str(&format!("{}{}", app.separator(), state.word()));
+            }
+        }
+        title
+    } else if app.workspace.inspector == Inspector::Checks {
+        format!("Checks{}{}", app.separator(), app.checks().len())
+    } else if app.workspace.inspector == Inspector::Processes {
+        format!("Processes{}{}", app.separator(), app.process_list().len())
+    } else if pinned.is_some() {
+        if app.glyphs.is_ascii() {
+            "Inspector | pinned".to_owned()
+        } else {
+            "Inspector · pinned".to_owned()
+        }
+    } else {
+        "Inspector".to_owned()
+    };
+    let inner = pane(frame, app, area, title, focused);
+    if inner.is_empty() {
+        return;
+    }
+    if app.workspace.inspector == Inspector::Changes {
+        draw_changes(frame, app, inner);
+        return;
+    }
+    if app.workspace.inspector == Inspector::Checks {
+        draw_checks(frame, app, inner, focused);
+        return;
+    }
+    if app.workspace.inspector == Inspector::Processes {
+        draw_processes(frame, app, inner, focused);
+        return;
+    }
+    let Some(index) = app.workspace.inspected() else {
+        let lines = vec![
+            Line::from(Span::styled("Nothing selected.", app.palette.body_style())),
+            Line::from(Span::styled(
+                "up and down choose a row; f7 inspects it, f8 pins it, f9 puts it in the draft",
+                app.palette.muted_style(),
+            )),
+        ];
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(app.palette.canvas())
+                .wrap(Wrap { trim: false }),
+            inner,
+        );
+        return;
+    };
+    let Some(row) = app.transcript.rows().get(index) else {
+        return;
+    };
+    let mut lines = vec![Line::from(Span::styled(
+        row_label_with(index, row, app.separator()),
+        app.palette.accent_style(),
+    ))];
+    if pinned == Some(index) {
+        lines.push(Line::from(Span::styled(
+            "pinned: new output will not move this view",
+            app.palette.muted_style(),
+        )));
+    }
+    lines.push(Line::default());
+    let body = match row.kind {
+        RowKind::Error | RowKind::SummaryFailed => app.palette.error_style(),
+        RowKind::ToolResult => app.palette.ok_style(),
+        _ => app.palette.body_style(),
+    };
+    lines.extend(
+        row_lines(row)
+            .into_iter()
+            .map(|line| Line::from(Span::styled(line, body))),
+    );
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(app.palette.canvas())
+            .wrap(Wrap { trim: false }),
+        inner,
+    );
+}
+
+/// The checks pane: one line per shell call, then the selected result.
+///
+/// The badge is read from the recorded process outcome, never from the output
+/// text. A check older than a later file edit keeps its line and adds `stale`,
+/// so a passing old run cannot be mistaken for evidence about the current tree.
+fn draw_checks(frame: &mut Frame, app: &App, inner: Rect, focused: bool) {
+    let records = app.checks();
+    if records.is_empty() {
+        let lines = vec![
+            Line::from(Span::styled("No checks yet.", app.palette.body_style())),
+            Line::from(Span::styled(
+                "a shell tool call adds one; f9 puts the selected check in the draft",
+                app.palette.muted_style(),
+            )),
+        ];
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(app.palette.canvas())
+                .wrap(Wrap { trim: false }),
+            inner,
+        );
+        return;
+    }
+    let current = app.edit_serial();
+    let selected = app.workspace.check_selected.min(records.len() - 1);
+    let width = usize::from(inner.width);
+    let mut lines = Vec::new();
+    for (index, record) in records.iter().enumerate() {
+        let chosen = index == selected;
+        let (marker, marker_style) = if chosen && focused {
+            ("> ", app.palette.accent_style())
+        } else if chosen {
+            let marker = if app.glyphs.is_ascii() { "o " } else { "· " };
+            (marker, app.palette.body_style())
+        } else {
+            ("  ", app.palette.muted_style())
+        };
+        let style = if record.stale_at(current) {
+            app.palette.muted_style()
+        } else if matches!(record.exit, checks::CheckExit::Exited(0)) {
+            app.palette.ok_style()
+        } else {
+            app.palette.error_style()
+        };
+        let badge = record.badge(current);
+        let command = clip(&record.command, width.saturating_sub(badge.len() + 3)).0;
+        lines.push(Line::from(vec![
+            Span::styled(marker.to_owned(), marker_style),
+            Span::styled(badge, style),
+            Span::styled(format!(" {command}"), app.palette.body_style()),
+        ]));
+    }
+    lines.push(Line::default());
+    if let Some(record) = records.get(selected) {
+        for line in record
+            .detail_lines(current)
+            .into_iter()
+            .skip(app.workspace.checks_scroll)
+        {
+            lines.push(Line::from(Span::styled(line, app.palette.body_style())));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(app.palette.canvas())
+            .wrap(Wrap { trim: false }),
+        inner,
+    );
+}
+
+/// The processes pane: one line per background process, then its bounded
+/// stdout and stderr tails. A tail keeps its truncation marker from the
+/// registry, so a short log is never mistaken for the whole stream.
+fn draw_processes(frame: &mut Frame, app: &App, inner: Rect, focused: bool) {
+    let listed = app.process_list();
+    if listed.is_empty() {
+        let lines = vec![
+            Line::from(Span::styled(
+                "No background processes.",
+                app.palette.body_style(),
+            )),
+            Line::from(Span::styled(
+                "a turn starts one with `background: true` on the shell tool",
+                app.palette.muted_style(),
+            )),
+        ];
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(app.palette.canvas())
+                .wrap(Wrap { trim: false }),
+            inner,
+        );
+        return;
+    }
+    let selected = app.workspace.process_selected.min(listed.len() - 1);
+    let width = usize::from(inner.width);
+    let mut lines = Vec::new();
+    for (index, info) in listed.iter().enumerate() {
+        let chosen = index == selected;
+        let (marker, marker_style) = if chosen && focused {
+            ("> ", app.palette.accent_style())
+        } else if chosen {
+            let marker = if app.glyphs.is_ascii() { "o " } else { "· " };
+            (marker, app.palette.body_style())
+        } else {
+            ("  ", app.palette.muted_style())
+        };
+        let state = info.state.label();
+        let style = match info.state {
+            niki_tools::ProcessState::Running => app.palette.accent_style(),
+            niki_tools::ProcessState::Exited(0) => app.palette.ok_style(),
+            niki_tools::ProcessState::Exited(_) | niki_tools::ProcessState::Signalled => {
+                app.palette.error_style()
+            }
+        };
+        let command = clip(&info.command, width.saturating_sub(state.len() + 3)).0;
+        lines.push(Line::from(vec![
+            Span::styled(marker.to_owned(), marker_style),
+            Span::styled(format!("{state} "), style),
+            Span::styled(info.id.to_string(), app.palette.muted_style()),
+            Span::styled(format!(" {command}"), app.palette.body_style()),
+        ]));
+    }
+    lines.push(Line::default());
+    if let Some(info) = listed.get(selected) {
+        for line in checks::process_detail(info)
+            .into_iter()
+            .skip(app.workspace.processes_scroll)
+        {
+            lines.push(Line::from(Span::styled(line, app.palette.body_style())));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(app.palette.canvas())
+            .wrap(Wrap { trim: false }),
+        inner,
+    );
+}
+
+/// The change view: a pinned-status line, then files, hunks and their lines.
+///
+/// The list comes from [`change::view_lines`], the same data the scroll bound
+/// counts, so PageDown never moves past what was drawn. A file heading names
+/// the owner word the evidence proves; a hunk the person pinned keeps a `*`
+/// marker even after the cursor moves, and a moved hunk says where it went.
+fn draw_changes(frame: &mut Frame, app: &App, inner: Rect) {
+    let Some(changes) = app.changes() else {
+        let lines = vec![
+            Line::from(Span::styled(
+                "No change view collected.",
+                app.palette.body_style(),
+            )),
+            Line::from(Span::styled(
+                "f4 collects this turn's edits; f3 switches to the working tree",
+                app.palette.muted_style(),
+            )),
+        ];
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(app.palette.canvas())
+                .wrap(Wrap { trim: false }),
+            inner,
+        );
+        return;
+    };
+
+    let mut body = inner;
+    let state = app.workspace.anchor_state(changes);
+    if !matches!(state, AnchorState::None) {
+        let status = match &state {
+            AnchorState::Fresh(anchor) => {
+                format!("pinned {} (fresh)", anchor.range_label())
+            }
+            AnchorState::Moved(current) => format!(
+                "pinned hunk moved to {}; it was not retargeted",
+                current.range_label()
+            ),
+            AnchorState::Stale => "the pinned hunk's text changed; f8 re-pins".to_owned(),
+            AnchorState::Gone => "the pinned file left this view; f3 switches scope".to_owned(),
+            AnchorState::None => String::new(),
+        };
+        let style = match state {
+            AnchorState::Fresh(_) => app.palette.ok_style(),
+            AnchorState::Moved(_) => app.palette.accent_style(),
+            AnchorState::Stale | AnchorState::Gone => app.palette.error_style(),
+            AnchorState::None => app.palette.muted_style(),
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(status, style))).style(app.palette.canvas()),
+            Rect { height: 1, ..inner },
+        );
+        body = Rect {
+            y: inner.y + 1,
+            height: inner.height.saturating_sub(1),
+            ..inner
+        };
+    }
+    if body.is_empty() {
+        return;
+    }
+
+    if changes.entries.is_empty() {
+        let note = match changes.scope {
+            crate::change::Scope::ThisTurn => "this turn has not written a file yet",
+            crate::change::Scope::WorkingTree => "the working tree is clean",
+            crate::change::Scope::AllFiles => "git lists no files under this root",
+        };
+        let lines = vec![
+            Line::from(Span::styled(note, app.palette.body_style())),
+            Line::from(Span::styled(
+                "f3 switches scope; f7 collects again",
+                app.palette.muted_style(),
+            )),
+        ];
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(app.palette.canvas())
+                .wrap(Wrap { trim: false }),
+            body,
+        );
+        return;
+    }
+
+    let width = usize::from(body.width);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for line in change::view_lines(changes) {
+        match line {
+            ChangeLine::File { entry } => {
+                let file = &changes.entries[entry];
+                if changes.scope == crate::change::Scope::AllFiles && file.hunks.is_empty() {
+                    // The all-files list is a file list: a path with no owner
+                    // claim, because nothing has been read yet. The cursor
+                    // marker is the only thing that moves.
+                    let selected = entry == app.workspace.file;
+                    let marker = if selected { "> " } else { "  " };
+                    let style = if selected {
+                        app.palette.accent_style()
+                    } else {
+                        app.palette.body_style().add_modifier(Modifier::BOLD)
+                    };
+                    lines.push(Line::from(vec![
+                        Span::styled(marker.to_owned(), style),
+                        Span::styled(clip(&file.path, width.saturating_sub(2)).0, style),
+                    ]));
+                    continue;
+                }
+                let owner_style = match file.owner {
+                    Owner::Agent => app.palette.ok_style(),
+                    Owner::PreExisting => app.palette.muted_style(),
+                    Owner::Mixed => app.palette.body_style(),
+                    Owner::Unknown => app.palette.error_style(),
+                };
+                let path_width = width.saturating_sub(owner_style_width(&file.owner));
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        clip(&file.path, path_width).0,
+                        app.palette.body_style().add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!(
+                            "  {} +{} -{}",
+                            file.owner.word(),
+                            file.additions,
+                            file.deletions
+                        ),
+                        owner_style,
+                    ),
+                ]));
+            }
+            ChangeLine::Note { entry } => {
+                if let Some(note) = &changes.entries[entry].note {
+                    lines.push(Line::from(Span::styled(
+                        format!("  {note}"),
+                        app.palette.muted_style(),
+                    )));
+                }
+            }
+            ChangeLine::Hunk { entry, hunk } => {
+                let file = &changes.entries[entry];
+                let change = &file.hunks[hunk];
+                let current = Anchor::of(&file.path, &change.hunk);
+                let selected = (entry, hunk) == (app.workspace.file, app.workspace.hunk);
+                let pinned = app
+                    .workspace
+                    .anchor
+                    .as_ref()
+                    .is_some_and(|anchor| anchor.same_hunk(&current));
+                let marker = match (selected, pinned) {
+                    (true, true) => "*>",
+                    (true, false) => "> ",
+                    (false, true) => "* ",
+                    (false, false) => "  ",
+                };
+                let style = if selected {
+                    app.palette.accent_style()
+                } else {
+                    app.palette.muted_style()
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(marker.to_owned(), style),
+                    Span::styled(
+                        format!(
+                            "{}  {}",
+                            change::hunk_label(&change.hunk),
+                            change.owner.word()
+                        ),
+                        style,
+                    ),
+                ]));
+            }
+            ChangeLine::Body { entry, hunk, line } => {
+                let diff_line = &changes.entries[entry].hunks[hunk].hunk.lines[line];
+                let (sign, style) = match diff_line.kind {
+                    niki_render::DiffKind::Add => ('+', app.palette.ok_style()),
+                    niki_render::DiffKind::Remove => ('-', app.palette.error_style()),
+                    niki_render::DiffKind::Context => (' ', app.palette.muted_style()),
+                };
+                let number = diff_line
+                    .new_no
+                    .map_or_else(String::new, |number| number.to_string());
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{number:>4} "), app.palette.muted_style()),
+                    Span::styled(format!("{sign}{}", diff_line.text), style),
+                ]));
+            }
+            ChangeLine::Gap => lines.push(Line::default()),
+            ChangeLine::Withheld => {
+                if let Some(withheld) = &changes.withheld {
+                    lines.push(Line::from(Span::styled(
+                        withheld.clone(),
+                        app.palette.muted_style(),
+                    )));
+                }
+            }
+        }
+    }
+    let max_top = lines.len().saturating_sub(1);
+    let top = app.workspace.scroll.min(max_top);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(app.palette.canvas())
+            .wrap(Wrap { trim: false })
+            .scroll((top as u16, 0)),
+        body,
+    );
+}
+
+/// A rough cell budget for the owner word and counts after a file path.
+fn owner_style_width(owner: &Owner) -> usize {
+    owner.word().len() + 8
 }
 
 fn draw_transcript_if_any(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -244,6 +857,28 @@ fn draw_welcome(frame: &mut Frame, app: &App, area: Rect) {
         ]));
     }
 
+    lines.push(Line::default());
+    for chunk in niki_render::wrap(
+        "New here? /tour maps the workspace · /whats-new lists this release",
+        width.saturating_sub(2).max(1),
+    ) {
+        lines.push(Line::from(Span::styled(
+            format!("  {chunk}"),
+            palette.muted_style(),
+        )));
+    }
+
+    lines.push(Line::default());
+    for chunk in niki_render::wrap(
+        "While a turn runs: F4 changes · F3 scope · F11 checks · F12 processes",
+        width.saturating_sub(2).max(1),
+    ) {
+        lines.push(Line::from(Span::styled(
+            format!("  {chunk}"),
+            palette.muted_style(),
+        )));
+    }
+
     // A notice is the app talking, not the person, so it sits under the welcome
     // rather than replacing it: a trust warning must not be the first screen.
     let notices = notice_lines(app, width);
@@ -284,153 +919,610 @@ fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     let width = usize::from(area.width);
     let height = usize::from(area.height);
-    let lines = transcript_lines(app, width);
     app.page = height;
-    app.scroll.clamp(lines.len(), height);
-    let start = app.scroll.start(lines.len(), height);
-    let visible: Vec<Line<'static>> = lines.into_iter().skip(start).collect();
-    let paragraph = Paragraph::new(visible).style(app.palette.canvas());
+    let palette = app.palette;
+    let marks = app.marks();
+    let expanded = app.tools_expanded();
+    let working = app.status.turn == crate::status::TurnState::Working;
+    let rows = app.transcript.rows();
+    let last = rows.len().saturating_sub(1);
+    let activity = app.activity_glyph();
+    // Only the last row while it is a running tool call animates. Everything
+    // else is stable text the cache may keep.
+    let running = (working && last < rows.len() && rows[last].kind == RowKind::ToolCall)
+        .then_some((last, activity));
+    let queued: Vec<Vec<Line<'static>>> = app
+        .queued()
+        .iter()
+        .map(|prompt| queued_lines(prompt, width, palette))
+        .collect();
+    let mut layout = TranscriptLayout {
+        transcript: &app.transcript,
+        cache: &mut app.transcript_cache,
+        width,
+        expanded,
+        glyphs: marks,
+        palette,
+        running,
+        queued,
+    };
+    let total = layout.total();
+    app.scroll.clamp(total, height);
+    let start = app.scroll.start(total, height);
+    let visible = layout.window(start, height);
+    let paragraph = Paragraph::new(visible).style(palette.canvas());
     frame.render_widget(paragraph, area);
 }
 
-/// Wrap every row into display lines, each led by its marker.
-fn transcript_lines(app: &App, width: usize) -> Vec<Line<'static>> {
-    let palette = app.palette;
-    let marks = app.marks();
-    let rows = app.transcript.rows();
-    let last = rows.len().saturating_sub(1);
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut hidden = 0;
-    for (index, row) in rows.iter().enumerate() {
-        if hidden == 0 && is_tool_row(row.kind) && !app.tools_expanded() {
-            let run = tool_run(rows, index);
-            if run > TOOL_ROWS_SHOWN {
-                hidden = run - TOOL_ROWS_SHOWN;
-                if !lines.is_empty() {
-                    lines.push(Line::default());
-                }
-                lines.push(Line::from(Span::styled(
-                    clip(
-                        &format!("  {hidden} earlier tool calls · ctrl+e shows all"),
-                        width,
-                    )
-                    .0,
-                    palette.muted_style(),
-                )));
-            }
-        }
-        if hidden > 0 && is_tool_row(row.kind) {
-            hidden -= 1;
-            continue;
-        }
-        hidden = 0;
-        if row.kind == RowKind::Diff {
-            if !lines.is_empty() {
-                lines.push(Line::default());
-            }
-            let title = row.title.clone().unwrap_or_default();
-            lines.push(Line::from(Span::styled(
-                clip(&title, width).0,
-                palette.accent_style(),
-            )));
-            for line in row.rendered.iter().flatten() {
-                lines.push(rendered_line(line, width));
-            }
-            continue;
-        }
-        // The closing line of a turn is one row, always: it is a report, not
-        // prose, so a narrow screen elides it instead of spilling it over two.
-        if matches!(row.kind, RowKind::Summary | RowKind::SummaryFailed) {
-            if !lines.is_empty() {
-                lines.push(Line::default());
-            }
-            let style = if row.kind == RowKind::SummaryFailed {
-                palette.error_style()
-            } else {
-                palette.muted_style()
-            };
-            lines.push(Line::from(Span::styled(clip(&row.text, width).0, style)));
-            continue;
-        }
-        let (marker, style) = match row.kind {
-            RowKind::User => (format!("{} ", marks.user), palette.accent_style()),
-            RowKind::Assistant => (format!("{} ", marks.assistant), palette.body_style()),
-            RowKind::ToolCall => {
-                // A call that is still running carries the activity marker, so
-                // a long step reads as alive rather than frozen.
-                let running = index == last && app.status.turn == crate::status::TurnState::Working;
-                let glyph = if running {
-                    app.activity_glyph().to_string()
-                } else {
-                    marks.tool.to_owned()
-                };
-                (format!("{glyph} "), palette.muted_style())
-            }
-            RowKind::ToolResult => (format!("{} ", marks.ok), palette.ok_style()),
-            RowKind::Error => (format!("{} ", marks.failed), palette.error_style()),
-            RowKind::Notice => ("- ".to_owned(), palette.muted_style()),
-            RowKind::Summary | RowKind::SummaryFailed => continue,
-            RowKind::Diff => continue,
-        };
-        let indent = " ".repeat(niki_render::display_width(&marker));
-        let wrap_width = width
-            .saturating_sub(niki_render::display_width(&marker))
-            .max(1);
-        let text = match &row.title {
-            Some(title) => format!("{title} {}", row.text),
-            None => row.text.clone(),
-        };
-        if !lines.is_empty() {
-            lines.push(Line::default());
-        }
-        for (index, chunk) in niki_render::wrap(&text, wrap_width).into_iter().enumerate() {
-            let lead = if index == 0 {
-                marker.clone()
-            } else {
-                indent.clone()
-            };
-            lines.push(Line::from(vec![
-                Span::styled(lead, palette.muted_style()),
-                Span::styled(chunk, style),
-            ]));
+/// A row's identity for the wrapped-line count, cheap enough to keep per row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Fingerprint {
+    kind: RowKind,
+    title_len: u32,
+    text_len: u32,
+    rendered_len: u32,
+}
+
+impl Fingerprint {
+    fn of(row: &Row) -> Self {
+        Self {
+            kind: row.kind,
+            title_len: u32::try_from(row.title.as_ref().map_or(0, String::len)).unwrap_or(u32::MAX),
+            text_len: u32::try_from(row.text.len()).unwrap_or(u32::MAX),
+            rendered_len: u32::try_from(row.rendered.as_ref().map_or(0, Vec::len))
+                .unwrap_or(u32::MAX),
         }
     }
-    for prompt in app.queued() {
-        if !lines.is_empty() {
-            lines.push(Line::default());
+}
+
+/// The per-frame inputs a cached line set depends on.
+#[derive(Debug, Clone, Copy)]
+struct Paint {
+    width: usize,
+    glyphs: Glyphs,
+    palette: &'static Palette,
+    running: Option<(usize, char)>,
+}
+
+/// One row's wrapped line count at the cache width.
+#[derive(Debug, Clone, Copy)]
+struct CountedRow {
+    fingerprint: Fingerprint,
+    lines: u32,
+}
+
+/// A row whose wrapped lines are held, one of the rows near the viewport.
+#[derive(Debug)]
+struct VisibleRow {
+    index: usize,
+    fingerprint: Fingerprint,
+    used: u64,
+    lines: Vec<Line<'static>>,
+}
+
+/// One painted segment: a counted row, or the fold notice before a run.
+#[derive(Debug, Clone, Copy)]
+struct Segment {
+    /// Index of the segment's first line (the separator, when it has one).
+    start: usize,
+    /// Row index, or `usize::MAX` for a fold notice.
+    row: usize,
+    /// Whether a separator line precedes the segment.
+    blank: bool,
+    /// Lines the segment contributes, not counting the separator.
+    len: usize,
+    /// For a notice, how many rows the fold hides.
+    hidden: usize,
+}
+
+/// Rows a frame keeps wrapped lines for beyond the screen.
+///
+/// The transcript is unbounded, but the lines a person can see are not:
+/// keeping only a window of wrapped rows means a 100,000-row session costs a
+/// few megabytes of counts rather than tens of megabytes of strings.
+const VISIBLE_ROWS: usize = 192;
+
+/// Wrapped row counts and a bounded line cache, reused across frames.
+///
+/// Wrapping every row on every frame is quadratic in the conversation: at
+/// 100,000 replayed rows a viewport move cost about 90 ms. Every row's wrapped
+/// line count is kept, so the offset of any line is known; only the rows on
+/// screen have their strings built. The transcript only grows at the end, so an
+/// append counts the new rows and keeps every earlier entry; a streaming answer
+/// changes the last row alone. The epoch covers `truncate`, `fold` and `clear`,
+/// where an index may name a different row than the cache remembers.
+#[derive(Debug, Default)]
+pub(crate) struct TranscriptCache {
+    width: usize,
+    glyphs: Option<Glyphs>,
+    palette: Option<&'static Palette>,
+    epoch: u64,
+    rows: Vec<CountedRow>,
+    visible: Vec<VisibleRow>,
+    visible_tick: u64,
+    segments: Vec<Segment>,
+    /// Rows the segment table covers; `usize::MAX` forces a rebuild.
+    planned: usize,
+    planned_expanded: bool,
+    total: usize,
+}
+
+impl TranscriptCache {
+    fn sync(
+        &mut self,
+        transcript: &crate::transcript::Transcript,
+        width: usize,
+        glyphs: Glyphs,
+        palette: &'static Palette,
+        expanded: bool,
+        running: Option<(usize, char)>,
+    ) {
+        let width_stale =
+            self.width != width || self.glyphs != Some(glyphs) || self.epoch != transcript.epoch();
+        if width_stale {
+            self.width = width;
+            self.glyphs = Some(glyphs);
+            self.rows.clear();
+            self.visible.clear();
+            self.segments.clear();
+            self.planned = usize::MAX;
+            self.total = 0;
         }
-        let marker = "queued: ";
-        let indent = " ".repeat(marker.len());
-        let wrap_width = width.saturating_sub(marker.len()).max(1);
-        for (index, chunk) in niki_render::wrap(prompt, wrap_width)
-            .into_iter()
-            .enumerate()
+        if !self.palette.is_some_and(|held| std::ptr::eq(held, palette)) {
+            // Styles ride on the cached lines, so a palette switch must drop
+            // them. Counts do not depend on colour.
+            self.visible.clear();
+            self.palette = Some(palette);
+        }
+        self.epoch = transcript.epoch();
+        let rows = transcript.rows();
+        if self.rows.len() > rows.len() {
+            self.rows.truncate(rows.len());
+            self.visible.retain(|row| row.index < rows.len());
+            self.planned = usize::MAX;
+        }
+        // Only appended rows and the streaming last row can differ from what
+        // was counted: every earlier row is immutable until the epoch moves.
+        let from = self.rows.len();
+        for row in rows.iter().skip(from) {
+            self.rows.push(count_row(row, width, glyphs));
+        }
+        if let Some((at, _)) = running {
+            self.invalidate_visible(at);
+        }
+        if from == rows.len() && !rows.is_empty() {
+            let last = rows.len() - 1;
+            let fingerprint = Fingerprint::of(&rows[last]);
+            if self.rows[last].fingerprint != fingerprint {
+                self.rows[last] = count_row(&rows[last], width, glyphs);
+                self.invalidate_visible(last);
+            }
+        }
+        self.plan(expanded);
+    }
+
+    fn invalidate_visible(&mut self, index: usize) {
+        self.visible.retain(|row| row.index != index);
+    }
+
+    /// Keep the segment table in step with the rows that were just counted.
+    fn plan(&mut self, expanded: bool) {
+        let len = self.rows.len();
+        if self.planned == usize::MAX || self.planned_expanded != expanded || self.planned > len {
+            self.rebuild(expanded);
+            return;
+        }
+        if self.planned < len {
+            let appended_tool = self.rows[self.planned..]
+                .iter()
+                .any(|row| is_tool_row(row.fingerprint.kind));
+            if !expanded && appended_tool {
+                // A growing run can move the fold notice and hide earlier rows,
+                // so the offsets before it cannot be extended in place.
+                self.rebuild(expanded);
+                return;
+            }
+            self.extend();
+            return;
+        }
+        // Same rows: streaming may have changed the last row's line count. Its
+        // segment is always the last one painted.
+        if len > 0 {
+            let last = len - 1;
+            let new_len = self.rows[last].lines as usize;
+            if let Some(segment) = self.segments.last_mut()
+                && segment.row == last
+                && segment.len != new_len
+            {
+                self.total = self.total - segment.len + new_len;
+                segment.len = new_len;
+            }
+        }
+    }
+
+    fn extend(&mut self) {
+        let mut offset = self.total;
+        let mut emitted = !self.segments.is_empty();
+        for index in self.planned..self.rows.len() {
+            let len = self.rows[index].lines as usize;
+            let blank = emitted;
+            self.segments.push(Segment {
+                start: offset,
+                row: index,
+                blank,
+                len,
+                hidden: 0,
+            });
+            offset += usize::from(blank) + len;
+            emitted = true;
+        }
+        self.total = offset;
+        self.planned = self.rows.len();
+    }
+
+    fn rebuild(&mut self, expanded: bool) {
+        self.segments.clear();
+        let mut offset = 0usize;
+        let mut hidden = 0usize;
+        let mut emitted = false;
+        for index in 0..self.rows.len() {
+            let kind = self.rows[index].fingerprint.kind;
+            if hidden == 0 && is_tool_row(kind) && !expanded {
+                let run = self.rows[index..]
+                    .iter()
+                    .take_while(|row| is_tool_row(row.fingerprint.kind))
+                    .count();
+                if run > TOOL_ROWS_SHOWN {
+                    hidden = run - TOOL_ROWS_SHOWN;
+                    let blank = emitted;
+                    self.segments.push(Segment {
+                        start: offset,
+                        row: usize::MAX,
+                        blank,
+                        len: 1,
+                        hidden,
+                    });
+                    offset += usize::from(blank) + 1;
+                    emitted = true;
+                }
+            }
+            if hidden > 0 && is_tool_row(kind) {
+                hidden -= 1;
+                continue;
+            }
+            hidden = 0;
+            let len = self.rows[index].lines as usize;
+            let blank = emitted;
+            self.segments.push(Segment {
+                start: offset,
+                row: index,
+                blank,
+                len,
+                hidden: 0,
+            });
+            offset += usize::from(blank) + len;
+            emitted = true;
+        }
+        self.total = offset;
+        self.planned = self.rows.len();
+        self.planned_expanded = expanded;
+    }
+
+    /// Painted lines, queued prompts included.
+    fn total_lines(&self, queued: &[Vec<Line<'static>>]) -> usize {
+        let mut total = self.total;
+        let mut emitted = !self.segments.is_empty();
+        for lines in queued {
+            total += usize::from(emitted) + lines.len();
+            emitted = true;
+        }
+        total
+    }
+
+    /// The painted lines from `start`, at most `height`, queued prompts
+    /// included. Only these lines are built.
+    fn window(
+        &mut self,
+        rows: &[Row],
+        queued: &[Vec<Line<'static>>],
+        paint: Paint,
+        start: usize,
+        height: usize,
+    ) -> Vec<Line<'static>> {
+        let end = start.saturating_add(height);
+        let mut out = Vec::with_capacity(height);
+        let first = self.segments.partition_point(|segment| {
+            segment.start + usize::from(segment.blank) + segment.len <= start
+        });
+        for position in first..self.segments.len() {
+            let segment = self.segments[position];
+            if segment.start >= end {
+                break;
+            }
+            let mut at = segment.start;
+            if segment.blank {
+                if (start..end).contains(&at) {
+                    out.push(Line::default());
+                }
+                at += 1;
+            }
+            if segment.row == usize::MAX {
+                if (start..end).contains(&at) {
+                    out.push(notice_line(segment.hidden, paint.width, paint.palette));
+                }
+                at += 1;
+            } else {
+                let lines = self.visible_lines(rows, segment.row, paint);
+                for line in lines {
+                    if (start..end).contains(&at) {
+                        out.push(line.clone());
+                    }
+                    at += 1;
+                }
+            }
+            if at >= end {
+                break;
+            }
+        }
+        let mut at = self.total;
+        let mut emitted = !self.segments.is_empty();
+        for lines in queued {
+            if emitted {
+                if (start..end).contains(&at) {
+                    out.push(Line::default());
+                }
+                at += 1;
+            }
+            for line in lines {
+                if (start..end).contains(&at) {
+                    out.push(line.clone());
+                }
+                at += 1;
+            }
+            emitted = true;
+            if at >= end {
+                break;
+            }
+        }
+        out
+    }
+
+    /// The wrapped lines for one row, building them on a miss.
+    fn visible_lines(&mut self, rows: &[Row], index: usize, paint: Paint) -> &[Line<'static>] {
+        let Paint {
+            width,
+            glyphs,
+            palette,
+            running,
+        } = paint;
+        let fingerprint = self.rows[index].fingerprint;
+        if let Some(position) = self
+            .visible
+            .iter()
+            .position(|row| row.index == index && row.fingerprint == fingerprint)
         {
+            self.visible_tick = self.visible_tick.wrapping_add(1);
+            let used = self.visible_tick;
+            self.visible[position].used = used;
+            return &self.visible[position].lines;
+        }
+        let activity = running
+            .filter(|(at, _)| *at == index)
+            .map(|(_, glyph)| glyph);
+        let lines = render_row(&rows[index], width, glyphs, palette, activity);
+        self.visible_tick = self.visible_tick.wrapping_add(1);
+        let used = self.visible_tick;
+        if self.visible.len() >= VISIBLE_ROWS {
+            if let Some((position, _)) = self
+                .visible
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, row)| row.used)
+            {
+                self.visible.swap_remove(position);
+            }
+        }
+        self.visible.push(VisibleRow {
+            index,
+            fingerprint,
+            used,
+            lines,
+        });
+        &self.visible.last().expect("just pushed").lines
+    }
+}
+
+/// One frame's view over the cached rows.
+struct TranscriptLayout<'a> {
+    transcript: &'a crate::transcript::Transcript,
+    cache: &'a mut TranscriptCache,
+    width: usize,
+    expanded: bool,
+    glyphs: Glyphs,
+    palette: &'static Palette,
+    running: Option<(usize, char)>,
+    queued: Vec<Vec<Line<'static>>>,
+}
+
+impl TranscriptLayout<'_> {
+    fn total(&mut self) -> usize {
+        self.cache.sync(
+            self.transcript,
+            self.width,
+            self.glyphs,
+            self.palette,
+            self.expanded,
+            self.running,
+        );
+        self.cache.total_lines(&self.queued)
+    }
+
+    /// The lines the screen shows, from `start` for `height` rows.
+    ///
+    /// Only the visible window is built: everything above it is counted, not
+    /// wrapped, which is what keeps a 100,000-row transcript inside one frame.
+    fn window(&mut self, start: usize, height: usize) -> Vec<Line<'static>> {
+        self.cache.sync(
+            self.transcript,
+            self.width,
+            self.glyphs,
+            self.palette,
+            self.expanded,
+            self.running,
+        );
+        self.cache.window(
+            self.transcript.rows(),
+            &self.queued,
+            Paint {
+                width: self.width,
+                glyphs: self.glyphs,
+                palette: self.palette,
+                running: self.running,
+            },
+            start,
+            height,
+        )
+    }
+}
+
+/// The fold notice before a run of tool rows.
+fn notice_line(hidden: usize, width: usize, palette: &'static Palette) -> Line<'static> {
+    Line::from(Span::styled(
+        clip(
+            &format!("  {hidden} earlier tool calls · ctrl+e shows all"),
+            width,
+        )
+        .0,
+        palette.muted_style(),
+    ))
+}
+
+/// Cells a row's marker takes before its text.
+fn marker_width(kind: RowKind, glyphs: Glyphs) -> usize {
+    match kind {
+        RowKind::User => niki_render::display_width(glyphs.user) + 1,
+        RowKind::Assistant => niki_render::display_width(glyphs.assistant) + 1,
+        // The activity glyph and the static glyph are both one cell.
+        RowKind::ToolCall => 2,
+        RowKind::ToolResult => niki_render::display_width(glyphs.ok) + 1,
+        RowKind::Error => niki_render::display_width(glyphs.failed) + 1,
+        RowKind::Notice => 2,
+        RowKind::Diff | RowKind::Summary | RowKind::SummaryFailed => 0,
+    }
+}
+
+/// Count one row's wrapped lines without building them.
+fn count_row(row: &Row, width: usize, glyphs: Glyphs) -> CountedRow {
+    let lines = match row.kind {
+        RowKind::Diff => 1 + row.rendered.as_ref().map_or(0, Vec::len),
+        RowKind::Summary | RowKind::SummaryFailed => 1,
+        kind => {
+            let text = match &row.title {
+                Some(title) => format!("{title} {}", row.text),
+                None => row.text.clone(),
+            };
+            let inner = width.saturating_sub(marker_width(kind, glyphs)).max(1);
+            niki_render::wrap_rows(&text, inner)
+        }
+    };
+    CountedRow {
+        fingerprint: Fingerprint::of(row),
+        lines: u32::try_from(lines).unwrap_or(u32::MAX),
+    }
+}
+/// Wrap one row exactly as the screen paints it.
+fn render_row(
+    row: &Row,
+    width: usize,
+    glyphs: Glyphs,
+    palette: &'static Palette,
+    activity: Option<char>,
+) -> Vec<Line<'static>> {
+    if row.kind == RowKind::Diff {
+        let mut lines = Vec::with_capacity(1 + row.rendered.as_ref().map_or(0, Vec::len));
+        let title = row.title.clone().unwrap_or_default();
+        lines.push(Line::from(Span::styled(
+            clip(&title, width).0,
+            palette.accent_style(),
+        )));
+        for line in row.rendered.iter().flatten() {
+            lines.push(rendered_line(line, width));
+        }
+        return lines;
+    }
+    // The closing line of a turn is one row, always: it is a report, not
+    // prose, so a narrow screen elides it instead of spilling it over two.
+    if matches!(row.kind, RowKind::Summary | RowKind::SummaryFailed) {
+        let style = if row.kind == RowKind::SummaryFailed {
+            palette.error_style()
+        } else {
+            palette.muted_style()
+        };
+        return vec![Line::from(Span::styled(clip(&row.text, width).0, style))];
+    }
+    let (marker, style) = match row.kind {
+        RowKind::User => (format!("{} ", glyphs.user), palette.accent_style()),
+        RowKind::Assistant => (format!("{} ", glyphs.assistant), palette.body_style()),
+        RowKind::ToolCall => {
+            // A call that is still running carries the activity marker, so a
+            // long step reads as alive rather than frozen.
+            let glyph = activity.map_or_else(|| glyphs.tool.to_owned(), |glyph| glyph.to_string());
+            (format!("{glyph} "), palette.muted_style())
+        }
+        RowKind::ToolResult => (format!("{} ", glyphs.ok), palette.ok_style()),
+        RowKind::Error => (format!("{} ", glyphs.failed), palette.error_style()),
+        RowKind::Notice => ("- ".to_owned(), palette.muted_style()),
+        RowKind::Summary | RowKind::SummaryFailed | RowKind::Diff => unreachable!(),
+    };
+    let indent = " ".repeat(niki_render::display_width(&marker));
+    let wrap_width = width
+        .saturating_sub(niki_render::display_width(&marker))
+        .max(1);
+    let text = match &row.title {
+        Some(title) => format!("{title} {}", row.text),
+        None => row.text.clone(),
+    };
+    let wrapped = niki_render::wrap(&text, wrap_width);
+    let mut lines = Vec::with_capacity(wrapped.len());
+    for (index, chunk) in wrapped.into_iter().enumerate() {
+        let lead = if index == 0 {
+            marker.clone()
+        } else {
+            indent.clone()
+        };
+        lines.push(Line::from(vec![
+            Span::styled(lead, palette.muted_style()),
+            Span::styled(chunk, style),
+        ]));
+    }
+    lines
+}
+
+/// The `queued: ` rows under the transcript.
+fn queued_lines(prompt: &str, width: usize, palette: &'static Palette) -> Vec<Line<'static>> {
+    let marker = "queued: ";
+    let indent = " ".repeat(marker.len());
+    let wrap_width = width.saturating_sub(marker.len()).max(1);
+    niki_render::wrap(prompt, wrap_width)
+        .into_iter()
+        .enumerate()
+        .map(|(index, chunk)| {
             let lead = if index == 0 {
                 marker.to_owned()
             } else {
                 indent.clone()
             };
-            lines.push(Line::from(vec![
+            Line::from(vec![
                 Span::styled(lead, palette.muted_style()),
                 Span::styled(chunk, palette.muted_style()),
-            ]));
-        }
-    }
-    lines
+            ])
+        })
+        .collect()
 }
 
 /// Whether a row belongs to a run of tool work.
 fn is_tool_row(kind: RowKind) -> bool {
     matches!(kind, RowKind::ToolCall | RowKind::ToolResult)
-}
-
-/// How many tool rows the run starting at `start` holds.
-fn tool_run(rows: &[Row], start: usize) -> usize {
-    rows[start..]
-        .iter()
-        .take_while(|row| is_tool_row(row.kind))
-        .count()
 }
 
 /// Tool rows a collapsed run keeps on screen, newest last.
@@ -677,6 +1769,153 @@ fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::display_dir_in;
+    use super::{TranscriptCache, TranscriptLayout, VISIBLE_ROWS};
+    use crate::app::{App, SessionInfo};
+    use std::path::PathBuf;
+
+    fn perf_app(history: usize) -> App {
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: niki_policy::Mode::Manual,
+            cwd: PathBuf::from("/fixture"),
+        });
+        for index in 0..history {
+            if index % 2 == 0 {
+                app.transcript.push_user(format!(
+                    "history row {index}: the quick brown fox jumps over the lazy dog"
+                ));
+            } else {
+                app.transcript.push_assistant(&format!(
+                    "history row {index}: the quick brown fox jumps over the lazy dog"
+                ));
+                app.transcript.end_stream();
+            }
+        }
+        app
+    }
+
+    /// P13 measurement, not a gate: run with
+    /// `cargo test --release -p niki-tui-live p13_render -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "P13 measurement harness"]
+    fn p13_render_preparation_at_replay_sizes() {
+        for history in [1_000usize, 10_000, 100_000] {
+            let mut app = perf_app(history);
+            let mut cache = TranscriptCache::default();
+            let palette = app.palette;
+            let marks = app.marks();
+            let expanded = app.tools_expanded();
+            let mut cold = None;
+            let mut samples = Vec::new();
+            for frame in 0..31 {
+                let queued = Vec::new();
+                let start_at = std::time::Instant::now();
+                let mut layout = TranscriptLayout {
+                    transcript: &app.transcript,
+                    cache: &mut cache,
+                    width: 120,
+                    expanded,
+                    glyphs: marks,
+                    palette,
+                    running: None,
+                    queued,
+                };
+                let total = layout.total();
+                app.scroll.clamp(total, 35);
+                if frame % 2 == 0 {
+                    app.scroll.up(35);
+                } else {
+                    app.scroll.down(35);
+                }
+                let start = app.scroll.start(total, 35);
+                let _ = layout.window(start, 35);
+                let elapsed = start_at.elapsed().as_secs_f64() * 1000.0;
+                if frame == 0 {
+                    cold = Some(elapsed);
+                } else {
+                    samples.push(elapsed);
+                }
+            }
+            samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let p95 = samples[(samples.len() as f64 * 0.95).ceil() as usize - 1];
+            eprintln!(
+                "P13 history={history} cold_ms={:.3} steady_p95_ms={:.3} median_ms={:.3}",
+                cold.unwrap_or(0.0),
+                p95,
+                samples[samples.len() / 2]
+            );
+        }
+    }
+
+    #[test]
+    fn the_layout_cache_stays_bounded_and_recounts_on_resize() {
+        let mut app = perf_app(2_000);
+        let mut cache = TranscriptCache::default();
+        let palette = app.palette;
+        let marks = app.marks();
+        let expanded = app.tools_expanded();
+        let total80 = {
+            let mut layout = TranscriptLayout {
+                transcript: &app.transcript,
+                cache: &mut cache,
+                width: 80,
+                expanded,
+                glyphs: marks,
+                palette,
+                running: None,
+                queued: Vec::new(),
+            };
+            let total = layout.total();
+            let mut start = 0;
+            while start < total {
+                let _ = layout.window(start, 35);
+                start += 35;
+            }
+            assert!(
+                layout.cache.visible.len() <= VISIBLE_ROWS,
+                "{} rows held, cap {VISIBLE_ROWS}",
+                layout.cache.visible.len()
+            );
+            total
+        };
+        // A narrower width wraps to at least as many lines; the count is
+        // re-derived rather than reused from the old width.
+        let total40 = {
+            let mut layout = TranscriptLayout {
+                transcript: &app.transcript,
+                cache: &mut cache,
+                width: 40,
+                expanded,
+                glyphs: marks,
+                palette,
+                running: None,
+                queued: Vec::new(),
+            };
+            layout.total()
+        };
+        assert!(
+            total40 > total80,
+            "40 columns wrapped to {total40}, 80 to {total80}"
+        );
+        assert_eq!(cache.rows.len(), app.transcript.rows().len());
+        app.transcript.push_assistant("one more row");
+        app.transcript.end_stream();
+        let total_after = {
+            let mut layout = TranscriptLayout {
+                transcript: &app.transcript,
+                cache: &mut cache,
+                width: 40,
+                expanded,
+                glyphs: marks,
+                palette,
+                running: None,
+                queued: Vec::new(),
+            };
+            layout.total()
+        };
+        assert!(total_after > total40, "an appended row adds lines");
+        assert!(cache.visible.len() <= VISIBLE_ROWS);
+    }
 
     #[test]
     fn the_home_directory_collapses_to_a_tilde() {

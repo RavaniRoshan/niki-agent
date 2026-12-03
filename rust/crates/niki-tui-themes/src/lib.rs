@@ -329,6 +329,25 @@ impl GlyphMode {
         }
     }
 
+    /// Resolve the setting from configuration and the environment.
+    ///
+    /// `NIKI_ASCII` wins when it names a mode, so a recording or a CI run is
+    /// deterministic even when the file asks for the other one. An
+    /// unrecognised value in either place falls through to the other, then to
+    /// [`Self::Unicode`].
+    #[must_use]
+    pub fn resolve(config: Option<&str>, environment: Option<&str>) -> Self {
+        let mode = |value: &str| match value.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" | "ascii" => Some(Self::Ascii),
+            "0" | "false" | "no" | "off" | "unicode" | "braille" => Some(Self::Unicode),
+            _ => None,
+        };
+        environment
+            .and_then(mode)
+            .or_else(|| config.and_then(mode))
+            .unwrap_or(Self::Unicode)
+    }
+
     /// Whether the ASCII registry is selected.
     #[must_use]
     pub fn is_ascii(self) -> bool {
@@ -553,6 +572,32 @@ mod tests {
         }
         assert_eq!(seen.len(), PALETTES.len());
         assert_eq!(next_palette("unknown").name, HIGH_CONTRAST.name);
+    }
+
+    #[test]
+    fn glyph_resolution_prefers_the_environment() {
+        assert_eq!(
+            GlyphMode::resolve(Some("ascii"), Some("0")),
+            GlyphMode::Unicode
+        );
+        assert_eq!(
+            GlyphMode::resolve(Some("unicode"), Some("1")),
+            GlyphMode::Ascii
+        );
+        assert_eq!(GlyphMode::resolve(Some("ascii"), None), GlyphMode::Ascii);
+        assert_eq!(
+            GlyphMode::resolve(Some("unicode"), None),
+            GlyphMode::Unicode
+        );
+        assert_eq!(GlyphMode::resolve(None, Some("0")), GlyphMode::Unicode);
+        assert_eq!(
+            GlyphMode::resolve(Some("nonsense"), Some("nonsense")),
+            GlyphMode::Unicode
+        );
+        assert_eq!(
+            GlyphMode::resolve(Some("nonsense"), Some("ascii")),
+            GlyphMode::Ascii
+        );
     }
 
     #[test]

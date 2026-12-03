@@ -108,13 +108,16 @@ so pass `--quiet` when a job's log should hold only the result.
 | `start` | `model`, `session`, `cwd` |
 | `text` | `delta` |
 | `tool_call` | `id`, `name`, `arguments` (the parsed JSON, or `{"raw": …}` when it does not parse) |
-| `tool_result` | `id`, `name`, `ok`, `text`, and `truncated` when the text was cut |
+| `tool_result` | `id`, `name`, `ok`, `text`, `truncated` when the text was cut, and `process` when a command ran |
 | `usage` | `input`, `output`, `total` |
 | `error` | `message` |
 | `end` | `reason`, `steps`, `tool_calls`, `usage` with `input` and `output` |
 
 A tool result longer than 4096 bytes is cut and its line gains
-`"truncated": true`. Notices, the step limit and a cancellation produce no line
+`"truncated": true`. When the tool ran a process, `process` carries
+`exit_code` (`null` when a signal ended it), `duration_ms`, `stdout_bytes`,
+`stderr_bytes`, `stdout_truncated` and `stderr_truncated`. `ok` reports whether
+the tool ran, not whether its command exited zero. Notices, the step limit and a cancellation produce no line
 of their own: `end` carries `reason` `cancelled` or `step_limit`. When the turn
 fails, `error` comes first, then `end` with reason `error`, and the process exits
 1.
@@ -172,7 +175,9 @@ call; the editor's answer decides what the turn does. `authenticate`,
 
 `session/new` takes the workspace in `cwd` and returns a `sessionId` plus the
 available modes. `session/load` replays a saved transcript when the session
-store is open, and `initialize` reports `loadSession` for that capability.
+store is open, and the next prompt continues from the same prompts, answers and
+images; `initialize` reports `loadSession` for that capability and advertises
+image prompts, which are decoded and persisted like the app's.
 Sessions from `--acp` are saved in the same `sessions.db` as the app and
 headless runs, so their ids work with `niki sessions list` and `--resume`.
 

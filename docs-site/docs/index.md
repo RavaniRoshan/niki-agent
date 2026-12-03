@@ -54,8 +54,8 @@ bash "niki-${VERSION}-linux-x86_64/install.sh"
 
 macOS publishes `niki-<version>-macos-aarch64.tar.gz` and
 `niki-<version>-macos-x86_64.tar.gz`; the installer chooses by `uname -m`.
-Windows has a `.zip` archive; CI builds it, but it has not been executed on
-Windows, so treat that platform as beta.
+Windows has a `.zip` archive; CI builds, installs and starts it (`--version`),
+but a full turn there is untested, so treat that platform as beta.
 
 Then name a model in `~/.niki/config.toml` and export its key:
 

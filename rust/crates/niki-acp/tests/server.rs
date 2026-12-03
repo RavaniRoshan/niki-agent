@@ -14,7 +14,8 @@ use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 use niki_acp::{AgentFactory, ServerError, ServerOptions, SessionSeed, serve};
 use niki_agent::{Agent, AgentConfig, AllowList};
-use niki_provider::{ChatRequest, Provider, ProviderError, StopReason, StreamEvent};
+use niki_provider::{ChatRequest, Image, Provider, ProviderError, StopReason, StreamEvent};
+use niki_session::SessionStore;
 use niki_tools::{Registry, Tool, ToolContext, ToolError, ToolOutput};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
@@ -177,7 +178,8 @@ where
                 .with_registry(build())
                 .with_policy(seed.mode, AllowList::parse(""))
                 .with_cancel(seed.cancel)
-                .with_approver(seed.approver),
+                .with_approver(seed.approver)
+                .with_history(seed.history),
         )
     })
 }
@@ -331,7 +333,7 @@ async fn run_prompt(harness: &mut Harness, session: &str, text: &str) -> Value {
 }
 
 #[tokio::test]
-async fn initialize_echoes_the_version_and_advertises_text_prompts() {
+async fn initialize_echoes_the_version_and_advertises_text_and_image_prompts() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = dir.path().join("sessions.db");
     let provider = Scripted::new(Vec::new());
@@ -354,7 +356,8 @@ async fn initialize_echoes_the_version_and_advertises_text_prompts() {
     );
     assert_eq!(
         response["result"]["agentCapabilities"]["promptCapabilities"]["image"],
-        json!(false)
+        json!(true),
+        "the server decodes image blocks, so it must advertise them"
     );
     assert_eq!(response["result"]["agentInfo"]["name"], json!("niki"));
 }
@@ -414,6 +417,135 @@ async fn a_prompt_streams_the_answer_and_session_load_replays_it() {
         json!("hello there")
     );
     assert!(chunks[0]["params"]["update"]["messageId"].is_string());
+}
+
+#[tokio::test]
+async fn a_load_seeds_the_next_request_with_the_replayed_conversation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().join("sessions.db");
+    let provider = Scripted::new(vec![
+        text_turn("constraint A is the twenty-line limit"),
+        text_turn("it still holds"),
+    ]);
+    let mut harness = Harness::start(
+        factory(Arc::clone(&provider), Registry::new),
+        ServerOptions::new().with_store(&store),
+    );
+    harness
+        .call("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let session = new_session(&mut harness, dir.path()).await;
+    run_prompt(&mut harness, &session, "remember: constraint A").await;
+
+    harness
+        .call(
+            "session/load",
+            json!({
+                "cwd": dir.path().to_str().expect("utf-8"),
+                "sessionId": session,
+                "mcpServers": [],
+            }),
+        )
+        .await;
+    run_prompt(&mut harness, &session, "does constraint A still hold?").await;
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    let second = &requests[1];
+    let contents: Vec<&str> = second
+        .messages
+        .iter()
+        .map(|message| message.content.as_str())
+        .collect();
+    assert_eq!(
+        contents,
+        vec![
+            "remember: constraint A",
+            "constraint A is the twenty-line limit",
+            "does constraint A still hold?",
+        ],
+        "a load must rebuild the conversation the next request continues"
+    );
+}
+
+#[tokio::test]
+async fn a_prompt_image_is_stored_and_replayed_to_the_model() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = dir.path().join("sessions.db");
+    let provider = Scripted::new(vec![text_turn("seen"), text_turn("still seen")]);
+    let mut harness = Harness::start(
+        factory(Arc::clone(&provider), Registry::new),
+        ServerOptions::new().with_store(&store),
+    );
+    harness
+        .call("initialize", json!({ "protocolVersion": 1 }))
+        .await;
+    let session = new_session(&mut harness, dir.path()).await;
+
+    let response = harness
+        .call(
+            "session/prompt",
+            json!({
+                "sessionId": session,
+                "prompt": [
+                    { "type": "text", "text": "look at this" },
+                    { "type": "image", "data": png_base64(), "mimeType": "image/png" },
+                ],
+            }),
+        )
+        .await;
+    assert_eq!(response["result"]["stopReason"], json!("end_turn"));
+
+    let session_id = SessionStore::open(&store)
+        .expect("store")
+        .list()
+        .expect("list")
+        .into_iter()
+        .find(|summary| summary.id.as_str() == session)
+        .expect("the stored session")
+        .id;
+    let rows = SessionStore::open(&store)
+        .expect("store")
+        .load(&session_id)
+        .expect("load");
+    let user = rows
+        .iter()
+        .find(|row| row.role == "user")
+        .expect("the user row");
+    assert_eq!(user.images.len(), 1, "the prompt image is persisted");
+
+    harness
+        .call(
+            "session/load",
+            json!({
+                "cwd": dir.path().to_str().expect("utf-8"),
+                "sessionId": session,
+                "mcpServers": [],
+            }),
+        )
+        .await;
+    run_prompt(&mut harness, &session, "and now?").await;
+
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    let first = &requests[1].messages[0];
+    assert_eq!(first.content, "look at this");
+    assert_eq!(
+        first.images.len(),
+        1,
+        "the next request carries the image the load read back"
+    );
+}
+
+/// A 2×1 PNG header, encoded the way an editor sends it.
+fn png_base64() -> String {
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(&13u32.to_be_bytes());
+    bytes.extend_from_slice(b"IHDR");
+    bytes.extend_from_slice(&2u32.to_be_bytes());
+    bytes.extend_from_slice(&1u32.to_be_bytes());
+    bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+    Image::from_bytes("image", bytes).expect("a png").base64()
 }
 
 #[tokio::test]

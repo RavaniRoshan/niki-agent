@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
@@ -201,6 +202,41 @@ async fn an_allow_listed_command_runs_in_manual_mode() {
 
     assert_eq!(outcome.tool_calls, 1);
     assert!(dir.path().join("ran.txt").exists());
+}
+
+#[tokio::test]
+async fn a_nonzero_exit_is_a_dispatch_success_with_its_process_outcome() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(vec![
+        tool_turn("call-1", "shell", r#"{"command":"exit 3"}"#),
+        text_turn("seen"),
+    ]);
+    let mut agent =
+        agent(provider, dir.path(), config()).with_policy(Mode::Yolo, AllowList::parse(""));
+
+    let mut events = Vec::new();
+    agent
+        .run("run it", &mut |event| events.push(event.clone()))
+        .await
+        .expect("run");
+
+    let (text, is_error, execution) = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::ToolEnd {
+                output,
+                is_error,
+                execution,
+                ..
+            } => Some((output.clone(), *is_error, execution.clone())),
+            _ => None,
+        })
+        .expect("a tool result");
+    assert!(!is_error, "a command that ran dispatched fine: {text}");
+    let outcome = execution.expect("the process outcome");
+    assert_eq!(outcome.exit_code, Some(3));
+    assert!(!outcome.succeeded());
+    assert!(text.contains("exit_code: 3"), "{text}");
 }
 
 #[tokio::test]
@@ -1259,4 +1295,79 @@ async fn a_turn_without_images_sends_none() {
 
     let request = provider.requests().remove(0);
     assert!(request.messages[0].images.is_empty());
+}
+
+/// A provider whose stream never produces an event, like a server that took
+/// the request and went quiet.
+struct Silent;
+
+impl Provider for Silent {
+    fn name(&self) -> &str {
+        "silent"
+    }
+
+    fn stream(
+        &self,
+        _request: ChatRequest,
+    ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
+        futures_util::stream::pending().boxed()
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_wakes_a_silent_provider_stream() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cancel = CancelHandle::new();
+    let mut agent = Agent::new(
+        Box::new(Silent),
+        ToolContext::new(dir.path()).expect("workspace"),
+        config(),
+    )
+    .with_cancel(cancel.clone());
+    let canceller = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        cancel.cancel();
+    });
+
+    let started = Instant::now();
+    let outcome = agent.run("are you there", &mut |_| {}).await.expect("run");
+    canceller.await.expect("the canceller");
+
+    assert_eq!(outcome.stop, StopReason::Other("cancelled".to_owned()));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(agent.messages()[0].content, "are you there");
+}
+
+#[tokio::test]
+async fn a_cancel_stops_a_blocked_shell_command() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let provider = Scripted::new(vec![tool_turn(
+        "call-1",
+        "shell",
+        r#"{"command":"sleep 30"}"#,
+    )]);
+    let cancel = CancelHandle::new();
+    let mut agent = agent(provider, dir.path(), config())
+        .with_policy(Mode::Yolo, AllowList::parse(""))
+        .with_cancel(cancel.clone());
+    let canceller = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        cancel.cancel();
+    });
+
+    let started = Instant::now();
+    let outcome = agent.run("wait a while", &mut |_| {}).await.expect("run");
+    canceller.await.expect("the canceller");
+
+    assert_eq!(outcome.stop, StopReason::Other("cancelled".to_owned()));
+    assert_eq!(outcome.tool_calls, 0, "the command never finished");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "took {:?}",
+        started.elapsed()
+    );
 }

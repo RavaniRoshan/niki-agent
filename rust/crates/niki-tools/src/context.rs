@@ -15,6 +15,9 @@ pub struct ToolContext {
     /// The processes `shell` started in the background. `None` in a run with no
     /// screen, where nothing could list or stop them.
     pub processes: Option<Arc<Processes>>,
+    /// Which boundary a shell command runs inside. `restricted` is enforced by
+    /// [`niki_exec::shell_command_for`]; this crate never falls back to the host.
+    pub sandbox: niki_exec::Profile,
 }
 
 impl fmt::Debug for ToolContext {
@@ -24,6 +27,7 @@ impl fmt::Debug for ToolContext {
             .field("root", &self.root)
             .field("asker", &self.asker.is_some())
             .field("processes", &self.processes.is_some())
+            .field("sandbox", &self.sandbox)
             .finish()
     }
 }
@@ -39,7 +43,18 @@ impl ToolContext {
             root: canonical,
             asker: None,
             processes: None,
+            sandbox: niki_exec::Profile::Host,
         })
+    }
+
+    /// Run shell commands inside `profile` instead of the host.
+    ///
+    /// A restricted context whose sandbox is unavailable refuses every shell
+    /// command; the error names what is missing.
+    #[must_use]
+    pub fn with_profile(mut self, profile: niki_exec::Profile) -> Self {
+        self.sandbox = profile;
+        self
     }
 
     /// Attach the channel `request_user_input` uses to reach the person.

@@ -33,8 +33,6 @@ export interface BenchmarkStory {
   metric: string;
   before: string;
   after: string;
-  beforePct: number;
-  afterPct: number;
   method: string;
   verification: string;
   command: string;
@@ -528,8 +526,6 @@ export const BENCHMARK_STORIES: BenchmarkStory[] = [
     metric: '1 binary',
     before: 'Runtime plus package manager',
     after: 'One Rust executable',
-    beforePct: 100,
-    afterPct: 12,
     method:
       'The workspace links the turn loop, tool registry, approval policy, provider adapters, session store, MCP client, skills, hooks, and terminal UI into a single niki executable.',
     verification:
@@ -543,8 +539,6 @@ export const BENCHMARK_STORIES: BenchmarkStory[] = [
     metric: '1 line',
     before: 'Toolchain setup',
     after: 'Install script',
-    beforePct: 100,
-    afterPct: 20,
     method:
       'install/install.sh on Linux and WSL and install/install.ps1 on Windows fetch the release archive, verify the checksum file, and install the niki binary.',
     verification:
@@ -558,8 +552,6 @@ export const BENCHMARK_STORIES: BenchmarkStory[] = [
     metric: 'SQLite',
     before: 'Lost on exit',
     after: '/resume',
-    beforePct: 100,
-    afterPct: 8,
     method:
       'Turns are written to a local SQLite session store under ~/.niki. /threads browses them and previews each first prompt, /resume lists and restores one, /compact folds older turns into a summary, and /clear starts a fresh session.',
     verification:
@@ -573,8 +565,6 @@ export const BENCHMARK_STORIES: BenchmarkStory[] = [
     metric: '4 themes',
     before: 'Unverified terminal hues',
     after: 'Floors asserted in tests',
-    beforePct: 45,
-    afterPct: 100,
     method:
       'The theme crate computes WCAG relative luminance for every text, muted, accent, error, ok, and border pair in niki, high-contrast, colorblind, and mono.',
     verification:
@@ -588,8 +578,6 @@ export const BENCHMARK_STORIES: BenchmarkStory[] = [
     metric: 'no dead keys',
     before: 'Docs drifting from bindings',
     after: 'Single live binding registry',
-    beforePct: 62,
-    afterPct: 100,
     method:
       'One table in crates/niki-tui backs Ctrl+N, Shift+Tab, y and n approvals, ?, and the scroll keys.',
     verification:

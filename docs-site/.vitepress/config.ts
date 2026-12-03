@@ -93,6 +93,7 @@ export default defineConfig({
           { text: 'Providers', link: '/providers/' },
           { text: 'Permissions', link: '/permissions' },
           { text: 'Sessions', link: '/sessions' },
+          { text: 'Page preview', link: '/preview' },
           { text: 'Headless and scripted runs', link: '/headless' },
           { text: 'Keyboard reference', link: '/keyboard' },
           { text: 'Status line', link: '/status-line' },

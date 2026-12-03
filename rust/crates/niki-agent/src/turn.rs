@@ -13,7 +13,7 @@ use niki_provider::openai::ToolCallAssembler;
 use niki_provider::{
     ChatRequest, Image, Message, Provider, Role, StopReason, StreamEvent, ToolCall, ToolSpec, Usage,
 };
-use niki_tools::{Asker, Registry, ToolContext};
+use niki_tools::{Asker, CommandOutcome, Registry, ToolContext, ToolOutput};
 use serde_json::{Map, Value};
 
 use crate::context::{
@@ -126,6 +126,12 @@ impl Agent {
     pub fn with_history(mut self, messages: Vec<Message>) -> Self {
         self.messages = messages;
         self
+    }
+
+    /// The conversation the next run continues.
+    #[must_use]
+    pub fn history(&self) -> &[Message] {
+        &self.messages
     }
 
     /// Replace the approval mode and shell allow-list.
@@ -389,6 +395,7 @@ impl Agent {
             return Err(AgentError::HookBlocked { reason });
         }
 
+        let cancel = self.cancel.clone();
         let mut steps = 0u32;
         let mut tool_calls = 0usize;
         let mut last_text = String::new();
@@ -421,7 +428,17 @@ impl Agent {
             let mut assembler = ToolCallAssembler::default();
             let mut stop_reason = StopReason::EndTurn;
             let mut stream = self.provider.stream(request);
-            while let Some(event) = stream.next().await {
+            loop {
+                let next = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {
+                        on_event(&AgentEvent::Cancelled);
+                        stop = StopReason::Other("cancelled".to_owned());
+                        break 'outer;
+                    }
+                    next = stream.next() => next,
+                };
+                let Some(event) = next else { break };
                 let event = match event {
                     Ok(event) => event,
                     Err(source) => {
@@ -459,11 +476,6 @@ impl Agent {
                         stop_reason = reason;
                     }
                 }
-                if self.cancel.is_cancelled() {
-                    on_event(&AgentEvent::Cancelled);
-                    stop = StopReason::Other("cancelled".to_owned());
-                    break 'outer;
-                }
             }
 
             let calls = assembler.finish();
@@ -485,7 +497,7 @@ impl Agent {
             }
 
             for call in calls {
-                if self.cancel.is_cancelled() {
+                if cancel.is_cancelled() {
                     on_event(&AgentEvent::Cancelled);
                     stop = StopReason::Other("cancelled".to_owned());
                     break 'outer;
@@ -494,14 +506,26 @@ impl Agent {
                     name: call.name.clone(),
                     arguments: call.arguments.clone(),
                 });
-                let run = self.execute(&call).await;
+                let run = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => {
+                        on_event(&AgentEvent::Cancelled);
+                        stop = StopReason::Other("cancelled".to_owned());
+                        break 'outer;
+                    }
+                    run = self.execute(&call) => run,
+                };
                 for notice in &run.notices {
                     on_event(&AgentEvent::Notice(notice.clone()));
+                }
+                for mutation in &run.mutations {
+                    on_event(&AgentEvent::Mutation(mutation.clone()));
                 }
                 on_event(&AgentEvent::ToolEnd {
                     name: call.name.clone(),
                     output: run.output.clone(),
                     is_error: run.is_error,
+                    execution: run.execution.clone(),
                 });
                 self.messages.push(Message::tool_result_with_images(
                     &call, run.output, run.images,
@@ -721,6 +745,8 @@ impl Agent {
                 is_error: true,
                 notices,
                 images: Vec::new(),
+                execution: None,
+                mutations: Vec::new(),
             };
         }
         let args = match parse_arguments(&call.arguments) {
@@ -731,6 +757,8 @@ impl Agent {
                     is_error: true,
                     notices,
                     images: Vec::new(),
+                    execution: None,
+                    mutations: Vec::new(),
                 };
             }
         };
@@ -757,6 +785,8 @@ impl Agent {
                     is_error: true,
                     notices,
                     images: Vec::new(),
+                    execution: None,
+                    mutations: Vec::new(),
                 };
             }
             context.extend(outcome.context);
@@ -764,6 +794,8 @@ impl Agent {
 
         let started = Instant::now();
         let mut images = Vec::new();
+        let mut execution: Option<CommandOutcome> = None;
+        let mut mutations = Vec::new();
         let (mut output, is_error) = match self.gate(&call.name, &args).await {
             Err(refusal) => (refusal, true),
             Ok(()) => {
@@ -775,12 +807,23 @@ impl Agent {
                         is_error: true,
                         notices,
                         images: Vec::new(),
+                        execution: None,
+                        mutations: Vec::new(),
                     };
                 };
                 match handle.run(args.clone(), &self.ctx).await {
                     Ok(output) => {
-                        images = output.images;
-                        (output.text, false)
+                        let ToolOutput {
+                            text,
+                            images: read,
+                            execution: ran,
+                            mutations: changed,
+                            ..
+                        } = output;
+                        images = read;
+                        execution = ran;
+                        mutations = changed;
+                        (text, false)
                     }
                     Err(error) => (format!("error: {error}"), true),
                 }
@@ -811,6 +854,8 @@ impl Agent {
             is_error,
             notices,
             images,
+            execution,
+            mutations,
         }
     }
 
@@ -970,6 +1015,8 @@ struct ToolRun {
     is_error: bool,
     notices: Vec<String>,
     images: Vec<niki_provider::Image>,
+    execution: Option<CommandOutcome>,
+    mutations: Vec<niki_tools::FileMutation>,
 }
 
 /// Rules chosen with "allow for this session".

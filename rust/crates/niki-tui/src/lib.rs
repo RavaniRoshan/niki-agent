@@ -44,6 +44,31 @@ pub enum Action {
     CopyAnswer,
     /// Attach an image from the clipboard (`ctrl+v`).
     AttachImage,
+    /// Open or close the workspace layout (`f5`).
+    Workspace,
+    /// Move focus to the next workspace pane (`f6`).
+    FocusNext,
+    /// Open the inspector on the selected transcript row (`f7`).
+    Inspect,
+    /// Pin the inspected row so new output cannot move it (`f8`).
+    Pin,
+    /// Attach the inspected row to the draft (`f9`).
+    AttachEvidence,
+    /// Show the change view in the inspector (`f4`).
+    Changes,
+    /// Switch the change view between this turn and the working tree (`f3`).
+    Scope,
+    /// Let the inspector take the whole body, or give it back (`f10`).
+    Maximize,
+    /// Show what each shell call did (`f11`).
+    Checks,
+    /// Show the background processes a turn started (`f12`).
+    Processes,
+    /// Stop the process selected in the processes pane (`ctrl+x`).
+    StopProcess,
+    /// Close the inspector, then the workspace layer, before the composer's
+    /// own Escape behaviour (`escape`).
+    Back,
 }
 
 impl Action {
@@ -63,6 +88,18 @@ impl Action {
             Self::Help => "help",
             Self::ToggleAutoApprove => "mode",
             Self::AttachImage => "image",
+            Self::Workspace => "workspace",
+            Self::FocusNext => "focus",
+            Self::Inspect => "inspect",
+            Self::Pin => "pin",
+            Self::AttachEvidence => "attach",
+            Self::Changes => "changes",
+            Self::Scope => "scope",
+            Self::Maximize => "maximize",
+            Self::Checks => "checks",
+            Self::Processes => "processes",
+            Self::StopProcess => "stop-process",
+            Self::Back => "back",
             _ => "",
         }
     }
@@ -86,6 +123,18 @@ impl Action {
             "help" => Self::Help,
             "mode" => Self::ToggleAutoApprove,
             "image" => Self::AttachImage,
+            "workspace" => Self::Workspace,
+            "focus" => Self::FocusNext,
+            "inspect" => Self::Inspect,
+            "pin" => Self::Pin,
+            "attach" => Self::AttachEvidence,
+            "changes" => Self::Changes,
+            "scope" => Self::Scope,
+            "maximize" => Self::Maximize,
+            "checks" => Self::Checks,
+            "processes" => Self::Processes,
+            "stop-process" => Self::StopProcess,
+            "back" => Self::Back,
             _ => return None,
         })
     }
@@ -186,8 +235,21 @@ const LIVE_KEYS: &[(&str, Action)] = &[
     ("ctrl+e", Action::ToggleToolOutput),
     ("ctrl+g", Action::OpenEditor),
     ("ctrl+v", Action::AttachImage),
+    ("ctrl+p", Action::CommandPalette),
     ("f1", Action::Help),
     ("shift+tab", Action::ToggleAutoApprove),
+    ("escape", Action::Back),
+    ("f3", Action::Scope),
+    ("f4", Action::Changes),
+    ("f5", Action::Workspace),
+    ("f6", Action::FocusNext),
+    ("f7", Action::Inspect),
+    ("f8", Action::Pin),
+    ("f9", Action::AttachEvidence),
+    ("f10", Action::Maximize),
+    ("f11", Action::Checks),
+    ("f12", Action::Processes),
+    ("ctrl+x", Action::StopProcess),
 ];
 
 /// The live app's key table, replaceable per chord from `[keys]`.
@@ -305,6 +367,17 @@ impl Keymap {
                     && binding.modifiers.contains(event.modifiers)
             })
             .map(|binding| binding.action)
+    }
+
+    /// The chord this table binds to `action`, in the order it was added.
+    ///
+    /// The footer and the palette read hints from here rather than from a
+    /// second list, so a `[keys]` override reaches every surface at once.
+    #[must_use]
+    pub fn binding_for(&self, action: Action) -> Option<&Binding> {
+        self.bindings
+            .iter()
+            .find(|binding| binding.action == action)
     }
 }
 
@@ -445,6 +518,18 @@ impl AppState {
             Action::ScrollHome => self.scroll = 0,
             Action::ScrollEnd => {}
             Action::ApprovalYes | Action::ApprovalNo | Action::AttachImage => {}
+            Action::Workspace
+            | Action::FocusNext
+            | Action::Inspect
+            | Action::Pin
+            | Action::AttachEvidence
+            | Action::Changes
+            | Action::Scope
+            | Action::Maximize
+            | Action::Checks
+            | Action::Processes
+            | Action::StopProcess
+            | Action::Back => {}
         }
         false
     }
@@ -626,10 +711,27 @@ mod tests {
             ("ctrl+g", Action::OpenEditor),
             ("f1", Action::Help),
             ("shift+tab", Action::ToggleAutoApprove),
+            ("escape", Action::Back),
+            ("f3", Action::Scope),
+            ("f4", Action::Changes),
+            ("f5", Action::Workspace),
+            ("f6", Action::FocusNext),
+            ("f7", Action::Inspect),
+            ("f8", Action::Pin),
+            ("f9", Action::AttachEvidence),
+            ("f10", Action::Maximize),
+            ("f11", Action::Checks),
+            ("f12", Action::Processes),
+            ("ctrl+x", Action::StopProcess),
         ] {
             assert_eq!(keys(&map, label), Some(action), "{label}");
         }
-        assert_eq!(map.bindings().len(), 11);
+        assert_eq!(map.bindings().len(), 24);
+        assert_eq!(
+            map.binding_for(Action::Workspace)
+                .map(|binding| binding.key),
+            Some(KeyCode::F(5))
+        );
     }
 
     #[test]
@@ -690,6 +792,15 @@ mod tests {
             Action::Help,
             Action::ToggleAutoApprove,
             Action::AttachImage,
+            Action::Workspace,
+            Action::FocusNext,
+            Action::Inspect,
+            Action::Pin,
+            Action::AttachEvidence,
+            Action::Changes,
+            Action::Scope,
+            Action::Maximize,
+            Action::Back,
         ] {
             assert_eq!(Action::from_str(action.as_str()), Some(action));
         }

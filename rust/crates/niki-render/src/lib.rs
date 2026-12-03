@@ -407,6 +407,53 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// How many lines [`wrap`] would return for `text` at `width`.
+///
+/// The transcript layout counts rows on every append and must not allocate a
+/// string per row to do it. This mirrors `wrap` branch for branch; the test
+/// below pins the two to each other.
+#[must_use]
+pub fn wrap_rows(text: &str, width: usize) -> usize {
+    let mut lines = 0usize;
+    for paragraph in text.split('\n') {
+        let mut current = 0usize;
+        let mut current_width = 0usize;
+        for word in paragraph.split_whitespace() {
+            let word_width = word.chars().map(unicode_width).sum::<usize>();
+            let word_chars = word.chars().count();
+            if current_width > 0 && current_width + 1 + word_width > width {
+                lines += 1;
+                current = 0;
+                current_width = 0;
+            }
+            if word_width > width {
+                if current > 0 {
+                    lines += 1;
+                }
+                let mut cells = 0usize;
+                for ch in word.chars() {
+                    let w = unicode_width(ch);
+                    if cells + w > width {
+                        lines += 1;
+                        cells = 0;
+                    }
+                    cells += w;
+                }
+                current = word_chars;
+                current_width = cells;
+                continue;
+            }
+            if current_width > 0 {
+                current_width += 1;
+            }
+            current += word_chars;
+            current_width += word_width;
+        }
+        lines += 1;
+    }
+    lines.max(1)
+}
+
 /// A rendered plain-text screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Screen {
@@ -589,5 +636,32 @@ mod tests {
             ("bell".to_owned(), 1),
             "a control"
         );
+    }
+
+    #[test]
+    fn wrap_rows_matches_wrap_for_every_shape() {
+        let repeated = "word ".repeat(200);
+        let long = "a".repeat(300);
+        let samples = [
+            "",
+            "one line",
+            repeated.as_str(),
+            long.as_str(),
+            "short aaaa\u{4e2d}\u{6587}tail",
+            "one\n\ntwo\n",
+            "emoji 😀😀😀 mixed words here",
+            "tab\tseparated\tfields",
+            "\n\n\n",
+            "  leading and   inner   runs  ",
+        ];
+        for text in samples {
+            for width in [1, 2, 8, 17, 40, 200] {
+                assert_eq!(
+                    wrap_rows(text, width),
+                    wrap(text, width).len(),
+                    "text {text:?} at width {width}"
+                );
+            }
+        }
     }
 }

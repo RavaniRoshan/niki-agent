@@ -7,7 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use niki_agent::{AgentEvent, RunOutcome, Usage};
 use niki_policy::Mode;
 use niki_provider::StopReason;
-use niki_tools::{AskOption, AskRequest};
+use niki_tools::{AskOption, AskRequest, CommandOutcome, FileMutation};
 use niki_tui_live::{App, Command, PLACEHOLDER, SessionInfo, TurnState, draw};
 use niki_tui_themes::{Effects, GlyphMode, MONO, Palette};
 use ratatui::Terminal;
@@ -140,6 +140,8 @@ fn a_fresh_session_shows_the_welcome_block() {
         "/model - choose a model",
         "/theme - choose a palette",
         "/help - every command and key binding",
+        "New here? /tour maps the workspace · /whats-new lists this release",
+        "While a turn runs: F4 changes · F3 scope · F11 checks · F12 processes",
     ] {
         assert!(screen.contains(needle), "{needle} missing from\n{screen}");
     }
@@ -216,11 +218,13 @@ fn tool_rows_and_failures_carry_their_markers() {
         name: "shell".to_owned(),
         output: "Cargo.toml".to_owned(),
         is_error: false,
+        execution: None,
     });
     app.apply(AgentEvent::ToolEnd {
         name: "shell".to_owned(),
         output: "refused by policy".to_owned(),
         is_error: true,
+        execution: None,
     });
     let buffer = render(&mut app, 60, 14);
     let screen = text(&buffer);
@@ -434,7 +438,7 @@ fn a_long_question_on_a_twenty_by_six_terminal_draws_without_panicking() {
 fn the_keymap_overlay_lists_the_shared_bindings() {
     let mut app = app();
     let _ = app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
-    let buffer = render(&mut app, 90, 30);
+    let buffer = render(&mut app, 90, 52);
     let screen = text(&buffer);
     for needle in [
         "Keys",
@@ -533,7 +537,13 @@ fn the_footer_hints_degrade_one_key_at_a_time() {
     let mut app = app();
     let wide = render(&mut app, 80, 16);
     let wide_row = row(&wide, 15);
-    for hint in ["/ commands", "? keys", "ctrl+t transcript", "ctrl+d quit"] {
+    for hint in [
+        "/ commands",
+        "f1 keys",
+        "f5 workspace",
+        "ctrl+t transcript",
+        "ctrl+d quit",
+    ] {
         assert!(wide_row.contains(hint), "{hint} missing from {wide_row:?}");
     }
 
@@ -661,11 +671,11 @@ fn the_command_list_is_drawn_under_the_composer() {
     type_text(&mut app, "/t");
     let buffer = render(&mut app, 60, 20);
     let screen = text(&buffer);
-    for name in ["/theme", "/tools", "/threads", "/cost"] {
+    for name in ["/tour", "/theme", "/tools", "/threads", "/cost"] {
         assert!(screen.contains(name), "{name} missing from {screen}");
     }
     assert!(
-        screen.contains("Choose a palette, or cycle to the next one"),
+        screen.contains("A five-step tour of the workspace"),
         "the highlighted command's description: {screen}"
     );
 
@@ -677,7 +687,7 @@ fn the_command_list_is_drawn_under_the_composer() {
     // Below the rule, the list itself owns the rows: the welcome block above it
     // also names `/theme`, so look only under the composer.
     let under: String = lines[composer_top..].join("\n");
-    for name in ["/theme", "/tools", "/threads", "/cost"] {
+    for name in ["/tour", "/theme", "/tools", "/threads", "/cost"] {
         assert!(
             under.contains(name),
             "the list sits under the composer: {screen}"
@@ -686,8 +696,8 @@ fn the_command_list_is_drawn_under_the_composer() {
 
     stroke(&mut app, KeyCode::Tab);
     let after = text(&render(&mut app, 60, 20));
-    assert!(!after.contains("Choose a palette"), "{after}");
-    assert!(after.contains("/theme "), "the completed draft: {after}");
+    assert!(!after.contains("A five-step tour"), "{after}");
+    assert!(after.contains("/tour "), "the completed draft: {after}");
 }
 
 #[test]
@@ -1028,6 +1038,7 @@ fn a_long_tool_run_collapses_to_its_newest_rows_until_ctrl_e() {
             name: "shell".to_owned(),
             output: format!("done {step}"),
             is_error: false,
+            execution: None,
         });
     }
 
@@ -1109,4 +1120,202 @@ fn the_attachment_line_collapses_when_the_draft_is_cleared() {
         !screen.contains("image: shot.png"),
         "no stale row: {screen}"
     );
+}
+
+#[test]
+fn the_workspace_bands_draw_the_panes_they_promise() {
+    let mut app = app();
+    app.transcript.push_user("fix the test".to_owned());
+    app.apply(AgentEvent::Text("the test now passes".to_owned()));
+    type_text(&mut app, "a draft");
+    stroke(&mut app, KeyCode::F(5));
+
+    for (width, height, rail, inspector) in [
+        (60, 18, false, false),
+        (80, 24, false, false),
+        (100, 30, false, true),
+        (120, 35, false, true),
+        (144, 40, true, true),
+        (180, 50, true, true),
+    ] {
+        let screen = text(&render(&mut app, width, height));
+        assert_eq!(
+            screen.contains("Sessions"),
+            rail,
+            "{width}×{height}:\n{screen}"
+        );
+        assert_eq!(
+            screen.contains("Inspector"),
+            inspector,
+            "{width}×{height}:\n{screen}"
+        );
+        assert!(
+            screen.contains("a draft"),
+            "the draft survives the resize at {width}×{height}:\n{screen}"
+        );
+        assert!(
+            screen.contains("row 1"),
+            "the conversation still names its selected row at {width}×{height}:\n{screen}"
+        );
+    }
+    assert_eq!(app.composer.text(), "a draft");
+}
+
+#[test]
+fn a_narrow_inspector_gives_back_the_conversation_with_one_back() {
+    let mut app = app();
+    app.transcript.push_user("fix the test".to_owned());
+    stroke(&mut app, KeyCode::F(5));
+    stroke(&mut app, KeyCode::F(7));
+    let screen = text(&render(&mut app, 80, 24));
+    assert!(screen.contains("Inspector"), "{screen}");
+
+    stroke(&mut app, KeyCode::Esc);
+    let screen = text(&render(&mut app, 80, 24));
+    assert!(!screen.contains("Inspector"), "{screen}");
+    assert!(screen.contains("fix the test"), "{screen}");
+}
+
+#[test]
+fn the_empty_inspector_explains_itself() {
+    let mut app = app();
+    stroke(&mut app, KeyCode::F(5));
+    let screen = text(&render(&mut app, 120, 35));
+    assert!(screen.contains("Nothing selected."), "{screen}");
+}
+
+#[test]
+fn a_pinned_inspector_stays_on_its_evidence_while_output_arrives() {
+    let mut app = app();
+    app.transcript.push_user("first".to_owned());
+    app.apply(AgentEvent::Text("answer one".to_owned()));
+    stroke(&mut app, KeyCode::F(5));
+    stroke(&mut app, KeyCode::F(8));
+    app.apply(AgentEvent::Text(" and two".to_owned()));
+
+    let screen = text(&render(&mut app, 120, 35));
+    assert!(screen.contains("Inspector · pinned"), "{screen}");
+    assert!(
+        screen.contains("pinned: new output will not move this"),
+        "{screen}"
+    );
+    assert_eq!(app.workspace().inspected(), Some(1));
+}
+
+#[test]
+fn a_wide_path_in_the_rail_is_clipped_to_its_pane() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let store =
+        niki_session::SessionStore::open(temp.path().join("sessions.db")).expect("session store");
+    store
+        .create("/work/🙂-a-very-long-project-name-that-cannot-fit")
+        .expect("session");
+    let mut app = app();
+    app.attach_sessions(store);
+    stroke(&mut app, KeyCode::F(5));
+
+    let screen = text(&render(&mut app, 144, 40));
+    assert!(screen.contains("🙂"), "{screen}");
+    assert!(
+        !screen.contains("cannot-fit"),
+        "the rail clipped the path:\n{screen}"
+    );
+}
+
+#[test]
+fn the_change_view_names_the_hunk_owner_and_then_reports_a_stale_pin() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let file = temp.path().join("a.rs");
+    std::fs::write(&file, "one\nold\n").expect("write");
+    let before = std::fs::read(&file).expect("read");
+    std::fs::write(&file, "one\nnew\n").expect("write");
+    let after = std::fs::read(&file).expect("read");
+
+    let mut app = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Manual,
+        cwd: temp.path().to_path_buf(),
+    });
+    app.apply(AgentEvent::Mutation(FileMutation::new(
+        &file,
+        Some(&before),
+        Some(&after),
+    )));
+    stroke(&mut app, KeyCode::F(4));
+    assert!(app.wait_for_diff(std::time::Duration::from_secs(5)));
+
+    let screen = text(&render(&mut app, 144, 40));
+    assert!(screen.contains("changed this turn"), "{screen}");
+    assert!(screen.contains("a.rs"), "{screen}");
+    assert!(screen.contains("agent"), "{screen}");
+    assert!(screen.contains("@@"), "{screen}");
+    assert!(screen.contains("+new"), "{screen}");
+    assert!(screen.contains("-old"), "{screen}");
+
+    stroke(&mut app, KeyCode::F(8));
+    let screen = text(&render(&mut app, 144, 40));
+    assert!(screen.contains("pinned a.rs:"), "{screen}");
+    assert!(screen.contains("fresh"), "{screen}");
+
+    std::fs::write(&file, "one\nother\n").expect("the external edit");
+    stroke(&mut app, KeyCode::F(7));
+    assert!(app.wait_for_diff(std::time::Duration::from_secs(5)));
+    let screen = text(&render(&mut app, 144, 40));
+    assert!(screen.contains("stale"), "{screen}");
+    assert!(
+        screen.contains("the pinned hunk's text changed"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn the_checks_pane_paints_the_exit_then_marks_it_stale_after_an_edit() {
+    let mut app = app();
+    app.apply(AgentEvent::ToolStart {
+        name: "shell".to_owned(),
+        arguments: r#"{"command":"cargo test"}"#.to_owned(),
+    });
+    app.apply(AgentEvent::ToolEnd {
+        name: "shell".to_owned(),
+        output: "test result: ok. 10 passed".to_owned(),
+        is_error: false,
+        execution: Some(CommandOutcome {
+            command: "cargo test".to_owned(),
+            cwd: "/work".into(),
+            exit_code: Some(0),
+            duration_ms: 25,
+            stdout_bytes: 24,
+            stderr_bytes: 0,
+            stdout_truncated: false,
+            stderr_truncated: false,
+        }),
+    });
+    stroke(&mut app, KeyCode::F(11));
+    let screen = text(&render(&mut app, 144, 40));
+    assert!(screen.contains("Checks"), "{screen}");
+    assert!(screen.contains("exited 0"), "{screen}");
+    assert!(screen.contains("cargo test"), "{screen}");
+    assert!(screen.contains("not counted"), "{screen}");
+
+    app.apply(AgentEvent::Mutation(FileMutation::new(
+        std::path::Path::new("/work/a.rs"),
+        Some(b"before"),
+        Some(b"after"),
+    )));
+    let screen = text(&render(&mut app, 144, 40));
+    assert!(screen.contains("exited 0 stale"), "{screen}");
+    assert!(screen.contains("stale: a file changed"), "{screen}");
+}
+
+#[test]
+fn ascii_mode_keeps_the_workspace_inside_the_ascii_glyph_set() {
+    let mut app = app();
+    app.transcript.push_user("fix the test".to_owned());
+    app.apply(AgentEvent::Text("the test now passes".to_owned()));
+    app.set_glyphs(GlyphMode::Ascii);
+    stroke(&mut app, KeyCode::F(5));
+    stroke(&mut app, KeyCode::F(8));
+
+    let screen = text(&render(&mut app, 144, 40));
+    assert!(screen.is_ascii(), "{screen}");
 }

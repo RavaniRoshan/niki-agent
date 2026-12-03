@@ -38,6 +38,8 @@ use crate::worker::{TextBatcher, WorkerEvent, WorkerHandle};
 const IDLE_WAIT: Duration = Duration::from_secs(60);
 /// How often an idle loop checks for a `[status_line]` program's answer.
 const STATUS_SCRIPT_WAIT: Duration = Duration::from_millis(50);
+/// How often an idle loop checks for a finished `/diff` collection.
+const DIFF_WAIT: Duration = Duration::from_millis(20);
 /// Turns `/compact` keeps verbatim when the agent summarises the rest.
 const COMPACT_KEEP_TURNS: usize = 6;
 
@@ -169,7 +171,9 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
     let mut question_reply: Option<std::sync::mpsc::Sender<Result<AskAnswer, AskError>>> = None;
     // The title last written, so an idle frame costs no terminal write.
     let mut title = String::new();
+    let draw = std::time::Instant::now();
     screen.terminal.draw(|frame| ui::draw(frame, app))?;
+    app.record_frame(draw.elapsed(), 0);
     show_title(app, &mut title);
     loop {
         let mut changed = false;
@@ -231,6 +235,8 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
                 WorkerEvent::Compacted { result, fallback } => app.compacted(result, fallback),
                 WorkerEvent::Recap(result) => app.recapped(result),
                 WorkerEvent::Update(result) => app.updated(result),
+                WorkerEvent::Preview(result) => app.previewed(result),
+                WorkerEvent::Screenshot(result) => app.previewed_screenshot(result),
             }
         }
         if let Some(event) = batch.flush() {
@@ -250,6 +256,9 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
         if app.poll_status_script() {
             changed = true;
         }
+        if app.poll_diff() {
+            changed = true;
+        }
         if changed {
             let draw = std::time::Instant::now();
             screen.terminal.draw(|frame| ui::draw(frame, app))?;
@@ -260,8 +269,12 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
         // A footer program answers off the loop, so a run in flight shortens
         // the wait; otherwise an idle session would hold its answer until the
         // next key.
+        // A collection in flight must not wait for the idle timeout: git is
+        // usually done in milliseconds and the result should paint then.
         let wait = if busy {
             motion::LOADING_INTERVAL
+        } else if app.diff_pending() {
+            DIFF_WAIT
         } else if app.status_script_pending() {
             STATUS_SCRIPT_WAIT
         } else {
@@ -333,11 +346,21 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
                 Some(Command::Update) => {
                     worker.update();
                 }
+                Some(Command::Preview(url)) => {
+                    worker.preview(url);
+                }
+                Some(Command::Screenshot { url, selector }) => {
+                    worker.screenshot(url, selector);
+                }
                 Some(Command::RefreshSystem(system)) => {
                     worker.set_system(system);
                 }
                 Some(Command::ClearApprovals) => {
+                    worker.reset_history();
                     worker.clear_approvals();
+                }
+                Some(Command::LoadHistory(messages)) => {
+                    worker.load_history(messages);
                 }
                 Some(Command::Copy(text)) => {
                     let mut out = io::stdout();
@@ -348,7 +371,10 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
                     // The editor owned the terminal; rewrite the title next draw.
                     title.clear();
                 }
-                Some(Command::Quit) => return Ok(exit_code(app)),
+                Some(Command::Quit) => {
+                    app.remember_for_exit();
+                    return Ok(exit_code(app));
+                }
                 None => {}
             },
             Event::Mouse(mouse) => match mouse.kind {
@@ -359,7 +385,9 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
             Event::Paste(text) => app.handle_paste(&text),
             _ => {}
         }
+        let draw = std::time::Instant::now();
         screen.terminal.draw(|frame| ui::draw(frame, app))?;
+        app.record_frame(draw.elapsed(), 0);
         show_title(app, &mut title);
     }
 }

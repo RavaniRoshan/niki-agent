@@ -12,10 +12,13 @@
 
 mod approval;
 mod connect;
+mod drafts;
 mod help;
 mod model;
 mod overlay;
+mod palette;
 mod question;
+mod receipt;
 mod settings;
 mod status;
 mod threads;
@@ -23,10 +26,13 @@ mod trust;
 
 pub use approval::{ApprovalModal, ellipsize};
 pub use connect::{CatalogEntry, ConnectModal, ConnectRequest, Stage};
+pub use drafts::{DraftEntry, DraftPicker};
 pub use help::{HelpOverlay, describe};
 pub use model::{ModelChoice, ModelPicker};
+pub use palette::{PaletteChoice, PaletteEntry, PaletteKind, PaletteModal};
 pub use question::{QuestionModal, QuestionReply, QuestionRow};
-pub use settings::{Setting, SettingsModal, SettingsState};
+pub use receipt::{ReceiptItem, ReceiptModal, ReceiptTarget};
+pub use settings::{Category, Setting, SettingsModal, SettingsState};
 pub use status::{StatusCard, StatusField};
 pub use threads::{NO_PROMPT, ThreadEntry, ThreadPicker};
 pub use trust::TrustModal;
@@ -58,6 +64,12 @@ pub enum Modal {
     Status(StatusCard),
     /// The one-time workspace trust question.
     Trust(TrustModal),
+    /// The parked-draft shelf.
+    Drafts(DraftPicker),
+    /// Search over the commands and the workspace actions.
+    Palette(PaletteModal),
+    /// What the draft will send, item by item.
+    Receipt(ReceiptModal),
 }
 
 /// What a key press did to the modal it reached.
@@ -77,10 +89,27 @@ pub enum Outcome {
     Connected(ConnectRequest),
     /// The person chose a session to resume.
     Session(String),
-    /// The person changed one setting; the modal stays open.
-    Setting(Setting),
+    /// The person recalled a parked draft.
+    Draft(i64),
+    /// The person removed a parked draft.
+    DeleteDraft(i64),
+    /// The person renamed a parked draft.
+    Rename(i64, String),
+    /// The settings screen staged a change; apply its whole preview live but
+    /// write nothing yet.
+    Sync,
+    /// The person asked to save these staged settings to the file.
+    Apply(Vec<Setting>),
+    /// The person asked to reload the changed file and keep the staged values.
+    ReloadConfig,
+    /// The person asked to write the staged values over the changed file.
+    OverwriteConfig,
     /// The person granted this workspace their trust.
     Trust,
+    /// The person chose a palette row to run.
+    Palette(PaletteChoice),
+    /// The person removed one item from the draft.
+    ReceiptRemove(ReceiptTarget),
 }
 
 impl Modal {
@@ -93,10 +122,13 @@ impl Modal {
             Self::Models(_) => "Model",
             Self::Connect(_) => "Connect a provider",
             Self::Threads(_) => "Sessions",
+            Self::Drafts(_) => "Drafts",
             Self::Settings(_) => "Settings",
             Self::Help(_) => "Keys",
             Self::Status(_) => "Status",
             Self::Trust(_) => "Trust this workspace",
+            Self::Palette(_) => "Commands",
+            Self::Receipt(_) => "Prompt receipt",
         }
     }
 
@@ -108,10 +140,13 @@ impl Modal {
             Self::Models(modal) => modal.handle_key(key),
             Self::Connect(modal) => modal.handle_key(key),
             Self::Threads(modal) => modal.handle_key(key),
+            Self::Drafts(modal) => modal.handle_key(key),
             Self::Settings(modal) => modal.handle_key(key),
             Self::Help(modal) => modal.handle_key(key),
             Self::Status(modal) => modal.handle_key(key),
             Self::Trust(modal) => modal.handle_key(key),
+            Self::Palette(modal) => modal.handle_key(key),
+            Self::Receipt(modal) => modal.handle_key(key),
         }
     }
 
@@ -123,10 +158,13 @@ impl Modal {
             Self::Models(modal) => overlay::models(frame, area, modal, palette, glyphs),
             Self::Connect(modal) => overlay::connect(frame, area, modal, palette, glyphs),
             Self::Threads(modal) => overlay::threads(frame, area, modal, palette, glyphs),
+            Self::Drafts(modal) => overlay::drafts(frame, area, modal, palette, glyphs),
             Self::Settings(modal) => overlay::settings(frame, area, modal, palette, glyphs),
             Self::Help(modal) => overlay::help(frame, area, modal, palette, glyphs),
             Self::Status(modal) => overlay::status(frame, area, modal, palette, glyphs),
             Self::Trust(modal) => overlay::trust(frame, area, modal, palette, glyphs),
+            Self::Palette(modal) => overlay::palette(frame, area, modal, palette, glyphs),
+            Self::Receipt(modal) => overlay::receipt(frame, area, modal, palette, glyphs),
         }
     }
 }

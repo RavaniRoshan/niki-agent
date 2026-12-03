@@ -7,8 +7,10 @@ use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 use crate::approval::{ApprovalModal, ellipsize};
 use crate::help::HelpOverlay;
 use crate::model::ModelPicker;
+use crate::palette::PaletteModal;
 use crate::question::{QuestionModal, QuestionRow};
-use crate::settings::SettingsModal;
+use crate::receipt::ReceiptModal;
+use crate::settings::{Category, SettingsModal};
 use crate::status::StatusCard;
 use crate::threads::ThreadPicker;
 use crate::trust::TrustModal;
@@ -45,6 +47,12 @@ pub(crate) fn approval(
             palette.muted_style()
         };
         lines.push(Line::from(Span::styled(detail, style)));
+    }
+    if let Some(boundary) = modal.boundary() {
+        lines.push(Line::from(Span::styled(
+            ellipsize(boundary, width),
+            palette.muted_style(),
+        )));
     }
     lines.push(Line::default());
     lines.push(Line::from(Span::styled(
@@ -433,6 +441,72 @@ pub(crate) fn threads(
     render(frame, area, "Sessions", lines, palette, glyphs, height);
 }
 
+pub(crate) fn drafts(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &crate::DraftPicker,
+    palette: &Palette,
+    glyphs: GlyphMode,
+) {
+    let mut lines = Vec::new();
+    if let Some(name) = modal.editing() {
+        lines.push(Line::from(Span::styled(
+            format!("rename: {name}"),
+            palette.accent_style(),
+        )));
+    } else if !modal.filter().is_empty() {
+        lines.push(Line::from(Span::styled(
+            format!("filter: {}", modal.filter()),
+            palette.accent_style(),
+        )));
+    }
+    if modal.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "no drafts are parked yet; /park saves the composer",
+            palette.muted_style(),
+        )));
+    } else if modal.is_filtered_empty() {
+        lines.push(Line::from(Span::styled(
+            "no draft matches that filter",
+            palette.muted_style(),
+        )));
+    }
+    for index in modal.window() {
+        let Some(entry) = modal.row(index) else {
+            continue;
+        };
+        let chosen = index == modal.selected();
+        let lead = if chosen { "> " } else { "  " };
+        let style = if chosen {
+            palette.accent_style()
+        } else {
+            palette.body_style()
+        };
+        let images = entry.image_label();
+        let detail = if images.is_empty() {
+            String::new()
+        } else {
+            format!("  {images}")
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{lead}{}", entry.name), style),
+            Span::styled(
+                format!("  {}{detail}", entry.preview),
+                palette.muted_style(),
+            ),
+        ]));
+    }
+    lines.push(Line::default());
+    let footer = if modal.editing().is_some() {
+        "enter saves the name | escape cancels"
+    } else {
+        "enter recall | type to filter | ctrl+r renames | delete removes | up and down move | escape cancel"
+    };
+    lines.push(Line::from(Span::styled(footer, palette.muted_style())));
+    let height = u16::try_from(lines.len()).unwrap_or(u16::MAX) + 2;
+    render(frame, area, "Drafts", lines, palette, glyphs, height);
+}
+
 pub(crate) fn help(
     frame: &mut Frame,
     area: Rect,
@@ -503,6 +577,9 @@ fn binding_line(
     ])
 }
 
+const SETTINGS_MAX_WIDTH: u16 = 96;
+const SETTINGS_RAIL: usize = 14;
+
 pub(crate) fn settings(
     frame: &mut Frame,
     area: Rect,
@@ -510,15 +587,87 @@ pub(crate) fn settings(
     palette: &Palette,
     glyphs: GlyphMode,
 ) {
+    let width = usize::from(area.width.min(SETTINGS_MAX_WIDTH).saturating_sub(2));
+    let wide = width >= 64;
+    let body = width.saturating_sub(if wide { SETTINGS_RAIL } else { 0 });
+    let max_rows = usize::from(area.height.saturating_sub(6)).max(3);
+    let mut lines = Vec::new();
+    if !modal.query().is_empty() {
+        lines.push(Line::from(vec![
+            Span::styled("search  ", palette.muted_style()),
+            Span::styled(modal.query().to_owned(), palette.accent_style()),
+        ]));
+    }
+    if let Some(error) = modal.key_error() {
+        lines.push(Line::from(Span::styled(
+            ellipsize(&format!("keys: {error}"), body),
+            palette.error_style(),
+        )));
+    }
+    if modal.category() == Category::Keys {
+        push_key_rows(&mut lines, modal, palette, body, max_rows);
+    } else {
+        push_setting_rows(&mut lines, modal, palette, body, max_rows);
+    }
+    if let Some((text, error)) = modal.status() {
+        let style = if error {
+            palette.error_style()
+        } else {
+            palette.accent_style()
+        };
+        lines.push(Line::from(Span::styled(ellipsize(text, body), style)));
+    }
+    let footer = if modal.category() == Category::Keys {
+        "tab category | type to search | esc back"
+    } else {
+        "tab category | type to search | enter previews | ctrl+s saves | ctrl+z or esc undoes"
+    };
+    lines.push(Line::from(Span::styled(
+        ellipsize(footer, body),
+        palette.muted_style(),
+    )));
+    let lines = if wide {
+        with_rail(lines, modal.category(), palette)
+    } else {
+        with_category_header(lines, modal.category(), palette)
+    };
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2)
+        .min(area.height);
+    render_with(
+        frame,
+        area,
+        "Settings",
+        lines,
+        palette,
+        glyphs,
+        height,
+        SETTINGS_MAX_WIDTH,
+    );
+}
+
+fn push_setting_rows(
+    lines: &mut Vec<Line<'static>>,
+    modal: &SettingsModal,
+    palette: &Palette,
+    width: usize,
+    max_rows: usize,
+) {
     let rows = modal.rows();
     let label_width = rows
         .iter()
         .map(|(label, _)| niki_render::display_width(label))
         .max()
         .unwrap_or(0);
-    let width = usize::from(area.width.min(MAX_WIDTH).saturating_sub(2));
-    let mut lines = Vec::new();
-    for (index, (label, value)) in rows.iter().enumerate() {
+    if rows.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "no setting matches; backspace clears the search",
+            palette.muted_style(),
+        )));
+        return;
+    }
+    for (index, (label, value)) in rows.iter().take(max_rows).enumerate() {
         let chosen = index == modal.selected();
         let lead = if chosen { "> " } else { "  " };
         let style = if chosen {
@@ -527,21 +676,122 @@ pub(crate) fn settings(
             palette.body_style()
         };
         let pad = " ".repeat(label_width.saturating_sub(niki_render::display_width(label)) + 2);
+        let shipped = if modal.source(label) == "default" {
+            "default".to_owned()
+        } else {
+            modal.source(label).to_owned()
+        };
+        let staged = if modal.is_changed(label) { " *" } else { "" };
         lines.push(Line::from(vec![
             Span::styled(format!("{lead}{label}{pad}"), style),
             Span::styled(value.clone(), palette.muted_style()),
+            Span::styled(format!("  {shipped}{staged}"), palette.muted_style()),
         ]));
     }
-    lines.push(Line::default());
-    lines.push(Line::from(Span::styled(
-        ellipsize(
-            "enter or space changes | up and down move | escape closes",
-            width,
-        ),
-        palette.muted_style(),
-    )));
-    let height = u16::try_from(lines.len()).unwrap_or(u16::MAX) + 2;
-    render(frame, area, "Settings", lines, palette, glyphs, height);
+    if let Some((label, _)) = rows.get(modal.selected()) {
+        lines.push(Line::default());
+        lines.push(Line::from(Span::styled(
+            ellipsize(&format!("{label}: {}", modal.timing(label)), width),
+            palette.muted_style(),
+        )));
+    }
+}
+
+fn push_key_rows(
+    lines: &mut Vec<Line<'static>>,
+    modal: &SettingsModal,
+    palette: &Palette,
+    width: usize,
+    max_rows: usize,
+) {
+    let rows = modal.key_rows();
+    if rows.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "no binding matches; backspace clears the search",
+            palette.muted_style(),
+        )));
+        return;
+    }
+    let label_width = rows
+        .iter()
+        .map(|(action, _)| niki_render::display_width(action))
+        .max()
+        .unwrap_or(0);
+    let shown = rows.len().min(max_rows);
+    for (index, (action, chord)) in rows.iter().take(shown).enumerate() {
+        let chosen = index == modal.selected();
+        let lead = if chosen { "> " } else { "  " };
+        let style = if chosen {
+            palette.accent_style()
+        } else {
+            palette.body_style()
+        };
+        let pad = " ".repeat(label_width.saturating_sub(niki_render::display_width(action)) + 2);
+        lines.push(Line::from(vec![
+            Span::styled(format!("{lead}{action}{pad}"), style),
+            Span::styled(chord.clone(), palette.muted_style()),
+        ]));
+    }
+    if rows.len() > shown {
+        lines.push(Line::from(Span::styled(
+            ellipsize(
+                &format!("… {} more; type to search", rows.len() - shown),
+                width,
+            ),
+            palette.muted_style(),
+        )));
+    }
+}
+
+fn with_rail(lines: Vec<Line<'static>>, active: Category, palette: &Palette) -> Vec<Line<'static>> {
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let cell = match Category::ALL.get(index) {
+                Some(category) => {
+                    let label = format!("{:<width$}", category.title(), width = SETTINGS_RAIL - 2);
+                    let style = if *category == active {
+                        palette.accent_style()
+                    } else {
+                        palette.muted_style()
+                    };
+                    Span::styled(label, style)
+                }
+                None => Span::styled(" ".repeat(SETTINGS_RAIL), palette.muted_style()),
+            };
+            let mut spans = vec![cell];
+            spans.extend(line.spans);
+            Line::from(spans)
+        })
+        .collect()
+}
+
+fn with_category_header(
+    mut lines: Vec<Line<'static>>,
+    active: Category,
+    palette: &Palette,
+) -> Vec<Line<'static>> {
+    let mut spans = Vec::new();
+    for (index, category) in Category::ALL.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled("  ", palette.muted_style()));
+        }
+        let label = if *category == active {
+            format!("[{}]", category.title())
+        } else {
+            category.title().to_owned()
+        };
+        let style = if *category == active {
+            palette.accent_style()
+        } else {
+            palette.muted_style()
+        };
+        spans.push(Span::styled(label, style));
+    }
+    let mut header = vec![Line::from(spans)];
+    header.append(&mut lines);
+    header
 }
 
 pub(crate) fn status(
@@ -578,6 +828,172 @@ pub(crate) fn status(
         .collect();
     let height = u16::try_from(lines.len()).unwrap_or(u16::MAX) + 2;
     render(frame, area, "Status", lines, palette, glyphs, height);
+}
+
+pub(crate) fn palette(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &PaletteModal,
+    palette: &Palette,
+    glyphs: GlyphMode,
+) {
+    let width = usize::from(area.width.min(MAX_WIDTH).saturating_sub(2));
+    let mut lines: Vec<Line> = Vec::new();
+    let query = modal.query();
+    lines.push(Line::from(vec![
+        Span::styled("> ", palette.accent_style()),
+        if query.is_empty() {
+            Span::styled("type to search", palette.muted_style())
+        } else {
+            Span::styled(query.to_owned(), palette.body_style())
+        },
+    ]));
+    let window = modal.window();
+    if window.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "nothing matches that search",
+            palette.muted_style(),
+        )));
+    }
+    for (index, entry) in window {
+        let chosen = index == modal.selected();
+        let lead = if chosen { "> " } else { "  " };
+        let style = if chosen {
+            palette.accent_style()
+        } else {
+            palette.body_style()
+        };
+        let mut spans = vec![Span::styled(format!("{lead}{}", entry.label), style)];
+        if let Some(chord) = &entry.chord {
+            spans.push(Span::styled(
+                format!("  {chord}"),
+                if chosen {
+                    palette.accent_style()
+                } else {
+                    palette.muted_style()
+                },
+            ));
+        }
+        if let Some(reason) = &entry.disabled {
+            spans.push(Span::styled(
+                format!("  unavailable: {reason}"),
+                palette.muted_style(),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+    if let Some(entry) = modal.selected_entry() {
+        let detail = entry
+            .disabled
+            .as_ref()
+            .map_or(entry.detail.as_str(), String::as_str);
+        if !detail.is_empty() {
+            lines.push(Line::default());
+            lines.push(Line::from(Span::styled(
+                ellipsize(detail, width),
+                if entry.disabled.is_some() {
+                    palette.muted_style()
+                } else {
+                    palette.body_style()
+                },
+            )));
+        }
+    }
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled(
+        ellipsize(
+            "enter run | type to search | up and down move | escape cancel",
+            width,
+        ),
+        palette.muted_style(),
+    )));
+    let height = u16::try_from(lines.len()).unwrap_or(u16::MAX) + 2;
+    render(frame, area, "Commands", lines, palette, glyphs, height);
+}
+
+/// What the draft will send: the facts, each attached item, and the selected
+/// item's first lines. `d` removes the selected item and the sheet reopens on
+/// what is left.
+pub(crate) fn receipt(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &ReceiptModal,
+    palette: &Palette,
+    glyphs: GlyphMode,
+) {
+    let width = usize::from(area.width.min(MAX_WIDTH).saturating_sub(2));
+    let mut lines: Vec<Line> = Vec::new();
+    for fact in modal.facts() {
+        lines.push(Line::from(Span::styled(
+            ellipsize(fact, width),
+            palette.muted_style(),
+        )));
+    }
+    lines.push(Line::default());
+    if modal.items().is_empty() {
+        lines.push(Line::from(Span::styled(
+            "nothing is attached; the typed words are the whole request",
+            palette.body_style(),
+        )));
+    }
+    for index in modal.window() {
+        let item = &modal.items()[index];
+        let chosen = index == modal.selected();
+        let mut spans = vec![Span::styled(
+            format!("{}{}", if chosen { "> " } else { "  " }, item.label),
+            if chosen {
+                palette.accent_style()
+            } else {
+                palette.body_style()
+            },
+        )];
+        if !item.detail.is_empty() {
+            spans.push(Span::styled(
+                format!("  {}", item.detail),
+                palette.muted_style(),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+    lines.push(Line::default());
+    if let Some(item) = modal.selected_item() {
+        if item.preview.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "(no preview)",
+                palette.muted_style(),
+            )));
+        }
+        for line in modal.preview() {
+            lines.push(Line::from(Span::styled(
+                ellipsize(&line, width),
+                palette.body_style(),
+            )));
+        }
+        if item.preview.len() > crate::receipt::PREVIEW_ROWS {
+            lines.push(Line::from(Span::styled(
+                "page down reads the rest",
+                palette.muted_style(),
+            )));
+        }
+    }
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled(
+        ellipsize(
+            "d remove | up and down choose | page up and page down read | escape close",
+            width,
+        ),
+        palette.muted_style(),
+    )));
+    let height = u16::try_from(lines.len()).unwrap_or(u16::MAX) + 2;
+    render(
+        frame,
+        area,
+        "Prompt receipt",
+        lines,
+        palette,
+        glyphs,
+        height,
+    );
 }
 
 pub(crate) fn trust(

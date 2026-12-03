@@ -33,12 +33,13 @@ reached, or when the person cancels.
 
 | Crate | Responsibility |
 | --- | --- |
-| `niki` | The binary: `niki` opens the full-screen app, `niki -n` runs one prompt headlessly, `niki --acp` serves an editor. |
+| `niki` | The binary: `niki` opens the full-screen app, `niki -n` runs one prompt headlessly, `niki --acp` serves an editor, `niki preview <url>` reads a page without a window. |
 | `niki-config` | `config.toml`: provider blocks, `[models].default`, `[ui].theme`, `[mcp_servers.<name>]`, and `NIKI_HOME`. |
 | `niki-provider` | One streaming turn against an OpenAI Chat Completions or Anthropic Messages endpoint, including retries and usage. |
 | `niki-agent` | The turn loop, the event callback, the approval callback, the step budget, hooks, cancellation, token accounting and compaction. |
 | `niki-acp` | The Agent Client Protocol server over stdin/stdout: sessions, notifications, and the permission round-trip to an editor. |
 | `niki-tools` | `read_file`, `write_file`, `edit_file`, `list_dir`, `shell`, `grep`, `glob`, all rooted at the workspace. |
+| `niki-exec` | The one place that picks the platform shell (`/bin/sh -c` on Unix, `cmd.exe /d /s /c` on Windows) for the shell tool, background processes and hooks. |
 | `niki-subagents` | The `task` and `tasks` tools: one child agent per job with a fresh history, a shared cancel handle and a bounded step budget; `tasks` orders jobs by `depends_on`. |
 | `niki-policy` | Manual/Auto/YOLO, the shell allow-list, and the workspace path boundary. |
 | `niki-workspace` | Root detection, ignore rules, and the file index. |
@@ -52,6 +53,7 @@ reached, or when the person cancels.
 | `niki-tui-live` | The full-screen app: composer, transcript, status bar, worker, and session persistence. |
 | `niki-tui-modals` | The approval prompt, model picker, session browser, and help overlay. |
 | `niki-tui-themes` | Four palettes, the contrast gate, and glyph and motion modes. |
+| `niki-preview` | The on-demand headless page inspector: one isolated browser capture returning title, URL, headings, controls, text and console errors. |
 | `niki-proto`, `niki-engine-client` | The engine wire vocabulary and client. They are not on the product turn path. |
 
 ## The agent loop

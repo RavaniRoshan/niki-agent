@@ -51,7 +51,8 @@ A handler needs a `command` string. `type`, when present, must be `"command"`.
 `timeout` is a positive number of seconds. `async: true` is rejected, and
 unsupported fields are ignored.
 
-Every matching handler runs, in configuration order, as a `/bin/sh -c` child with
+Every matching handler runs, in configuration order, through the platform shell
+(`/bin/sh -c` on Unix, `cmd.exe /d /s /c` on Windows) as a child with
 the workspace root as its working directory. Handlers are synchronous: the turn
 waits for them.
 

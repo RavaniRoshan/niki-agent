@@ -24,6 +24,14 @@ pub(crate) struct Emitter {
     control: Arc<crate::session::Control>,
     text: String,
     warned: bool,
+    /// The journal turn number, once the prompt has been journaled.
+    journal_turn: u32,
+    /// How many tool calls this turn has journaled.
+    journal_calls: u32,
+    /// Call ids whose start was journaled and whose end has not arrived.
+    journal_pending: Vec<String>,
+    /// Whether the turn has a journal row; without a store it has none.
+    journal_started: bool,
 }
 
 impl Emitter {
@@ -40,6 +48,75 @@ impl Emitter {
             control: Arc::clone(&session.control),
             text: String::new(),
             warned: false,
+            journal_turn: 1,
+            journal_calls: 0,
+            journal_pending: Vec::new(),
+            journal_started: false,
+        }
+    }
+
+    /// Record the turn's intent before the first event arrives.
+    pub(crate) fn begin_journal(&mut self, prompt: &str, images: usize) {
+        let payload = json!({
+            "prompt": niki_session::bounded_text(prompt),
+            "images": images,
+        });
+        let result = {
+            let (Some(store), Some(session)) = (&self.store, &self.store_id) else {
+                return;
+            };
+            let store = store.lock().unwrap_or_else(PoisonError::into_inner);
+            let turn = store.next_turn(session).unwrap_or(1);
+            let result = store.append_event(
+                session,
+                turn,
+                "turn_start",
+                None,
+                None,
+                &payload.to_string(),
+            );
+            (turn, result)
+        };
+        self.journal_turn = result.0;
+        match result.1 {
+            Ok(_) => self.journal_started = true,
+            Err(error) => self.warn_journal(&error.to_string()),
+        }
+    }
+
+    fn warn_journal(&mut self, message: &str) {
+        if !self.warned {
+            self.warned = true;
+            eprintln!("niki: warning: the turn journal is not being written: {message}");
+        }
+    }
+
+    fn journal_event(
+        &mut self,
+        kind: &str,
+        call_id: Option<&str>,
+        name: Option<&str>,
+        payload: serde_json::Value,
+    ) {
+        if !self.journal_started {
+            return;
+        }
+        let (Some(store), Some(session)) = (&self.store, &self.store_id) else {
+            return;
+        };
+        let result = store
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .append_event(
+                session,
+                self.journal_turn,
+                kind,
+                call_id,
+                name,
+                &payload.to_string(),
+            );
+        if let Err(error) = result {
+            self.warn_journal(&error.to_string());
         }
     }
 
@@ -51,6 +128,15 @@ impl Emitter {
             }
             AgentEvent::ToolStart { name, arguments } => {
                 self.flush_text();
+                if self.journal_started {
+                    self.journal_calls += 1;
+                    let call_id = format!("{}.{}", self.journal_turn, self.journal_calls);
+                    self.journal_pending.push(call_id.clone());
+                    let payload = json!({
+                        "arguments": niki_session::bounded_text(arguments),
+                    });
+                    self.journal_event("tool_start", Some(&call_id), Some(name), payload);
+                }
                 let call = self.control.begin_call(name, arguments);
                 let args = protocol::arguments_value(arguments);
                 let presentation = protocol::present(name, &args);
@@ -70,7 +156,26 @@ impl Emitter {
                 name,
                 output,
                 is_error,
+                execution,
             } => {
+                if let Some(call_id) = self.journal_pending.pop() {
+                    let execution = execution.as_ref().map(|outcome| {
+                        json!({
+                            "exit_code": outcome.exit_code,
+                            "duration_ms": outcome.duration_ms,
+                            "stdout_bytes": outcome.stdout_bytes,
+                            "stderr_bytes": outcome.stderr_bytes,
+                            "stdout_truncated": outcome.stdout_truncated,
+                            "stderr_truncated": outcome.stderr_truncated,
+                        })
+                    });
+                    let payload = json!({
+                        "output": niki_session::bounded_text(output),
+                        "is_error": is_error,
+                        "execution": execution,
+                    });
+                    self.journal_event("tool_end", Some(&call_id), Some(name), payload);
+                }
                 if let Some(call) = self.control.end_call(name) {
                     let status = if *is_error { "failed" } else { "completed" };
                     // An edit already showed its diff in the start update; the
@@ -85,6 +190,29 @@ impl Emitter {
                 };
                 self.persist(role, &format!("{name}\n{output}"));
             }
+            AgentEvent::Mutation(mutation) => {
+                let (Some(store), Some(session), Some(call_id)) =
+                    (&self.store, &self.store_id, self.journal_pending.last())
+                else {
+                    return;
+                };
+                let path = mutation.path.to_string_lossy();
+                let result = store
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .record_edit_fingerprints(
+                        session,
+                        call_id,
+                        &path,
+                        mutation.before_sha.as_deref(),
+                        mutation.after_sha.as_deref(),
+                        mutation.before_text.as_deref(),
+                        mutation.restorable,
+                    );
+                if let Err(error) = result {
+                    self.warn_journal(&error.to_string());
+                }
+            }
             AgentEvent::Notice(text) => {
                 // A hook warning or `systemMessage` is for the person, not the
                 // transcript: show it, but do not store it.
@@ -97,8 +225,17 @@ impl Emitter {
     }
 
     /// Close the turn: keep the last assistant text, if any.
-    pub(crate) fn finish(&mut self) {
+    pub(crate) fn finish(&mut self, reason: &str) {
         self.flush_text();
+        for call_id in std::mem::take(&mut self.journal_pending) {
+            self.journal_event("tool_end", Some(&call_id), None, json!({"cancelled": true}));
+        }
+        self.journal_event(
+            "turn_end",
+            None,
+            None,
+            json!({"reason": reason, "steps": 0, "tool_calls": self.journal_calls}),
+        );
     }
 
     /// Record a turn that ended in an error.

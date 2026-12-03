@@ -197,6 +197,80 @@ async fn shell_reports_exit_code_stdout_and_stderr() {
     assert!(output.text.starts_with("exit_code: 3\n"));
     assert!(output.text.contains("--- stdout ---\nout\n"));
     assert!(output.text.contains("--- stderr ---\nerr\n"));
+    let execution = output.execution.expect("a command reports its outcome");
+    assert_eq!(execution.exit_code, Some(3));
+    assert!(!execution.succeeded(), "exit 3 is not success");
+    assert!(!execution.signalled());
+    assert_eq!(execution.command, "printf out; printf err >&2; exit 3");
+    assert_eq!(execution.stdout_bytes, 3);
+    assert_eq!(execution.stderr_bytes, 3);
+    assert!(!execution.stdout_truncated);
+}
+
+#[tokio::test]
+async fn a_restricted_shell_stays_in_the_sandbox_or_refuses() {
+    let dir = TempDir::new().expect("temp dir");
+    let ctx = context(&dir).with_profile(niki_exec::Profile::Restricted);
+    let registry = Registry::new();
+    let capability = niki_exec::restricted_capability();
+    let script = "printf sandboxed";
+
+    if !capability.available {
+        let error = call(&registry, &ctx, "shell", json!({"command": script}))
+            .await
+            .expect_err("a restricted profile never falls back to the host");
+        assert!(matches!(error, ToolError::Sandbox(_)), "{error:?}");
+        assert!(error.to_string().contains("refusing"), "{error}");
+        return;
+    }
+
+    let output = ok(&registry, &ctx, "shell", json!({"command": script})).await;
+    assert!(output.text.contains("sandboxed"), "{}", output.text);
+    assert_eq!(
+        output.execution.expect("outcome").exit_code,
+        Some(0),
+        "{}",
+        output.text
+    );
+}
+
+#[tokio::test]
+async fn shell_reports_a_zero_exit_as_success_beside_the_text() {
+    let dir = TempDir::new().expect("temp dir");
+    let ctx = context(&dir);
+    let registry = Registry::new();
+
+    let output = ok(&registry, &ctx, "shell", json!({"command": "true"})).await;
+
+    assert!(output.text.starts_with("exit_code: 0\n"));
+    let execution = output.execution.expect("a command reports its outcome");
+    assert_eq!(execution.exit_code, Some(0));
+    assert!(execution.succeeded());
+}
+
+#[tokio::test]
+async fn a_command_ended_by_a_signal_has_no_exit_code() {
+    let dir = TempDir::new().expect("temp dir");
+    let ctx = context(&dir);
+    let registry = Registry::new();
+
+    let output = ok(
+        &registry,
+        &ctx,
+        "shell",
+        json!({"command": "kill -TERM $$"}),
+    )
+    .await;
+
+    let execution = output.execution.expect("a command reports its outcome");
+    assert_eq!(execution.exit_code, None);
+    assert!(execution.signalled());
+    assert!(!execution.succeeded());
+    assert!(
+        output.text.starts_with("exit_code: signal\n"),
+        "{}",
+        output.text
+    );
 }
 
 #[tokio::test]
@@ -252,6 +326,10 @@ async fn shell_finishes_and_stays_bounded_when_a_command_floods_output() {
         "the truncation is visible: {:?}",
         &output.text[..output.text.len().min(200)]
     );
+    let execution = output.execution.expect("a command reports its outcome");
+    assert_eq!(execution.exit_code, Some(0));
+    assert!(execution.stdout_truncated, "the stream cut is recorded");
+    assert_eq!(execution.stdout_bytes as usize, MAX_OUTPUT_BYTES);
     assert!(
         elapsed < Duration::from_secs(20),
         "the flood was drained promptly: {elapsed:?}"
@@ -318,10 +396,179 @@ async fn a_background_process_that_exits_reports_its_code() {
 }
 
 #[tokio::test]
+async fn a_background_process_keeps_its_output_tail_and_offsets() {
+    let dir = TempDir::new().expect("temp dir");
+    let processes = Arc::new(Processes::new());
+    let ctx = context(&dir).with_processes(Arc::clone(&processes));
+    let shell = Shell::new();
+
+    Tool::run(
+        &shell,
+        json!({"command": "printf 'hello out'; printf 'hello err' >&2", "background": true}),
+        &ctx,
+    )
+    .await
+    .expect("the command starts");
+
+    assert_eq!(wait_finished(&processes, 1).await, ProcessState::Exited(0));
+    let info = wait_logged(&processes, 1, 9, 9).await;
+    assert_eq!(info.stdout.text, "hello out");
+    assert_eq!(info.stdout.total_bytes, 9);
+    assert_eq!(info.stdout.dropped_bytes, 0);
+    assert!(!info.stdout.truncated());
+    assert_eq!(info.stderr.text, "hello err");
+    assert_eq!(info.stderr.total_bytes, 9);
+}
+
+#[tokio::test]
+async fn a_flooding_background_process_keeps_a_bounded_tail() {
+    let dir = TempDir::new().expect("temp dir");
+    let processes = Arc::new(Processes::new());
+    let ctx = context(&dir).with_processes(Arc::clone(&processes));
+    let shell = Shell::new();
+
+    Tool::run(
+        &shell,
+        json!({
+            "command": "head -c 40000 /dev/zero | tr '\\0' a; printf done >&2",
+            "background": true
+        }),
+        &ctx,
+    )
+    .await
+    .expect("the command starts");
+
+    assert_eq!(wait_finished(&processes, 1).await, ProcessState::Exited(0));
+    let info = wait_logged(&processes, 1, 40000, 4).await;
+    assert_eq!(info.stdout.total_bytes, 40000);
+    assert_eq!(info.stdout.text.len(), niki_tools::BACKGROUND_LOG_LIMIT);
+    assert_eq!(
+        info.stdout.dropped_bytes,
+        40000 - niki_tools::BACKGROUND_LOG_LIMIT as u64
+    );
+    assert!(info.stdout.truncated());
+    assert!(info.stdout.text.bytes().all(|byte| byte == b'a'));
+    let marked = info.stdout.with_truncation_marker();
+    assert!(marked.starts_with("[truncated:"), "{marked}");
+    assert_eq!(info.stderr.text, "done");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stopping_a_background_process_ends_its_children() {
+    let dir = TempDir::new().expect("temp dir");
+    let processes = Arc::new(Processes::new());
+    let ctx = context(&dir).with_processes(Arc::clone(&processes));
+    let shell = Shell::new();
+    let pid_file = dir.path().join("child.pid");
+
+    Tool::run(
+        &shell,
+        json!({
+            "command": "sleep 30 & echo $! > child.pid; wait",
+            "background": true
+        }),
+        &ctx,
+    )
+    .await
+    .expect("the command starts");
+
+    let child = wait_pid(&pid_file).await;
+    assert!(process_alive(child), "the child is running");
+    assert_eq!(processes.stop(1), StopOutcome::Signalled);
+    assert_eq!(wait_finished(&processes, 1).await, ProcessState::Signalled);
+    assert!(
+        wait_gone(child).await,
+        "the background command's child outlived it"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_foreground_timeout_ends_its_children() {
+    let dir = TempDir::new().expect("temp dir");
+    let ctx = context(&dir);
+    let shell = Shell::with_timeout(Duration::from_millis(400));
+    let pid_file = dir.path().join("child.pid");
+
+    let result = Tool::run(
+        &shell,
+        json!({"command": "sleep 30 & echo $! > child.pid; wait"}),
+        &ctx,
+    )
+    .await;
+    assert!(
+        matches!(result, Err(ToolError::Timeout { .. })),
+        "{result:?}"
+    );
+
+    let child = wait_pid(&pid_file).await;
+    assert!(
+        wait_gone(child).await,
+        "the timed-out command's child outlived it"
+    );
+}
+
+/// Read a pid a test command wrote, waiting for the file to appear.
+async fn wait_pid(path: &std::path::Path) -> u32 {
+    for _ in 0..60 {
+        if let Ok(text) = fs::read_to_string(path) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                return pid;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no pid was written");
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(unix)]
+async fn wait_gone(pid: u32) -> bool {
+    for _ in 0..60 {
+        if !process_alive(pid) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[tokio::test]
 async fn stopping_an_unknown_process_says_so() {
     let processes = Processes::new();
     assert_eq!(processes.stop(42), StopOutcome::Unknown);
     assert!(processes.is_empty());
+}
+
+/// Poll until the readers have drained `stdout`/`stderr` bytes and the process
+/// has finished, then return its row.
+async fn wait_logged(
+    processes: &Processes,
+    id: u64,
+    stdout_bytes: u64,
+    stderr_bytes: u64,
+) -> niki_tools::ProcessInfo {
+    for _ in 0..60 {
+        if let Some(info) = processes.list().into_iter().find(|info| info.id == id) {
+            if info.state != ProcessState::Running
+                && info.stdout.total_bytes == stdout_bytes
+                && info.stderr.total_bytes == stderr_bytes
+            {
+                return info;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("process {id} never drained its output");
 }
 
 /// Poll the list until process `id` leaves `Running`, then return its state.

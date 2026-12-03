@@ -61,6 +61,8 @@ pub struct Status {
     pub git_branch: Option<String>,
     /// Working directory the tools are rooted at.
     pub cwd: String,
+    /// Which boundary a shell command runs inside.
+    pub execution: niki_exec::Profile,
 }
 
 impl Status {
@@ -78,7 +80,13 @@ impl Status {
             context_window: None,
             git_branch: None,
             cwd: cwd.into(),
+            execution: niki_exec::Profile::Host,
         }
+    }
+
+    /// Say which boundary shell commands run inside.
+    pub fn set_execution(&mut self, profile: niki_exec::Profile) {
+        self.execution = profile;
     }
 
     /// Name the checked-out branch, if the workspace has one.

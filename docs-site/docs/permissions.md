@@ -6,10 +6,14 @@ boundary and the approval callback decide how much of that it may do without
 asking.
 
 ::: warning
-There is no sandbox in this build, and no classifier. Every built-in file write
-asks before it runs; Auto only skips the prompt when the target resolves inside
-the workspace. Run Niki in a container or under a dedicated user account when
-you need a hard boundary; see [Security](/security).
+Shell commands run with your user's permissions unless the Linux restricted
+profile is on: `--sandbox restricted` (or `[execution] profile = "restricted"`)
+puts the `shell` tool inside a bubblewrap sandbox where the workspace is
+writable, the rest of the filesystem is read-only and the network is
+unreachable. Hooks, MCP servers, the file tools and the `!` shortcut stay on the
+host, and there is no classifier. Run Niki in a container or under a dedicated
+user account when you need a boundary over everything; see
+[Security](/security).
 :::
 
 ## The three modes
@@ -114,9 +118,49 @@ the root is refused, not clamped:
 - An absolute path that resolves outside the root is refused.
 
 The `shell` tool also resolves its `cwd` against the root. The command itself
-runs with `/bin/sh -c` and is not sandboxed, so it can reach anything your user
-can reach. The path boundary governs tool arguments, not the command's own
-effects.
+runs through the platform shell (`/bin/sh -c` on Unix, `cmd.exe /d /s /c` on
+Windows). By default it is not sandboxed, so it can reach anything your user
+can reach; the path boundary governs tool arguments, not the command's own
+effects. The restricted profile below changes that for the `shell` tool only.
+
+## The restricted shell profile
+
+```toml
+[execution]
+profile = "restricted"
+```
+
+```bash
+niki --sandbox restricted -n "run the tests"
+```
+
+On Linux, when `bwrap` (bubblewrap) is on `PATH`, every `shell` call — foreground
+and background — runs inside a sandbox:
+
+- The workspace root stays writable.
+- The rest of the filesystem is mounted read-only.
+- `/tmp` and `HOME` are a private tmpfs; `/dev` and `/proc` are provided.
+- The network namespace has no interfaces.
+- The command is pid 1 of a fresh session, so stopping it ends what it started.
+
+If the profile is `restricted` and `bwrap` is missing, or the platform is not
+Linux, the `shell` tool refuses the call and names what is missing. It never
+falls back to the host: that refusal is the difference between a profile that is
+shown and one that is enforced.
+
+`niki doctor` reports the boundary it can enforce, and `/status` names it in the
+session card. What the profile does **not** cover, by design in this release:
+
+| Surface | Boundary |
+| --- | --- |
+| `shell` tool (agent, subagent, background) | the sandbox above |
+| `!` command typed by the person | host shell — it is your line, not the model's |
+| Hooks | host shell |
+| MCP servers | host process; each may reach the network and filesystem |
+| Built-in file tools | the workspace path boundary, not the kernel |
+
+A future release may extend enforcement; until then, do not read `restricted`
+as covering anything outside the `shell` tool.
 
 ## MCP tool approval
 
@@ -173,8 +217,9 @@ skills, hooks and instructions are never gated.
 
 ## Hard boundaries
 
-Because this build has no sandbox, the reliable boundaries are outside the
-process:
+The restricted profile is a kernel boundary for the `shell` tool on Linux. For
+everything else — hooks, MCP servers, file tools, `!` lines — the reliable
+boundaries are outside the process:
 
 - Run Niki in a container or under a user that can only write the project.
 - Keep `--allow` narrow; never use `all` outside a throwaway environment.

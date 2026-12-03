@@ -164,6 +164,7 @@ async fn a_mutating_mcp_tool_asks_before_it_runs() {
                 name,
                 output,
                 is_error,
+                ..
             } => Some((name.as_str(), output.as_str(), *is_error)),
             _ => None,
         })
@@ -256,6 +257,8 @@ fn the_worker_registers_a_configured_tool_and_asks_the_screen() {
             Some(WorkerEvent::Compacted { result, fallback }) => app.compacted(result, fallback),
             Some(WorkerEvent::Recap(result)) => app.recapped(result),
             Some(WorkerEvent::Update(result)) => app.updated(result),
+            Some(WorkerEvent::Preview(result)) => app.previewed(result),
+            Some(WorkerEvent::Screenshot(result)) => app.previewed_screenshot(result),
             Some(WorkerEvent::Question { .. }) => panic!("this turn asks no question"),
             None => panic!("the worker went quiet before the turn finished"),
         }

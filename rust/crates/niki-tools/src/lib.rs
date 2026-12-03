@@ -24,8 +24,13 @@ mod walk;
 pub use ask::{AskAnswer, AskError, AskOption, AskRequest, Asker, ScriptedAsker};
 pub use context::ToolContext;
 pub use error::ToolError;
-pub use output::{MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, ToolOutput};
-pub use process::{ProcessInfo, ProcessState, Processes, StopOutcome};
+pub use output::{
+    CommandOutcome, FileMutation, MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, MAX_RESTORE_TEXT, ToolOutput,
+};
+pub use process::{
+    BACKGROUND_LOG_LIMIT, CapturedLog, CapturedLogs, ProcessInfo, ProcessState, Processes,
+    StopOutcome,
+};
 pub use registry::{Registry, ToolHandle};
 pub use tool::{Tool, ToolFuture};
 pub use tools::{

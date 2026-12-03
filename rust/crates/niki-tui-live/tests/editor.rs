@@ -68,10 +68,13 @@ fn the_list_puts_prefix_matches_before_substring_matches() {
     type_text(&mut app, "/t");
     // One letter is not a search: only names that start with `t` are listed,
     // shortest first, plus `/cost` through its `/tokens` alias.
-    assert_eq!(names(&app), ["/theme", "/tools", "/threads", "/cost"]);
+    assert_eq!(
+        names(&app),
+        ["/tour", "/theme", "/tools", "/threads", "/cost"]
+    );
     assert_eq!(
         highlighted(&app),
-        "/theme",
+        "/tour",
         "a list opened from `/` starts on its first row, and the narrowed list does too"
     );
 
@@ -79,12 +82,12 @@ fn the_list_puts_prefix_matches_before_substring_matches() {
     type_text(&mut kept, "/t");
     stroke(&mut kept, KeyCode::Down);
     stroke(&mut kept, KeyCode::Down);
-    assert_eq!(highlighted(&kept), "/threads");
+    assert_eq!(highlighted(&kept), "/tools");
     type_text(&mut kept, "h");
     assert_eq!(
         highlighted(&kept),
-        "/threads",
-        "a highlight the person moved stays on its command while it is listed"
+        "/theme",
+        "a highlight the person moved falls back when its command leaves the list"
     );
 }
 
@@ -107,7 +110,7 @@ fn matching_ignores_the_slash_and_the_case_of_the_draft() {
     type_text(&mut app, "/HE");
     assert_eq!(
         names(&app),
-        ["/help", "/theme", "/threads", "/archive"],
+        ["/help", "/theme", "/threads", "/archive", "/whats-new"],
         "`threads` precedes `archive` because h-then-e is tighter there"
     );
 
@@ -348,6 +351,7 @@ fn ctrl_y_copies_the_latest_answer_once() {
         name: "shell".to_owned(),
         output: "a.txt".to_owned(),
         is_error: false,
+        execution: None,
     });
     app.apply(AgentEvent::Text("the answer".to_owned()));
 

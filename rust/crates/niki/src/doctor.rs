@@ -200,6 +200,8 @@ pub struct Inputs {
     pub mcp_servers: usize,
     /// Whether hooks loaded, and how many warnings they raised.
     pub hooks: HookState,
+    /// `[execution].profile`, which shell commands obey.
+    pub execution: niki_exec::Profile,
 }
 
 /// The full report: one line per check plus a one-line summary.
@@ -278,7 +280,42 @@ pub fn report(inputs: &Inputs) -> Report {
             skills_line(inputs),
             mcp_line(inputs),
             hooks_line(inputs.hooks),
+            execution_line(inputs.execution),
         ],
+    }
+}
+
+/// The boundary shell commands run inside, and whether it can be enforced.
+fn execution_line(profile: niki_exec::Profile) -> Line {
+    match profile {
+        niki_exec::Profile::Host => Line::new(
+            Level::Ok,
+            "execution",
+            "host; shell commands run as this user and the workspace policy is not a kernel boundary",
+        ),
+        niki_exec::Profile::Restricted => {
+            let capability = niki_exec::restricted_capability();
+            if capability.available {
+                Line::new(
+                    Level::Ok,
+                    "execution",
+                    format!(
+                        "restricted shell via {}; workspace writable, rest read-only, no network \
+                         (hooks and MCP servers run on the host)",
+                        capability.detail
+                    ),
+                )
+            } else {
+                Line::new(
+                    Level::Fail,
+                    "execution",
+                    format!(
+                        "restricted requested but {}; every shell command is refused",
+                        capability.detail
+                    ),
+                )
+            }
+        }
     }
 }
 
@@ -456,6 +493,7 @@ mod tests {
                 events: 2,
                 warnings: 0,
             },
+            execution: niki_exec::Profile::Host,
         }
     }
 
@@ -477,11 +515,11 @@ mod tests {
             "{:?}",
             report.lines()
         );
-        assert_eq!(report.lines().len(), 9);
+        assert_eq!(report.lines().len(), 10);
         assert!(
             report
                 .render()
-                .contains("summary: 9 check(s): 9 ok, 0 warning(s), 0 failure(s)")
+                .contains("summary: 10 check(s): 10 ok, 0 warning(s), 0 failure(s)")
         );
     }
 
@@ -489,14 +527,14 @@ mod tests {
     fn every_line_uses_the_fixed_shape_and_ends_with_the_summary() {
         let text = report(&green()).render();
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 10, "{text}");
-        for line in &lines[..9] {
+        assert_eq!(lines.len(), 11, "{text}");
+        for line in &lines[..10] {
             assert!(
                 line.starts_with("ok   ") || line.starts_with("warn ") || line.starts_with("fail "),
                 "{line:?}"
             );
         }
-        assert!(lines[9].starts_with("summary: "), "{:?}", lines[9]);
+        assert!(lines[10].starts_with("summary: "), "{:?}", lines[10]);
         assert!(text.ends_with('\n'));
     }
 
@@ -619,7 +657,7 @@ mod tests {
                 provider: "ollama".to_owned(),
             }
         );
-        assert_eq!(report(&green()).lines().len(), 9);
+        assert_eq!(report(&green()).lines().len(), 10);
     }
 
     #[test]

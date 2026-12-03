@@ -9,10 +9,12 @@ description = "Workspace file, search and shell tools for the Niki agent"
 
 [dependencies]
 globset.workspace = true
+niki-exec = { path = "../niki-exec" }
 niki-provider = { path = "../niki-provider" }
 regex.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "process"] }
 

@@ -53,4 +53,8 @@ pub enum ToolError {
     /// A delegated child agent could not be built or did not finish.
     #[error("subagent failed: {0}")]
     Subagent(String),
+
+    /// A shell command could not be placed inside the requested boundary.
+    #[error("execution boundary: {0}")]
+    Sandbox(String),
 }

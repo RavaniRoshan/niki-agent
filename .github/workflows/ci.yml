@@ -46,6 +46,11 @@ jobs:
 
       - name: "🧪 cargo test"
         working-directory: rust
+        # Ubuntu 24.04 runners disable unprivileged user namespaces, so the
+        # headless Chromium behind the preview tests cannot use its sandbox.
+        # The product default stays sandboxed; this opt-in is CI-only.
+        env:
+          NIKI_PREVIEW_NO_SANDBOX: "1"
         run: cargo test -j 4 --workspace --locked
 
       - name: "🎨 cargo fmt"

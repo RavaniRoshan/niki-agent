@@ -1,4 +1,4 @@
-//! `/settings`: the `[ui]` switches, applied live and written to the file.
+//! `/settings`: the `[ui]` switches, previewed live and saved with `Ctrl+S`.
 
 use std::fs;
 
@@ -20,6 +20,13 @@ fn app(config_path: &std::path::Path) -> App {
 
 fn press(app: &mut App, code: KeyCode) -> Option<Command> {
     app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn press_ctrl(app: &mut App, character: char) -> Option<Command> {
+    app.handle_key(KeyEvent::new(
+        KeyCode::Char(character),
+        KeyModifiers::CONTROL,
+    ))
 }
 
 fn type_text(app: &mut App, text: &str) {
@@ -48,7 +55,13 @@ fn the_list_starts_on_what_the_session_is_using() {
     let rows = modal.rows();
     assert_eq!(rows[0], ("theme", "niki".to_owned()));
     assert_eq!(rows[1], ("motion", "full".to_owned()));
-    assert_eq!(rows[3], ("welcome", "on".to_owned()));
+    assert_eq!(rows[2], ("glyphs", "unicode".to_owned()));
+    assert_eq!(rows.len(), 3, "appearance is the first category");
+    press(&mut app, KeyCode::Tab);
+    let Some(Modal::Settings(modal)) = &app.modal else {
+        panic!("settings modal");
+    };
+    assert_eq!(modal.rows()[0], ("welcome", "on".to_owned()));
 }
 
 #[test]
@@ -60,6 +73,9 @@ fn changing_the_theme_switches_the_palette_and_writes_the_key() {
     open(&mut app);
 
     assert!(press(&mut app, KeyCode::Enter).is_none());
+    let preview = fs::read_to_string(&path).expect("seeded");
+    assert!(!preview.contains("theme ="), "the preview wrote nothing");
+    press_ctrl(&mut app, 's');
     let text = fs::read_to_string(&path).expect("written");
     assert!(text.contains("[ui]\ntheme = \"high-contrast\""), "{text}");
     assert!(
@@ -76,11 +92,12 @@ fn a_switch_is_applied_to_the_screen_and_written_as_a_bool() {
     let mut app = app(&path);
     open(&mut app);
 
-    for _ in 0..3 {
-        press(&mut app, KeyCode::Down);
-    }
+    press(&mut app, KeyCode::Tab);
     assert!(press(&mut app, KeyCode::Enter).is_none());
     assert!(!app.effects.welcome, "the block is gone for this session");
+    let preview = fs::read_to_string(&path).expect("seeded");
+    assert!(!preview.contains("welcome"), "the preview wrote nothing");
+    press_ctrl(&mut app, 's');
     let text = fs::read_to_string(&path).expect("written");
     assert!(text.contains("welcome = false"), "{text}");
     assert!(

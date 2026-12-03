@@ -1,11 +1,14 @@
 use std::process::Stdio;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tokio::process::Command;
 
-use crate::{MAX_OUTPUT_BYTES, Tool, ToolContext, ToolError, ToolOutput, args, io_error};
+use crate::{
+    BACKGROUND_LOG_LIMIT, CapturedLogs, CommandOutcome, MAX_OUTPUT_BYTES, Tool, ToolContext,
+    ToolError, ToolOutput, args, io_error,
+};
 
 /// Wall-clock limit for one shell call.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -17,7 +20,8 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 /// instead of buffering the whole stream in memory.
 const CAPTURE_LIMIT: usize = MAX_OUTPUT_BYTES;
 
-/// Run a command with `/bin/sh -c`, reporting the exit code and both streams.
+/// Run a command with the platform shell ([`niki_exec::SHELL`]), reporting the
+/// exit code and both streams.
 pub struct Shell {
     timeout: Duration,
 }
@@ -51,7 +55,14 @@ impl Tool for Shell {
     }
 
     fn description(&self) -> &str {
-        "Run a shell command in the workspace with /bin/sh -c. Returns the exit code, stdout and stderr. With `background: true` it starts the command and returns at once; /ps lists it and /stop ends it."
+        #[cfg(windows)]
+        {
+            "Run a shell command in the workspace with cmd.exe /d /s /c. Returns the exit code, stdout and stderr. With `background: true` it starts the command and returns at once; /ps lists it and /stop ends it."
+        }
+        #[cfg(not(windows))]
+        {
+            "Run a shell command in the workspace with /bin/sh -c. Returns the exit code, stdout and stderr. With `background: true` it starts the command and returns at once; /ps lists it and /stop ends it."
+        }
     }
 
     fn schema(&self) -> Value {
@@ -60,7 +71,7 @@ impl Tool for Shell {
             "properties": {
                 "command": {
                     "type": "string",
-                    "description": "Command line passed to /bin/sh -c."
+                    "description": format!("Command line passed to {}.", niki_exec::SHELL)
                 },
                 "cwd": {
                     "type": "string",
@@ -84,9 +95,11 @@ impl Tool for Shell {
             return start_background(command, cwd, ctx);
         }
 
-        let mut child = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(command)
+        let started = Instant::now();
+        let mut line = niki_exec::shell_command_for(ctx.sandbox, command, &cwd, &ctx.root)
+            .map_err(|error| ToolError::Sandbox(error.to_string()))?;
+        niki_exec::own_process_group(&mut line);
+        let mut child = tokio::process::Command::from(line)
             .current_dir(&cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -94,6 +107,9 @@ impl Tool for Shell {
             .kill_on_drop(true)
             .spawn()
             .map_err(|source| io_error(&cwd, source))?;
+        // A timeout or a cancelled turn returns while this guard is alive, so
+        // the command's whole group ends, not only the `/bin/sh` that fronts it.
+        let mut tree = child.id().map(niki_exec::KillTree::new);
 
         let stdout_pipe = child.stdout.take().expect("stdout is piped");
         let stderr_pipe = child.stderr.take().expect("stderr is piped");
@@ -101,7 +117,12 @@ impl Tool for Shell {
         let stderr_reader = tokio::spawn(read_capped(stderr_pipe));
 
         let status = match tokio::time::timeout(self.timeout, child.wait()).await {
-            Ok(Ok(status)) => status,
+            Ok(Ok(status)) => {
+                if let Some(tree) = tree.as_mut() {
+                    tree.disarm();
+                }
+                status
+            }
             Ok(Err(source)) => {
                 stdout_reader.abort();
                 stderr_reader.abort();
@@ -121,9 +142,10 @@ impl Tool for Shell {
         let (stdout, stdout_cut) = stdout_reader.await.unwrap_or_else(|_| (Vec::new(), false));
         let (stderr, stderr_cut) = stderr_reader.await.unwrap_or_else(|_| (Vec::new(), false));
 
-        let status = status
-            .code()
-            .map_or_else(|| "signal".to_owned(), |code| code.to_string());
+        let stdout_truncated = stdout_cut;
+        let stderr_truncated = stderr_cut;
+        let exit_code = status.code();
+        let status = exit_code.map_or_else(|| "signal".to_owned(), |code| code.to_string());
         let mut text = format!(
             "exit_code: {status}\n{}\n",
             stream_header("stdout", stdout_cut)
@@ -132,7 +154,29 @@ impl Tool for Shell {
         text.push_str(&format!("{}\n", stream_header("stderr", stderr_cut)));
         push_stream(&mut text, &String::from_utf8_lossy(&stderr));
 
-        Ok(ToolOutput::new(text))
+        let outcome = CommandOutcome {
+            command: command.to_owned(),
+            cwd,
+            exit_code,
+            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            stdout_bytes: u64::try_from(stdout.len()).unwrap_or(u64::MAX),
+            stderr_bytes: u64::try_from(stderr.len()).unwrap_or(u64::MAX),
+            stdout_truncated,
+            stderr_truncated,
+        };
+        Ok(ToolOutput::new(text).with_execution(outcome))
+    }
+}
+
+/// Drain one pipe of a background process into its bounded tail.
+async fn pump(mut reader: impl AsyncRead + Unpin, logs: Arc<CapturedLogs>, stderr: bool) {
+    let mut buffer = [0u8; 8192];
+    loop {
+        match reader.read(&mut buffer).await {
+            Ok(0) | Err(_) => break,
+            Ok(read) if stderr => logs.push_stderr(&buffer[..read]),
+            Ok(read) => logs.push_stdout(&buffer[..read]),
+        }
     }
 }
 
@@ -175,9 +219,10 @@ fn push_stream(text: &mut String, stream: &str) {
 
 /// Start `command` without waiting, handing the child to the session registry.
 ///
-/// Output goes nowhere: a background command has no turn to return it to, and
-/// inheriting the terminal would draw over the screen. The exit status is read
-/// from the registry when someone lists or stops it.
+/// Output is drained into a bounded tail: a background command has no turn to
+/// return it to, and inheriting the terminal would draw over the screen, but a
+/// check pane can still show the newest bytes. The exit status and the tails
+/// are read from the registry when someone lists or stops it.
 fn start_background(
     command: &str,
     cwd: std::path::PathBuf,
@@ -190,20 +235,28 @@ fn start_background(
                 .to_owned(),
         ));
     };
-    let child = Command::new("/bin/sh")
-        .arg("-c")
-        .arg(command)
+    let mut line = niki_exec::shell_command_for(ctx.sandbox, command, &cwd, &ctx.root)
+        .map_err(|error| ToolError::Sandbox(error.to_string()))?;
+    niki_exec::own_process_group(&mut line);
+    let mut child = tokio::process::Command::from(line)
         .current_dir(&cwd)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .map_err(|source| io_error(&cwd, source))?;
+    let logs = Arc::new(CapturedLogs::new(BACKGROUND_LOG_LIMIT));
+    if let Some(stdout) = child.stdout.take() {
+        tokio::spawn(pump(stdout, Arc::clone(&logs), false));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        tokio::spawn(pump(stderr, Arc::clone(&logs), true));
+    }
     let pid = child
         .id()
         .map_or_else(|| "unknown".to_owned(), |pid| pid.to_string());
-    let id = processes.register(command.to_owned(), cwd, child);
+    let id = processes.register(command.to_owned(), cwd, child, logs);
     Ok(ToolOutput::new(format!(
         "started background process {id} (pid {pid}): {command}\n\
          follow it with /ps and end it with /stop {id}"

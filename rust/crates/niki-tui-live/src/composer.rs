@@ -44,6 +44,22 @@ impl Composer {
         &self.text
     }
 
+    /// The caret as a character index into the text.
+    #[must_use]
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// Replace the text and place the caret, as one undo step.
+    ///
+    /// Used when a parked draft is recalled: the previous composer text is one
+    /// `Ctrl+Z` away, and the restored caret cannot point past the new text.
+    pub fn restore_draft(&mut self, text: &str, cursor: usize) {
+        self.record(Run::None);
+        self.text = text.to_owned();
+        self.cursor = cursor.min(text.chars().count());
+    }
+
     /// Whether there is anything to send.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -108,6 +124,24 @@ impl Composer {
         let at = self.byte_index();
         self.text.insert_str(at, text);
         self.cursor += text.chars().count();
+    }
+
+    /// Remove one exact run of text, if the draft still holds it.
+    ///
+    /// The prompt receipt drops an attached reference this way. The match is
+    /// exact so an edited reference is refused rather than half-deleted; the
+    /// whole removal is one undo step and the caret moves to where the run
+    /// began.
+    #[must_use]
+    pub fn remove(&mut self, text: &str) -> bool {
+        let Some(at) = self.text.find(text) else {
+            return false;
+        };
+        self.record(Run::None);
+        let start = self.text[..at].chars().count();
+        self.text.replace_range(at..at + text.len(), "");
+        self.cursor = start.min(self.text.chars().count());
+        true
     }
 
     /// Break the line at the cursor.

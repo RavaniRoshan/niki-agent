@@ -40,8 +40,9 @@ install -m 755 "niki-${VERSION}-linux-x86_64/niki" "$HOME/.local/bin/niki"
 
 ### Windows x86_64
 
-The release publishes a `.zip` archive, but it has not been exercised on a
-Windows machine, so treat it as untested. Verify it against `SHA256SUMS`, then
+The release publishes a `.zip` archive. CI installs it and runs `--version` on
+Windows; a full turn and shell execution have not been exercised there, so treat
+anything beyond startup as untested. Verify it against `SHA256SUMS`, then
 unpack it and put `niki.exe` on `PATH`:
 
 ```powershell

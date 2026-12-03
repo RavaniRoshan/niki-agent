@@ -15,6 +15,45 @@ export interface ChangelogRelease {
 
 export const CHANGELOG: ChangelogRelease[] = [
   {
+    "version": "Unreleased",
+    "date": null,
+    "unreleased": true,
+    "sections": [
+      {
+        "title": "Added",
+        "items": [
+          "Saved exercises. `/recipe` from the palette keeps the draft, under its first line, with the newest check's command as a per-workspace exercise; with an empty composer it lists them. A named recall fills an empty composer and prints the verification command without running it, and its delete form removes one. A recall never replaces a draft.",
+          "Resume point. Leaving a session saves its selection, pin, inspected pane, scroll and whether the workspace layout was open beside it, and `/resume` reopens them after a restart instead of starting from the top. The resume names the last journaled turn and its stop, the newest check recorded before the restart (`re-run to confirm`, or stale when the tree moved), and whether the working tree changed since the last visit. No approval is offered for a turn that is gone.",
+          "Prompt receipt. `/receipt` lists what the draft will send — each tracked reference, each image with its size and format, the pinned revision and a rough local token estimate. `d` removes the selected item; an edited reference is refused rather than half-deleted, and provider-managed context is named as not shown.",
+          "Context actions. `Enter` on a focused workspace inspector with an empty composer opens a short action sheet for the selected row, hunk or check: attach it to the draft, pin it, maximize the pane, switch inspectors or go back. The rows carry the live chords and the reason an action cannot run; opening or closing the sheet leaves the draft and the selection untouched.",
+          "Draft shelf. `/park` files the composer under a name and `/drafts` lists the drafts parked for this workspace. A recalled draft keeps its caret and images, `Ctrl+R` renames a row, `Delete` removes it, and the shelf survives a restart without leaking into another workspace.",
+          "Settings page. `/settings` now has appearance, effects and a read-only keys category, laid out as a rail on wide terminals and a header row on narrow ones. The keys category lists every action with its effective chord and filters by name. A save names its result beside the rows; when the file changed on disk, `r` reloads it, `o` overwrites it with the staged rows only, and `Esc` keeps the file. `Tab`/`BackTab` walk the categories, and `Esc` steps back one before it closes.",
+          "Guided start. `/tour` prints a five-step map of the workspace review loop — the composer, `F5`/`F6`, `F4`/`F3`, `F8`/`F9`, `Alt`+`Enter`, and `F11`/`F12`/`Ctrl`+`X` — and `/whats-new` summarises this release in one screen. The welcome screen hints at both, so the first turn does not need the full keymap.",
+          "Restricted shell profile. `--sandbox restricted` (or `[execution] profile = \"restricted\"`) runs every `shell` call — including background work and subagent shells — inside a Linux bubblewrap sandbox: the workspace is writable, the rest of the filesystem is read-only, `/tmp` and `HOME` are private, and the network is unreachable. If `bwrap` is missing the tool refuses and names it; there is no silent host fallback. `niki doctor` and the `/status` card report the boundary, and the approval prompt says which boundary the command will run in. Hooks, MCP servers, file tools and `!` lines stay on the host, and the docs say so.",
+          "Page preview. `/preview <url>` reads a local page in a headless browser and reports its title, headings, visible controls and console errors; `niki preview <url>` prints the same capture, and `--json` returns the versioned object. Nothing starts until the command runs, the browser uses a temporary isolated profile with no cookies, and `/preview attach` is the only action that puts the outline in the draft. A missing browser is one error row that names `NIKI_CHROMIUM`; the rest of the app keeps working. `/preview shot <url> [--selector <css>]` takes a PNG of the viewport or one element; `/preview attach-image` is the explicit action that adds it to the draft, and `/preview compare` reports two shots as `identical`, `differ` or `unmatched` without claiming a cause. The CLI mirrors this with `--screenshot`, `--selector` and `--compare`, and `--json` reports the image's size and path but never inlines the bytes.",
+          "Review summary. `/review` previews a local Markdown summary of the selected change, each check with its real exit and freshness, and the approval still waiting; `/review review.md` writes it inside the workspace without replacing an existing file. It carries no conversation text, and the home path and credential-looking values are redacted.",
+          "Workspace mode. `F4` opens the change view beside the conversation, `F3` cycles this turn / the working tree / all files, `F7` expands a file, and `F6`/`F10` move focus and maximize. At 100–143 columns the rail becomes a drawer; below 100 the inspector replaces the conversation and `Esc` restores the draft, caret, turn and selection. The classic layout stays selectable.",
+          "The session rail. `Enter` opens the selected session when it shares this process's root and restores that session's draft, selection, pin, scroll and inspected pane; a session under another root is named with the `niki --root <path>` command rather than silently switching. The rail reports only what it can prove — `working`, `needs input: <command>`, `failed`, `unfinished: <call>` — and `Ctrl`+`X` folds an attention marker without answering the request.",
+          "Review and line-specific steering. Each hunk is attributed `agent`, `pre-existing`, or `mixed/unknown` from before/after digests observed at the tool boundary, not from `git status`. `F8` pins a file and range with a content fingerprint, `F9` attaches it to the draft, and `Alt`+`Enter` steers a correction into the running turn; `Enter` queues it for the next one. A pin whose code moved shows its original context instead of retargeting.",
+          "Checks and processes. `F11` records every shell call's real process outcome (`exited 0`, `failed <code>`, `stopped`, `error`), its working directory, duration, byte counts, call id, edit serial and a bounded output tail, and marks a result `stale` after a later edit. `F12` lists background work with its captured log and `Ctrl`+`X` stops the selected process. A nonzero exit can no longer be painted as a passing test; with no test parser, assertion counts stay `not counted`.",
+          "A durable event journal. Every turn, tool start/end, mutation, approval and attachment carries a turn, sequence and call id (provider-native ids kept apart); bounded payloads are written before a mutation and after its result, so a restart can tell `pending` from `unknown` and never replays a write. Eligible file edits record before/after digests and restore only while the file still matches.",
+          "Session identity. `/resume`, `/fork` and `/clear` restore or drop the model's context, not just the visible rows, and temporary grants stay inside their session. Forks copy image references transactionally.",
+          "The palette searches commands and workspace actions, ranks exact before prefix before fuzzy, and explains why a disabled action is unavailable.",
+          "`niki-exec` selects a native shell per platform (`/bin/sh -c` on Unix, `cmd.exe /d /s /c` on Windows); the shell tool, background shell and hooks share it.",
+          "`/settings` is searchable and stages changes: `Enter` previews, `Ctrl`+`S` saves, `Ctrl`+`Z` or `Esc` restores. Each row names whether its value came from the file, the environment or a default. Saves are atomic, keep comments, unknown tables and the file's mode, and refuse to overwrite a file changed by another writer; an unreadable file is reported instead of replaced."
+        ]
+      },
+      {
+        "title": "Fixed",
+        "items": [
+          "`niki` with no config and no model now opens the app; it asks for a model only when a prompt needs inference. `/connect` and `[models].default` work without a restart, and headless runs keep their no-model error.",
+          "A shell command that exits nonzero is reported as a failed outcome in text, JSON and JSONL, not only inside the output string.",
+          "The UI guide's headings render, `/img` is registered, and saved `[ui].glyphs` is honoured at startup instead of being read only from `NIKI_ASCII`."
+        ]
+      }
+    ]
+  },
+  {
     "version": "2.9.0",
     "date": "2026-11-29",
     "unreleased": false,

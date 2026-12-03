@@ -12,10 +12,10 @@ pub fn describe(action: Action) -> &'static str {
         Action::Interrupt => {
             "Close the command list, then clear the draft, then stop the running turn"
         }
-        Action::CommandPalette => "Start a slash command in the composer",
+        Action::CommandPalette => "Open the command palette",
         Action::Help => "This list",
         Action::ToggleAutoApprove => "Cycle manual, auto and yolo",
-        Action::ToggleToolOutput => "Show or hide tool output (not in this build)",
+        Action::ToggleToolOutput => "Show or hide tool output",
         // The shipped app binds `Ctrl+T` to the transcript overlay; this action
         // is the only registry entry for that chord.
         Action::ToggleSubagents => "Open the whole conversation in a scrollable overlay",
@@ -35,6 +35,18 @@ pub fn describe(action: Action) -> &'static str {
         Action::Transcript => "Open the whole conversation",
         Action::CopyAnswer => "Copy the newest answer",
         Action::AttachImage => "Attach the image on the clipboard",
+        Action::Workspace => "Open or close the workspace layout",
+        Action::FocusNext => "Move focus to the next workspace pane",
+        Action::Inspect => "Open the inspector on the selected row",
+        Action::Pin => "Pin the inspected row while output arrives",
+        Action::AttachEvidence => "Put the inspected hunk or row in the draft",
+        Action::Changes => "Show the change view: files, hunks and who wrote them",
+        Action::Scope => "Switch the change view between this turn and the working tree",
+        Action::Maximize => "Let the inspector fill the body, or give it back",
+        Action::Checks => "Show what each shell call did, and whether it is stale",
+        Action::Processes => "Show the background processes a turn started",
+        Action::StopProcess => "Stop the process selected in the processes pane",
+        Action::Back => "Close the inspector, then return to the conversation",
     }
 }
 
@@ -243,12 +255,11 @@ mod tests {
             describe(Action::ToggleSubagents),
             "Open the whole conversation in a scrollable overlay"
         );
-        for action in [Action::ToggleToolOutput, Action::OpenNotifications] {
-            assert!(
-                describe(action).contains("not in this build"),
-                "{action:?} still has no implementation and must say so"
-            );
-        }
+        assert!(
+            describe(Action::OpenNotifications).contains("not in this build"),
+            "notifications still have no implementation and must say so"
+        );
+        assert!(!describe(Action::ToggleToolOutput).contains("not in this build"));
     }
 
     #[test]

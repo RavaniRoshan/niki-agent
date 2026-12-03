@@ -5,7 +5,7 @@
 //! prompt, feed [`AgentEvent`]s and assert exactly what the screen would draw
 //! (RULES.md 8, 4).
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,26 +18,30 @@ use niki_agent::{
 use niki_commands::SlashCommand;
 use niki_config::{Config, Protocol};
 use niki_policy::{AllowList, Decision, Mode, ProgramAllow, WriteAccess, decide};
-use niki_provider::Image;
+use niki_provider::{Image, Message};
 use niki_render::{DiffTheme, Glyphs};
 use niki_session::{SavedImage, SessionId, SessionStore, Summary};
 use niki_skills::SkillCatalog;
-use niki_tools::{AskRequest, Processes, StopOutcome};
-use niki_tui::{Action, Keymap};
+use niki_tools::{AskRequest, CommandOutcome, ProcessInfo, Processes, StopOutcome};
+use niki_tui::{Action, Keymap, chord_label};
 use niki_tui_modals::{
-    ApprovalModal, ConnectModal, ConnectRequest, HelpOverlay, Modal, ModelPicker, Outcome,
-    QuestionModal, QuestionReply, Setting, SettingsModal, SettingsState, StatusCard, StatusField,
-    ThreadEntry, ThreadPicker, TrustModal,
+    ApprovalModal, ConnectModal, ConnectRequest, DraftEntry, DraftPicker, HelpOverlay, Modal,
+    ModelPicker, Outcome, PaletteEntry, PaletteKind, PaletteModal, QuestionModal, QuestionReply,
+    ReceiptItem, ReceiptModal, ReceiptTarget, Setting, SettingsModal, SettingsState, StatusCard,
+    StatusField, ThreadEntry, ThreadPicker, TrustModal, describe,
 };
 use niki_tui_themes::{Effects, GlyphMode, Motion, NIKI, PALETTES, Palette, next_palette, palette};
 
 use crate::attach;
+use crate::change::{self, Anchor, ChangeSet, EditRecord, Scope};
+use crate::checks::{self, CheckRecord};
 use crate::completion::Completion;
 use crate::composer::Composer;
 use crate::diagnostics::FrameStats;
 use crate::diff_source::{self, DiffSection};
 use crate::history::History;
 use crate::motion;
+use crate::review;
 use crate::scroll::Scroll;
 use crate::status::{
     Status, TurnResult, TurnState, TurnSummary, context_percentage, describe_context,
@@ -47,6 +51,9 @@ use crate::status_script::StatusScript;
 use crate::transcript::{Row, RowKind, Transcript};
 use crate::transcript_overlay::TranscriptOverlay;
 use crate::usage::CommandUsage;
+use crate::workspace::{
+    AnchorState, Band, Inspector, Pane, RailEntry, RailState, WorkspaceState, attachment_reference,
+};
 
 /// Lines the composer grows to before it scrolls its own text.
 const MAX_COMPOSER_LINES: u16 = 5;
@@ -67,6 +74,191 @@ const DRAFT_SESSIONS: usize = 64;
 /// How long a turn may run before its spinner animates, so a fast answer
 /// does not flash a frame.
 const SPINNER_DELAY: Duration = Duration::from_millis(150);
+/// Sessions whose workspace selection and pin are remembered.
+const WORKSPACE_MEMORY: usize = 32;
+
+/// What one session had selected and pinned when the person left it.
+///
+/// This is view state, not model history: the transcript, the agent and the
+/// store are unaffected by a switch. A pinned anchor is restored by identity
+/// and the change view re-collects, so an edit that moved the hunk shows as
+/// `moved` or `stale` rather than silently pointing at a different line.
+#[derive(Debug, Clone)]
+struct WorkspaceSnapshot {
+    /// Whether the workspace layout was open when the person left.
+    open: bool,
+    anchor: Option<Anchor>,
+    selected: Option<usize>,
+    pinned: Option<usize>,
+    inspector: Inspector,
+    scope: Scope,
+    expanded: Option<String>,
+    file: usize,
+    hunk: usize,
+    change_scroll: usize,
+    transcript_scroll: usize,
+}
+
+/// The display state a session reopens with, and the facts resume reports.
+///
+/// This is view state, never model history. It is stored as one opaque JSON row
+/// beside the session so a restart can put the selection and the latest check
+/// back without replaying or re-running anything.
+#[derive(Debug, Clone)]
+struct SavedView {
+    snapshot: WorkspaceSnapshot,
+    /// Command and exit word of the newest check when the view was saved.
+    check: Option<(String, String)>,
+    /// Digest of the change view the check belongs to, when one was collected.
+    revision: Option<String>,
+    /// `git HEAD` plus `git status` digest when the view was saved.
+    tree: Option<String>,
+}
+
+impl SavedView {
+    fn parse(value: &serde_json::Value) -> Option<Self> {
+        if value.get("v")?.as_u64()? != 1 {
+            return None;
+        }
+        let inspector = match value.get("inspector")?.as_str()? {
+            "row" => Inspector::Row,
+            "changes" => Inspector::Changes,
+            "checks" => Inspector::Checks,
+            "processes" => Inspector::Processes,
+            _ => return None,
+        };
+        let scope = match value.get("scope")?.as_str()? {
+            "this-turn" => Scope::ThisTurn,
+            "working-tree" => Scope::WorkingTree,
+            "all-files" => Scope::AllFiles,
+            _ => return None,
+        };
+        let anchor = match value.get("anchor") {
+            Some(serde_json::Value::Null) | None => None,
+            Some(anchor) => Some(Anchor {
+                path: anchor.get("path")?.as_str()?.to_owned(),
+                fingerprint: anchor.get("fingerprint")?.as_str()?.to_owned(),
+                old_start: u32::try_from(anchor.get("old_start")?.as_u64()?).ok()?,
+                new_start: u32::try_from(anchor.get("new_start")?.as_u64()?).ok()?,
+                new_end: u32::try_from(anchor.get("new_end")?.as_u64()?).ok()?,
+            }),
+        };
+        let open = value
+            .get("open")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let selected = value
+            .get("selected")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|index| usize::try_from(index).ok());
+        let pinned = value
+            .get("pinned")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|index| usize::try_from(index).ok());
+        let expanded = value
+            .get("expanded")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let check = match value.get("check") {
+            Some(serde_json::Value::Null) | None => None,
+            Some(check) => Some((
+                check.get("command")?.as_str()?.to_owned(),
+                check.get("word")?.as_str()?.to_owned(),
+            )),
+        };
+        Some(Self {
+            snapshot: WorkspaceSnapshot {
+                open,
+                anchor,
+                selected,
+                pinned,
+                inspector,
+                scope,
+                expanded,
+                file: usize::try_from(value.get("file")?.as_u64()?).ok()?,
+                hunk: usize::try_from(value.get("hunk")?.as_u64()?).ok()?,
+                change_scroll: usize::try_from(value.get("change_scroll")?.as_u64()?).ok()?,
+                transcript_scroll: usize::try_from(value.get("transcript_scroll")?.as_u64()?)
+                    .ok()?,
+            },
+            check,
+            revision: value
+                .get("revision")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            tree: value
+                .get("tree")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+        })
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        let snapshot = &self.snapshot;
+        serde_json::json!({
+            "v": 1,
+            "open": snapshot.open,
+            "anchor": snapshot.anchor.as_ref().map(|anchor| serde_json::json!({
+                "path": anchor.path,
+                "fingerprint": anchor.fingerprint,
+                "old_start": anchor.old_start,
+                "new_start": anchor.new_start,
+                "new_end": anchor.new_end,
+            })),
+            "selected": snapshot.selected,
+            "pinned": snapshot.pinned,
+            "inspector": match snapshot.inspector {
+                Inspector::Row => "row",
+                Inspector::Changes => "changes",
+                Inspector::Checks => "checks",
+                Inspector::Processes => "processes",
+            },
+            "scope": match snapshot.scope {
+                Scope::ThisTurn => "this-turn",
+                Scope::WorkingTree => "working-tree",
+                Scope::AllFiles => "all-files",
+            },
+            "expanded": snapshot.expanded,
+            "file": snapshot.file,
+            "hunk": snapshot.hunk,
+            "change_scroll": snapshot.change_scroll,
+            "transcript_scroll": snapshot.transcript_scroll,
+            "check": self.check.as_ref().map(|(command, word)| serde_json::json!({
+                "command": command,
+                "word": word,
+            })),
+            "revision": self.revision,
+            "tree": self.tree,
+        })
+    }
+}
+
+/// A digest of `git HEAD` and `git status` for `root`, when it is a repository.
+///
+/// The value is compared across restarts to say whether the tree moved while
+/// Niki was closed. A non-repository, or a host without `git`, yields `None`
+/// and the resume line stays silent rather than guessing.
+fn tree_stamp(root: &str) -> Option<String> {
+    let head = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()?;
+    if !head.status.success() {
+        return None;
+    }
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["status", "--porcelain", "-z"])
+        .output()
+        .ok()?;
+    let mut bytes = head.stdout;
+    bytes.push(0);
+    bytes.extend_from_slice(&status.stdout);
+    Some(niki_session::digest(&bytes))
+}
 
 /// One configured MCP server and what became of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,8 +312,11 @@ pub enum Command {
     Answer(Approval),
     /// The person answered, or dismissed, a structured question.
     AnswerQuestion(QuestionReply),
-    /// Start a new session: drop the in-memory "for this session" rules.
+    /// Start a new session: drop the in-memory "for this session" rules and
+    /// the conversation the next prompt would continue.
     ClearApprovals,
+    /// Replace the conversation the next prompt continues.
+    LoadHistory(Vec<Message>),
     /// The person chose a model spec.
     SelectModel(String),
     /// Compact the agent's history through its provider.
@@ -134,12 +329,73 @@ pub enum Command {
     Audit,
     /// Check for a newer release and install it over this binary.
     Update,
+    /// Read a local page's structure in a headless browser.
+    Preview(String),
+    /// Take a PNG of a local page, whole viewport or one selector.
+    Screenshot {
+        /// The page to open.
+        url: String,
+        /// The element to capture instead of the viewport.
+        selector: Option<String>,
+    },
     /// Replace the agent's system prompt, recomposed after `/init`.
     RefreshSystem(String),
     /// Put this text on the terminal clipboard.
     Copy(String),
     /// Hand the draft to the person's editor.
     EditPrompt,
+}
+
+/// The bytes the settings screen last read from `config.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum ConfigBaseline {
+    /// No file was named, or it could not be read; the screen must not write.
+    #[default]
+    Unknown,
+    /// The file did not exist when the screen opened.
+    Missing,
+    /// The bytes the file held.
+    Read(Vec<u8>),
+}
+
+/// What saving one settings row did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UiWrite {
+    /// The file now holds the key.
+    Written,
+    /// There is no file to write; the session keeps the value.
+    SessionOnly,
+    /// The file changed since it was read; nothing was written.
+    Conflict,
+    /// The read, temporary file or rename failed.
+    Error(String),
+}
+
+/// Whether the `[ui]` table in `bytes` sets `key`.
+///
+/// The settings screen only needs to answer "did the file choose this value or
+/// is it a default", so a line scan is enough; a value containing `#` cannot
+/// turn a different key into a match.
+fn config_has_ui_key(bytes: &[u8], key: &str) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let mut in_ui = false;
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            in_ui = line == "[ui]";
+            continue;
+        }
+        if in_ui {
+            if let Some((name, _)) = line.split_once('=') {
+                if name.trim() == key {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// The whole screen state.
@@ -168,6 +424,9 @@ pub struct App {
     pub modal: Option<Modal>,
     /// The whole conversation on one screen, opened by `Ctrl+T`.
     pub transcript_overlay: Option<TranscriptOverlay>,
+    /// Wrapped transcript rows, reused across frames until their text, the
+    /// width, the markers or the palette changes.
+    pub(crate) transcript_cache: crate::ui::TranscriptCache,
     /// The chord table the window dispatches through; `[keys]` overrides it.
     keymap: Keymap,
     /// The models the configuration offers, for `/model`.
@@ -176,6 +435,9 @@ pub struct App {
     config: Option<Config>,
     /// The file it came from, when the host named one.
     config_path: Option<PathBuf>,
+    /// The bytes the settings screen last read, so a write can refuse to
+    /// replace a change made in between.
+    config_baseline: ConfigBaseline,
     /// The skills discovery found for this session, shown by `/skills`.
     skills: SkillCatalog,
     /// The MCP servers the host connected, shown by `/mcp`.
@@ -192,6 +454,15 @@ pub struct App {
     session: Option<SessionId>,
     /// First transcript row of the turn in flight, so only that turn is saved.
     turn_start: Option<usize>,
+    /// The journal turn number of the turn in flight, counted within the
+    /// session.
+    journal_turn: u32,
+    /// How many tool calls this turn has journaled.
+    journal_calls: u32,
+    /// Call ids whose start was journaled and whose end has not arrived.
+    journal_pending: Vec<String>,
+    /// Whether the journal write failure has already been reported this turn.
+    journal_warned: bool,
     /// Files a successful tool call wrote or edited during the turn in flight,
     /// so the closing line counts each one once.
     turn_files: BTreeSet<String>,
@@ -237,8 +508,32 @@ pub struct App {
     /// The number the next attachment takes. It never repeats, so deleting a
     /// chip leaves a gap rather than renumbering a surviving one.
     attach_serial: usize,
+    /// References attached in this session, with the exact text each one put
+    /// in the draft. The receipt uses the text to show and remove an item; a
+    /// reference the person edited no longer matches and is left alone.
+    evidence: Vec<Evidence>,
     /// The images the turn in flight was given, kept until the row is stored.
     turn_images: Vec<Image>,
+    /// The files the running turn wrote, with the digests its write boundary
+    /// recorded, so the inspector can prove which hunks are the agent's.
+    turn_edits: Vec<EditRecord>,
+    /// Shell calls this session recorded, for the checks pane. The list
+    /// survives turns and is cleared when the session changes.
+    checks: Vec<CheckRecord>,
+    /// The id the next recorded check takes.
+    next_check_id: u64,
+    /// How many file mutations this session has applied. A check that finished
+    /// before the current value is stale.
+    edit_serial: u64,
+    /// The command a shell call in flight named, so a dispatch failure can be
+    /// recorded with the command it never ran.
+    pending_check: Option<(String, PathBuf)>,
+    /// The last change view the inspector collected.
+    changes: Option<ChangeSet>,
+    /// The collection in flight; a newer request replaces it.
+    diff_job: Option<change::Job>,
+    /// The request number the screen is waiting for.
+    diff_generation: u64,
     /// Whether `Ctrl+Y` may write the clipboard escape.
     clipboard: bool,
     spinner: usize,
@@ -253,6 +548,33 @@ pub struct App {
     status_script_signature: Option<String>,
     /// Terminal size the footer program is told about in `COLUMNS`/`LINES`.
     viewport: (u16, u16),
+    /// The optional workspace layout; classic mode leaves it closed.
+    pub(crate) workspace: WorkspaceState,
+    /// What each session had selected and pinned when the person left it.
+    workspace_memory: BTreeMap<String, WorkspaceSnapshot>,
+    /// Whether a failed view save has already been reported this session.
+    view_warned: bool,
+    /// Attention markers the person folded, by `<session>:<marker>`.
+    dismissed_attention: BTreeSet<String>,
+    /// The last page the preview inspector captured, kept until replaced.
+    preview_capture: Option<niki_preview::Capture>,
+    preview_screenshot: Option<niki_preview::Screenshot>,
+    previous_screenshot: Option<niki_preview::Screenshot>,
+    shot_serial: u64,
+}
+
+/// One reference attached to the draft, as the receipt lists it.
+struct Evidence {
+    /// The exact text the attach action inserted, newline included.
+    text: String,
+    /// The header line, for the receipt row.
+    label: String,
+    /// How many lines and characters the reference occupies.
+    lines: usize,
+    chars: usize,
+    /// The edit serial when it was attached, so the receipt can say how old
+    /// the evidence is.
+    revision: u64,
 }
 
 /// One image attached to the draft, under the number its chip shows.
@@ -284,6 +606,7 @@ impl App {
             models: ModelPicker::default(),
             config: None,
             config_path: None,
+            config_baseline: ConfigBaseline::Unknown,
             skills: SkillCatalog::default(),
             mcp: Vec::new(),
             refresh_system: None,
@@ -292,6 +615,10 @@ impl App {
             sessions: None,
             session: None,
             turn_start: None,
+            journal_turn: 1,
+            journal_calls: 0,
+            journal_pending: Vec::new(),
+            journal_warned: false,
             turn_files: BTreeSet::new(),
             pending_file: None,
             session_file: None,
@@ -313,14 +640,33 @@ impl App {
             pastes: Vec::new(),
             images: Vec::new(),
             attach_serial: 0,
+            evidence: Vec::new(),
             turn_images: Vec::new(),
+            turn_edits: Vec::new(),
+            checks: Vec::new(),
+            next_check_id: 0,
+            edit_serial: 0,
+            pending_check: None,
+            changes: None,
+            diff_job: None,
+            diff_generation: 0,
             clipboard: !clipboard_disabled(),
             spinner: 0,
             frames: FrameStats::new(),
             turn_clock: None,
             status_script: None,
             status_script_signature: None,
+            // Terminal size the footer program is told about in `COLUMNS`/`LINES`.
             viewport: (80, 24),
+            workspace: WorkspaceState::default(),
+            workspace_memory: BTreeMap::new(),
+            view_warned: false,
+            dismissed_attention: BTreeSet::new(),
+            preview_capture: None,
+            preview_screenshot: None,
+            previous_screenshot: None,
+            shot_serial: 0,
+            transcript_cache: crate::ui::TranscriptCache::default(),
         }
     }
 
@@ -402,6 +748,12 @@ impl App {
     /// The status line names it, so the person can see the switch is on.
     pub fn set_writes(&mut self, writes: WriteAccess) {
         self.status.writes = writes;
+    }
+
+    /// Say which boundary shell commands run inside, for `/status` and the
+    /// approval prompt. Changing it mid-session does not rebuild the agent.
+    pub fn set_execution(&mut self, profile: niki_exec::Profile) {
+        self.status.set_execution(profile);
     }
 
     /// Install the `[status_line]` program, which draws the footer.
@@ -574,6 +926,37 @@ impl App {
     #[must_use]
     pub fn session_id(&self) -> Option<&str> {
         self.session.as_ref().map(SessionId::as_str)
+    }
+
+    /// The name a review summary gives this session.
+    ///
+    /// The stored title wins, then the first prompt's first non-empty line,
+    /// and only then the session id. The fallback keeps the summary readable
+    /// when the host never opened a store.
+    #[must_use]
+    pub fn review_title(&self) -> String {
+        if let (Some(session), Some(store)) = (&self.session, &self.sessions) {
+            if let Ok(Some(summary)) = store.find(session.as_str()) {
+                if let Some(title) = summary
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|title| !title.is_empty())
+                {
+                    return title.to_owned();
+                }
+                if let Some(first) = summary.first_prompt.as_deref() {
+                    if let Some(line) = first.lines().map(str::trim).find(|line| !line.is_empty()) {
+                        return line.chars().take(80).collect();
+                    }
+                }
+            }
+            return format!(
+                "session {}",
+                &session.as_str()[..session.as_str().len().min(8)]
+            );
+        }
+        "untitled session".to_owned()
     }
 
     /// Tell the status card where the session store writes.
@@ -863,20 +1246,38 @@ impl App {
     /// and drops the rest rather than clipping one in half.
     #[must_use]
     pub fn hints(&self, width: usize) -> String {
-        const HINTS: [(&str, &str); 4] = [
-            ("/", "commands"),
-            ("?", "keys"),
-            ("ctrl+t", "transcript"),
-            ("ctrl+d", "quit"),
-        ];
-        let separator = self.separator();
-        let mut items: Vec<(&str, &str)> = Vec::with_capacity(HINTS.len() + 1);
+        let mut items: Vec<(String, &'static str)> = Vec::with_capacity(6);
         // What is waiting behind the running turn is the most useful thing the
         // footer can name, so it comes first and survives a narrow width.
         if !self.queued.is_empty() {
-            items.push(("↑", "takes one back"));
+            items.push(("↑".to_owned(), "takes one back"));
         }
-        items.extend(HINTS);
+        items.push(("/".to_owned(), "commands"));
+        let chord = |action: Action| self.keymap.binding_for(action).map(chord_label);
+        if let Some(chord) = chord(Action::Help) {
+            items.push((chord, "keys"));
+        }
+        if let Some(chord) = chord(Action::Workspace) {
+            items.push((chord, "workspace"));
+        }
+        if self.workspace.open {
+            if let Some(chord) = chord(Action::FocusNext) {
+                items.push((chord, "focus"));
+            }
+            if self.workspace.focus == Pane::Inspector
+                && self.workspace.inspector_open
+                && self.composer.is_empty()
+            {
+                items.push(("enter".to_owned(), "actions"));
+            }
+        }
+        if let Some(chord) = chord(Action::Transcript) {
+            items.push((chord, "transcript"));
+        }
+        if let Some(chord) = chord(Action::Quit) {
+            items.push((chord, "quit"));
+        }
+        let separator = self.separator();
         let mut line = String::new();
         for (index, (key, action)) in items.iter().enumerate() {
             let hint = format!("{key} {action}");
@@ -1039,6 +1440,16 @@ impl App {
                 return self.perform_action(action);
             }
         }
+        // On the rail, Ctrl+X folds an attention marker; on the processes
+        // pane the same chord stops the selected process.
+        if control
+            && key.code == KeyCode::Char('x')
+            && self.workspace.open
+            && self.workspace.focus == Pane::Rail
+        {
+            self.dismiss_attention();
+            return None;
+        }
         if self.modal.is_some() {
             return self.modal_key(key);
         }
@@ -1050,6 +1461,18 @@ impl App {
             if !stays {
                 self.transcript_overlay = None;
             }
+            return None;
+        }
+        // While the workspace is open and the composer is empty, the arrows
+        // move the pane cursor rather than the prompt history: a person
+        // reviewing rows must not overwrite a draft or recall an old prompt.
+        if self.workspace.open
+            && self.composer.is_empty()
+            && self.completion.is_none()
+            && key.modifiers.is_empty()
+            && matches!(key.code, KeyCode::Up | KeyCode::Down)
+        {
+            self.workspace_move(if key.code == KeyCode::Up { -1 } else { 1 });
             return None;
         }
         let command = if let Some(action) = self.keymap.action_for(key) {
@@ -1098,11 +1521,41 @@ impl App {
                     None
                 }
                 KeyCode::PageUp => {
-                    self.scroll.up(self.page.saturating_sub(1).max(1));
+                    let step = -(self.page.saturating_sub(1).max(1) as isize);
+                    if self.workspace.focus == Pane::Inspector
+                        && self.workspace.inspector == Inspector::Checks
+                    {
+                        self.scroll_checks(step);
+                    } else if self.workspace.focus == Pane::Inspector
+                        && self.workspace.inspector == Inspector::Processes
+                    {
+                        self.scroll_processes(step);
+                    } else if self.workspace.focus == Pane::Inspector
+                        && self.workspace.inspector == Inspector::Changes
+                    {
+                        self.scroll_inspector(step);
+                    } else {
+                        self.scroll.up(self.page.saturating_sub(1).max(1));
+                    }
                     None
                 }
                 KeyCode::PageDown => {
-                    self.scroll.down(self.page.saturating_sub(1).max(1));
+                    let step = self.page.saturating_sub(1).max(1) as isize;
+                    if self.workspace.focus == Pane::Inspector
+                        && self.workspace.inspector == Inspector::Checks
+                    {
+                        self.scroll_checks(step);
+                    } else if self.workspace.focus == Pane::Inspector
+                        && self.workspace.inspector == Inspector::Processes
+                    {
+                        self.scroll_processes(step);
+                    } else if self.workspace.focus == Pane::Inspector
+                        && self.workspace.inspector == Inspector::Changes
+                    {
+                        self.scroll_inspector(step);
+                    } else {
+                        self.scroll.down(self.page.saturating_sub(1).max(1));
+                    }
                     None
                 }
                 KeyCode::Char(character) if control && character.eq_ignore_ascii_case(&'z') => {
@@ -1185,6 +1638,61 @@ impl App {
             Action::AttachImage => {
                 self.paste_image();
                 None
+            }
+            Action::CommandPalette => {
+                self.open_palette();
+                None
+            }
+            Action::Workspace => {
+                self.toggle_workspace();
+                None
+            }
+            Action::FocusNext => {
+                self.focus_next_pane();
+                None
+            }
+            Action::Inspect => {
+                self.inspect_selected();
+                None
+            }
+            Action::Pin => {
+                self.pin_selected();
+                None
+            }
+            Action::AttachEvidence => {
+                self.attach_selected();
+                None
+            }
+            Action::Changes => {
+                self.inspect_changes();
+                None
+            }
+            Action::Scope => {
+                self.cycle_scope();
+                None
+            }
+            Action::Maximize => {
+                self.maximize_inspector();
+                None
+            }
+            Action::Checks => {
+                self.open_checks();
+                None
+            }
+            Action::Processes => {
+                self.open_processes();
+                None
+            }
+            Action::StopProcess => {
+                self.stop_selected_process();
+                None
+            }
+            Action::Back => {
+                if self.workspace.back() {
+                    None
+                } else {
+                    self.escape()
+                }
             }
             _ => None,
         }
@@ -1290,6 +1798,7 @@ impl App {
             StatusField::new("session", self.session_label()),
             StatusField::new("session file", self.session_file_label()),
             StatusField::new("workspace", self.status.cwd.clone()),
+            StatusField::new("execution", self.execution_label()),
             StatusField::new("tokens", self.tokens_label()),
             StatusField::new("skills", self.skills.list().len().to_string()),
         ];
@@ -1302,6 +1811,16 @@ impl App {
             format!("niki {}", env!("CARGO_PKG_VERSION")),
         ));
         fields
+    }
+
+    /// The boundary shell commands run inside, and what it does not cover.
+    fn execution_label(&self) -> String {
+        match self.status.execution {
+            niki_exec::Profile::Host => "host (policy only)".to_owned(),
+            niki_exec::Profile::Restricted => {
+                "restricted shell (hooks and MCP servers stay on the host)".to_owned()
+            }
+        }
     }
 
     fn session_label(&self) -> String {
@@ -1406,8 +1925,1285 @@ impl App {
         self.modal = Some(Modal::Threads(ThreadPicker::new(entries)));
     }
 
+    /// `/park [name]`: keep the composer on the draft shelf.
+    ///
+    /// The name defaults to the first line, shortened to fit a row. Parking
+    /// writes only to the local store, so it is safe during a running turn and
+    /// never sends anything. The text and images are passed in because the
+    /// command line has already cleared the composer by the time it dispatches.
+    pub fn park_draft(&mut self, name: Option<&str>, text: &str, cursor: usize, images: &[Image]) {
+        let Some(store) = &self.sessions else {
+            self.transcript
+                .push_notice("no session store is open; the draft was not parked");
+            return;
+        };
+        if text.trim().is_empty() && images.is_empty() {
+            self.transcript
+                .push_notice("nothing to park: the composer is empty");
+            return;
+        }
+        let name = name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| draft_name(text));
+        match store.park_draft(Path::new(&self.status.cwd), &name, text, cursor, images) {
+            Ok(_) => {
+                self.transcript.push_notice(format!(
+                    "parked `{name}` with {} image(s); /drafts recalls it",
+                    images.len()
+                ));
+            }
+            Err(error) => self
+                .transcript
+                .push_notice(format!("could not park `{name}`: {error}")),
+        }
+    }
+
+    /// `/drafts`: list the parked drafts for this workspace.
+    pub fn open_drafts(&mut self) {
+        let Some(store) = &self.sessions else {
+            self.transcript
+                .push_notice("no session store is open; drafts are unavailable");
+            return;
+        };
+        let drafts = match store.drafts(Path::new(&self.status.cwd)) {
+            Ok(drafts) => drafts,
+            Err(error) => {
+                self.transcript
+                    .push_notice(format!("could not list the drafts: {error}"));
+                return;
+            }
+        };
+        if drafts.is_empty() {
+            self.transcript
+                .push_notice("no drafts are parked yet; /park saves the composer");
+            return;
+        }
+        let entries = drafts
+            .iter()
+            .map(|draft| DraftEntry::new(draft.id, &draft.name, &draft.text, draft.images.len()))
+            .collect();
+        self.modal = Some(Modal::Drafts(DraftPicker::new(entries)));
+    }
+
+    /// `/recipe`: keep an instruction and the command that checks it.
+    ///
+    /// A recipe belongs to one workspace root. Run with no argument from the
+    /// palette, a non-empty composer is saved under its first line; with an
+    /// empty composer the command lists what is saved. `save` reads the
+    /// composer and leaves it alone; `recall` fills an empty composer and
+    /// prints the saved verification command without running it, because a
+    /// command still needs the normal approval flow. Nothing here calls a
+    /// model.
+    pub fn recipe(&mut self, target: Option<&str>) {
+        enum RecipeAction {
+            List,
+            Save(String),
+            Delete(String),
+            Recall(String),
+        }
+        let action = match target.map(str::trim).filter(|rest| !rest.is_empty()) {
+            None => {
+                let draft = self.composer.text().trim().to_owned();
+                if draft.is_empty() {
+                    RecipeAction::List
+                } else {
+                    RecipeAction::Save(draft_name(&draft))
+                }
+            }
+            Some("list") => RecipeAction::List,
+            Some(rest) => {
+                if let Some(name) = rest.strip_prefix("save ") {
+                    RecipeAction::Save(name.trim().to_owned())
+                } else if rest == "save" {
+                    RecipeAction::Save(String::new())
+                } else if let Some(name) = rest
+                    .strip_prefix("delete ")
+                    .or_else(|| rest.strip_prefix("rm "))
+                {
+                    RecipeAction::Delete(name.trim().to_owned())
+                } else {
+                    RecipeAction::Recall(rest.to_owned())
+                }
+            }
+        };
+        let Some(store) = &self.sessions else {
+            self.transcript
+                .push_notice("no session store is open; exercises are unavailable");
+            return;
+        };
+        let root = Path::new(&self.status.cwd).to_path_buf();
+        match action {
+            RecipeAction::List => {
+                let recipes = match store.recipes(&root) {
+                    Ok(recipes) => recipes,
+                    Err(error) => {
+                        self.transcript
+                            .push_notice(format!("could not list the exercises: {error}"));
+                        return;
+                    }
+                };
+                if recipes.is_empty() {
+                    self.transcript.push_notice(
+                        "no exercises saved here; /recipe save <name> keeps the draft and its last check",
+                    );
+                    return;
+                }
+                for recipe in recipes {
+                    self.transcript.push_notice(format!(
+                        "exercise `{}` · {}",
+                        recipe.name,
+                        recipe.instruction.lines().next().unwrap_or_default()
+                    ));
+                    self.transcript
+                        .push_notice(match recipe.command.as_deref() {
+                            Some(command) => format!("  verification: {command}"),
+                            None => "  no verification command recorded".to_owned(),
+                        });
+                }
+            }
+            RecipeAction::Save(name) => {
+                let instruction = self.composer.text().trim().to_owned();
+                if instruction.is_empty() {
+                    self.transcript
+                        .push_notice("nothing to save: the composer is empty");
+                    return;
+                }
+                let name = if name.is_empty() {
+                    draft_name(&instruction)
+                } else {
+                    name
+                };
+                let command = self.checks.last().map(|check| check.command.clone());
+                match store.save_recipe(&root, &name, &instruction, command.as_deref()) {
+                    Ok(_) => self.transcript.push_notice(match &command {
+                        Some(command) => {
+                            format!("saved `{name}` with its verification command: {command}")
+                        }
+                        None => format!(
+                            "saved `{name}`; no check has run this session, so it has no verification command"
+                        ),
+                    }),
+                    Err(error) => self
+                        .transcript
+                        .push_notice(format!("could not save `{name}`: {error}")),
+                }
+            }
+            RecipeAction::Delete(name) => {
+                if name.is_empty() {
+                    self.transcript
+                        .push_notice("name the exercise: /recipe delete <name>");
+                    return;
+                }
+                match store.delete_recipe(&root, &name) {
+                    Ok(true) => self
+                        .transcript
+                        .push_notice(format!("deleted `{name}`; the draft is untouched")),
+                    Ok(false) => self.transcript.push_notice(format!(
+                        "no exercise named `{name}` here; /recipe lists them"
+                    )),
+                    Err(error) => self
+                        .transcript
+                        .push_notice(format!("could not delete `{name}`: {error}")),
+                }
+            }
+            RecipeAction::Recall(name) => {
+                if !self.composer.text().trim().is_empty() {
+                    self.transcript.push_notice(format!(
+                        "the composer holds a draft; park or clear it before recalling `{name}`"
+                    ));
+                    return;
+                }
+                let recipe = match store.recipe(&root, &name) {
+                    Ok(recipe) => recipe,
+                    Err(error) => {
+                        self.transcript
+                            .push_notice(format!("could not read `{name}`: {error}"));
+                        return;
+                    }
+                };
+                let Some(recipe) = recipe else {
+                    self.transcript.push_notice(format!(
+                        "no exercise named `{name}` here; /recipe lists them"
+                    ));
+                    return;
+                };
+                self.composer.clear();
+                self.composer.insert_str(&recipe.instruction);
+                self.history.reset();
+                self.refresh_completion();
+                self.transcript.push_notice(format!(
+                    "recalled `{}` · {}",
+                    recipe.name,
+                    plural(recipe.instruction.lines().count(), "line")
+                ));
+                self.transcript
+                    .push_notice(match recipe.command.as_deref() {
+                        Some(command) => format!(
+                            "verification: {command} (preview only; nothing runs until you send it)"
+                        ),
+                        None => "no verification command was saved with this exercise".to_owned(),
+                    });
+            }
+        }
+    }
+
+    /// Recall a parked draft: text, caret and the images it still has.
+    fn recall_draft(&mut self, id: i64) {
+        self.modal = None;
+        let Some(store) = &self.sessions else {
+            return;
+        };
+        let record = match store.draft(id) {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                self.transcript.push_notice("that draft is no longer saved");
+                return;
+            }
+            Err(error) => {
+                self.transcript
+                    .push_notice(format!("could not read the draft: {error}"));
+                return;
+            }
+        };
+        self.composer.restore_draft(&record.text, record.cursor);
+        self.images.clear();
+        self.attach_serial = 0;
+        self.evidence.clear();
+        if let Some(dir) = store.media_dir() {
+            for saved in &record.images {
+                if let Some(image) = SessionStore::image(&dir, saved) {
+                    self.attach_serial += 1;
+                    let number = self.attach_serial;
+                    self.images.push(Attached { number, image });
+                }
+            }
+        }
+        let missing = record.images.len().saturating_sub(self.images.len());
+        self.transcript.push_notice(if missing == 0 {
+            format!(
+                "recalled `{}`; ctrl+z restores the previous draft",
+                record.name
+            )
+        } else {
+            format!(
+                "recalled `{}` with {missing} missing image(s); ctrl+z restores the previous draft",
+                record.name
+            )
+        });
+    }
+
+    /// Rename one parked draft and reopen the shelf on the new label.
+    fn rename_draft(&mut self, id: i64, name: &str) {
+        let Some(store) = &self.sessions else {
+            return;
+        };
+        match store.rename_draft(id, name) {
+            Ok(true) => {
+                self.transcript.push_notice(format!("renamed to `{name}`"));
+                self.open_drafts();
+            }
+            Ok(false) => {
+                self.modal = None;
+                self.transcript.push_notice("that draft is no longer saved");
+            }
+            Err(error) => {
+                self.modal = None;
+                self.transcript
+                    .push_notice(format!("could not rename the draft: {error}"));
+            }
+        }
+    }
+
+    /// Remove one parked draft and reopen the shelf on what is left.
+    fn delete_draft(&mut self, id: i64) {
+        let Some(store) = &self.sessions else {
+            return;
+        };
+        match store.remove_draft(id) {
+            Ok(true) => {
+                self.transcript.push_notice("draft removed");
+                self.open_drafts();
+            }
+            Ok(false) => {
+                self.modal = None;
+                self.transcript.push_notice("that draft is no longer saved");
+            }
+            Err(error) => {
+                self.modal = None;
+                self.transcript
+                    .push_notice(format!("could not remove the draft: {error}"));
+            }
+        }
+    }
+
+    /// Open or close the workspace layout.
+    ///
+    /// Opening caches the live sessions the rail lists and puts the conversation
+    /// cursor on the newest row. Nothing here changes the draft, the scroll
+    /// anchor or the transcript; closing restores the classic screen exactly as
+    /// it was.
+    pub fn toggle_workspace(&mut self) {
+        if self.workspace.open {
+            self.workspace.close();
+            return;
+        }
+        let rows = self.transcript.rows().len();
+        self.workspace.open(rows);
+        self.workspace.rail = self.rail_entries();
+    }
+
+    /// Whether the workspace layout is showing.
+    #[must_use]
+    pub fn workspace_open(&self) -> bool {
+        self.workspace.open
+    }
+
+    /// The workspace layout's state, read-only.
+    #[must_use]
+    pub fn workspace(&self) -> &WorkspaceState {
+        &self.workspace
+    }
+
+    /// The band the last draw measured.
+    #[must_use]
+    pub fn workspace_band(&self) -> Band {
+        self.workspace.band
+    }
+
+    /// The sessions the rail lists, newest first.
+    fn rail_entries(&self) -> Vec<RailEntry> {
+        let Some(store) = &self.sessions else {
+            return Vec::new();
+        };
+        let Ok(summaries) = store.list_active() else {
+            return Vec::new();
+        };
+        let current = self.session_id();
+        summaries
+            .iter()
+            .take(RESUME_LIMIT)
+            .map(|summary| {
+                let id = summary.id.as_str().to_owned();
+                let live = current == Some(id.as_str());
+                let mut state = if live {
+                    match self.status.turn {
+                        TurnState::Working => RailState::Working,
+                        TurnState::Waiting => {
+                            self.pending.as_ref().map_or(RailState::Working, |pending| {
+                                RailState::Waiting(pending.command.clone())
+                            })
+                        }
+                        TurnState::Failed => RailState::Failed,
+                        TurnState::Cancelled => RailState::Cancelled,
+                        TurnState::Idle => RailState::Saved,
+                    }
+                } else {
+                    // Another session's live turn is not observable from this
+                    // process; the journal is the only evidence.
+                    match store.unfinished_calls(&summary.id) {
+                        Ok(calls) => match calls.first().and_then(|call| call.call_id.clone()) {
+                            Some(call) => RailState::Unfinished(call),
+                            None => RailState::Saved,
+                        },
+                        Err(_) => RailState::Saved,
+                    }
+                };
+                if let Some(key) = state.attention_key() {
+                    if self.dismissed_attention.contains(&format!("{id}:{key}")) {
+                        state = RailState::Hidden;
+                    }
+                }
+                RailEntry {
+                    id,
+                    title: summary
+                        .title
+                        .clone()
+                        .or_else(|| summary.first_prompt.clone())
+                        .unwrap_or_else(|| "(empty session)".to_owned()),
+                    cwd: summary.cwd.clone(),
+                    state,
+                }
+            })
+            .collect()
+    }
+
+    /// Move focus to the next workspace pane the band can show.
+    pub fn focus_next_pane(&mut self) {
+        if self.workspace.open {
+            self.workspace.cycle_focus();
+        }
+    }
+
+    /// Save the selection, pin, scroll and scope of the session being left.
+    ///
+    /// The in-memory copy serves switches inside this process; the store copy
+    /// is what a restart reads. A failed write is reported once and never
+    /// blocks the switch. The tree digest is left for [`Self::remember_for_exit`]:
+    /// a rail switch must not wait on `git status`.
+    pub(crate) fn remember_workspace(&mut self) {
+        self.save_workspace(None);
+    }
+
+    /// Save the view one last time, with the digest a resume compares.
+    ///
+    /// Only the exit path pays for the two `git` calls; a crash before this
+    /// point leaves the tree digest unset, so the resume stays silent rather
+    /// than claiming the tree was unchanged.
+    pub(crate) fn remember_for_exit(&mut self) {
+        let tree = tree_stamp(&self.status.cwd);
+        self.save_workspace(tree);
+    }
+
+    fn save_workspace(&mut self, tree: Option<String>) {
+        let Some(id) = self.session_id().map(str::to_owned) else {
+            return;
+        };
+        let snapshot = WorkspaceSnapshot {
+            open: self.workspace.open,
+            anchor: self.workspace.anchor.clone(),
+            selected: self.workspace.selected,
+            pinned: self.workspace.pinned,
+            inspector: self.workspace.inspector,
+            scope: self.workspace.scope,
+            expanded: self.workspace.expanded.clone(),
+            file: self.workspace.file,
+            hunk: self.workspace.hunk,
+            change_scroll: self.workspace.scroll,
+            transcript_scroll: self.scroll.offset(),
+        };
+        let view = SavedView {
+            snapshot: snapshot.clone(),
+            check: self
+                .checks
+                .last()
+                .map(|check| (check.command.clone(), check.exit.word())),
+            revision: self.changes.as_ref().map(ChangeSet::revision),
+            tree,
+        };
+        let mut failure = None;
+        if let (Some(store), Some(session)) = (&self.sessions, self.session.as_ref()) {
+            if let Err(error) = store.save_view(session, &view.to_json().to_string()) {
+                failure = Some(error.to_string());
+            }
+        }
+        if let Some(error) = failure
+            && !self.view_warned
+        {
+            self.view_warned = true;
+            self.transcript.push_notice(format!(
+                "warning: the view will not be restored after a restart: {error}"
+            ));
+        }
+        if self.workspace_memory.len() >= WORKSPACE_MEMORY
+            && !self.workspace_memory.contains_key(&id)
+        {
+            if let Some(oldest) = self.workspace_memory.keys().next().cloned() {
+                self.workspace_memory.remove(&oldest);
+            }
+        }
+        self.workspace_memory.insert(id, snapshot);
+    }
+
+    /// Put a returning session's selection and pin back.
+    ///
+    /// An in-process switch uses the copy made on the way out. A restart has no
+    /// such copy, so it reads the view saved beside the session; a session
+    /// without one opens exactly as it does today.
+    ///
+    /// The change view is re-collected rather than reused: the pinned anchor
+    /// is matched against fresh bytes, so a hunk that moved reports `moved`
+    /// and one that changed reports `stale` instead of pointing elsewhere.
+    fn restore_workspace(&mut self, id: &str) {
+        let snapshot = self.workspace_memory.get(id).cloned().or_else(|| {
+            let store = self.sessions.as_ref()?;
+            let payload = store.load_view(&SessionId::from_text(id)).ok().flatten()?;
+            let value: serde_json::Value = serde_json::from_str(&payload).ok()?;
+            SavedView::parse(&value).map(|view| view.snapshot)
+        });
+        let Some(snapshot) = snapshot else {
+            return;
+        };
+        self.workspace_memory
+            .insert(id.to_owned(), snapshot.clone());
+        self.workspace.open = snapshot.open;
+        self.workspace.anchor = snapshot.anchor;
+        self.workspace.selected = snapshot.selected;
+        self.workspace.pinned = snapshot.pinned;
+        self.workspace.inspector = snapshot.inspector;
+        self.workspace.scope = snapshot.scope;
+        self.workspace.expanded = snapshot.expanded;
+        self.workspace.file = snapshot.file;
+        self.workspace.hunk = snapshot.hunk;
+        self.workspace.scroll = snapshot.change_scroll;
+        self.workspace.clamp(self.transcript.rows().len());
+        self.scroll.restore(snapshot.transcript_scroll);
+        if self.workspace.inspector == Inspector::Changes {
+            self.inspect(snapshot.scope);
+        }
+    }
+
+    /// Say what the stored session last did and what this restart restored.
+    ///
+    /// Every line is a stored fact: the last journaled turn, the newest check
+    /// that was recorded before the restart, and whether the tree moved while
+    /// Niki was closed. Nothing here claims a check is still fresh; the check
+    /// line says to re-run it, and the ordinary `stale` badge takes over once
+    /// the checks pane has a new result.
+    fn resume_notice(&mut self, id: &str) {
+        let session = SessionId::from_text(id);
+        let Some(store) = self.sessions.as_ref() else {
+            return;
+        };
+        let events = store.events(&session).unwrap_or_default();
+        let view = store
+            .load_view(&session)
+            .ok()
+            .flatten()
+            .and_then(|payload| serde_json::from_str::<serde_json::Value>(&payload).ok())
+            .and_then(|value| SavedView::parse(&value));
+        let last_turn = events.iter().map(|event| event.turn).max();
+        let stop = events
+            .iter()
+            .rev()
+            .find(|event| event.kind == "turn_end")
+            .and_then(|event| serde_json::from_str::<serde_json::Value>(&event.payload).ok())
+            .and_then(|payload| payload.get("reason")?.as_str().map(str::to_owned));
+        let stamp = tree_stamp(&self.status.cwd);
+        let current_revision = self.changes.as_ref().map(ChangeSet::revision);
+        let mut notices = Vec::new();
+        if let Some(turn) = last_turn {
+            let stopped = match stop.as_deref() {
+                Some("end_turn") => " · finished".to_owned(),
+                Some("cancelled") => " · cancelled".to_owned(),
+                Some("error") => " · failed".to_owned(),
+                Some(other) => format!(" · {other}"),
+                None => String::new(),
+            };
+            notices.push(format!("left after turn {turn}{stopped}"));
+        }
+        if let Some(view) = &view {
+            if let Some((command, word)) = &view.check {
+                let stale = view
+                    .revision
+                    .as_ref()
+                    .zip(current_revision.as_ref())
+                    .is_some_and(|(saved, now)| saved != now);
+                let state = if stale {
+                    "stale: the tree changed since that check"
+                } else {
+                    "recorded before this restart; re-run to confirm"
+                };
+                notices.push(format!("last check: {command} · {word} · {state}"));
+            }
+            if let (Some(saved), Some(now)) = (view.tree.as_ref(), stamp.as_ref()) {
+                notices.push(if saved == now {
+                    "the tree is unchanged since you left".to_owned()
+                } else {
+                    "the tree changed since you left".to_owned()
+                });
+            }
+        }
+        if let Some(anchor) = &self.workspace.anchor {
+            notices.push(format!(
+                "pinned {} is open from last time",
+                anchor.range_label()
+            ));
+        }
+        for notice in notices {
+            self.transcript.push_notice(notice);
+        }
+    }
+
+    /// Enter on the rail: open the selected session, or say why it cannot.
+    fn activate_rail(&mut self) -> Option<Command> {
+        let entry = self
+            .workspace
+            .rail
+            .get(self.workspace.rail_selected)
+            .cloned()?;
+        if self.session_id() == Some(entry.id.as_str()) {
+            self.transcript
+                .push_notice("this is the session you are in");
+            return None;
+        }
+        if !same_root(&entry.cwd, &self.status.cwd) {
+            self.transcript.push_notice(format!(
+                "{} is rooted at {}; run `niki --root {}` to open it",
+                entry.title, entry.cwd, entry.cwd
+            ));
+            return None;
+        }
+        self.resume(Some(&entry.id))
+    }
+
+    /// Ctrl+X on the rail: fold the attention marker without answering it.
+    fn dismiss_attention(&mut self) {
+        let Some(entry) = self
+            .workspace
+            .rail
+            .get(self.workspace.rail_selected)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(key) = entry.state.attention_key() else {
+            self.transcript
+                .push_notice("this session has no attention marker");
+            return;
+        };
+        let marker = format!("{}:{}", entry.id, key);
+        if !self.dismissed_attention.insert(marker) {
+            return;
+        }
+        if let Some(row) = self
+            .workspace
+            .rail
+            .iter_mut()
+            .find(|row| row.id == entry.id)
+        {
+            row.state = RailState::Hidden;
+        }
+        self.transcript.push_notice(format!(
+            "hid the attention marker for {}; the request is still pending",
+            entry.title
+        ));
+    }
+
+    /// Move the conversation or rail cursor, keeping the composer untouched.
+    pub fn workspace_move(&mut self, delta: isize) {
+        if !self.workspace.open {
+            return;
+        }
+        match self.workspace.focus {
+            Pane::Rail => {
+                self.workspace.move_rail(delta);
+            }
+            Pane::Inspector if self.workspace.inspector == Inspector::Changes => {
+                if let Some(changes) = self.changes.as_ref() {
+                    if changes.scope == Scope::AllFiles {
+                        self.workspace.move_all(delta, changes);
+                    } else {
+                        self.workspace.move_change(delta, changes);
+                    }
+                }
+            }
+            Pane::Inspector if self.workspace.inspector == Inspector::Checks => {
+                self.workspace.move_check(delta, self.checks.len());
+            }
+            Pane::Inspector if self.workspace.inspector == Inspector::Processes => {
+                let listed = self.process_list().len();
+                self.workspace.move_process(delta, listed);
+            }
+            Pane::Conversation | Pane::Inspector => {
+                let rows = self.transcript.rows().len();
+                self.workspace.move_selection(delta, rows);
+            }
+        }
+    }
+
+    /// Show the change view, opening the workspace and collecting its scope.
+    ///
+    /// The collection runs on its own thread, so this answers while a turn is
+    /// running; the inspector repaints when the answer arrives.
+    pub fn inspect_changes(&mut self) {
+        if !self.workspace.open {
+            let rows = self.transcript.rows().len();
+            self.workspace.open(rows);
+            self.workspace.rail = self.rail_entries();
+        }
+        self.workspace.show_changes(self.workspace.scope);
+        self.inspect(self.workspace.scope);
+    }
+
+    /// Switch the change view to the next scope.
+    pub fn cycle_scope(&mut self) {
+        if !self.workspace.open || self.workspace.inspector != Inspector::Changes {
+            return;
+        }
+        self.workspace.scope = self.workspace.scope.next();
+        self.workspace.show_changes(self.workspace.scope);
+        self.inspect(self.workspace.scope);
+    }
+
+    /// Open the inspector on the selected row, or refresh the change view.
+    ///
+    /// In the all-files scope the refresh is also the expansion request: the
+    /// selected path is the one whose hunks the next collection reads.
+    pub fn inspect_selected(&mut self) {
+        if !self.workspace.open {
+            return;
+        }
+        if self.workspace.inspector == Inspector::Changes {
+            if self.workspace.scope == Scope::AllFiles {
+                if let Some(changes) = self.changes.as_ref() {
+                    if let Some(entry) = changes.entries.get(self.workspace.file) {
+                        self.workspace.expanded = Some(entry.path.clone());
+                    }
+                }
+            }
+            self.inspect(self.workspace.scope);
+            return;
+        }
+        if self.workspace.inspector == Inspector::Checks {
+            self.transcript
+                .push_notice("checks need no inspect step; f9 attaches the selected one");
+            return;
+        }
+        if self.workspace.inspector == Inspector::Processes {
+            self.transcript
+                .push_notice("ctrl+x stops the selected process; f9 does not attach it");
+            return;
+        }
+        if self.workspace.selected.is_none() {
+            self.transcript
+                .push_notice("select a transcript row with up or down first");
+            return;
+        }
+        self.workspace.inspector_open = true;
+        self.workspace.focus = Pane::Inspector;
+    }
+
+    /// Pin the selected row or hunk so new output cannot pull it away.
+    pub fn pin_selected(&mut self) {
+        if !self.workspace.open {
+            return;
+        }
+        if matches!(
+            self.workspace.inspector,
+            Inspector::Checks | Inspector::Processes
+        ) {
+            self.transcript
+                .push_notice("checks and processes are already pinned evidence");
+            return;
+        }
+        if self.workspace.inspector == Inspector::Changes {
+            if self.all_files_unexpanded() {
+                self.transcript
+                    .push_notice("f7 expands the selected file first");
+                return;
+            }
+            let Some(changes) = self.changes.as_ref() else {
+                self.transcript
+                    .push_notice("no change view yet; f4 collects one");
+                return;
+            };
+            match self.workspace.pin_hunk(changes) {
+                Some(anchor) => self
+                    .transcript
+                    .push_notice(format!("pinned {}", anchor.range_label())),
+                None => self
+                    .transcript
+                    .push_notice("select a hunk with up or down first"),
+            }
+            return;
+        }
+        let Some(index) = self.workspace.selected else {
+            self.transcript
+                .push_notice("select a transcript row with up or down first");
+            return;
+        };
+        self.workspace.pinned = Some(index);
+        self.workspace.inspector_open = true;
+        self.workspace.focus = Pane::Inspector;
+    }
+
+    /// Put the inspected row's or hunk's reference in the draft, at the caret.
+    ///
+    /// A reference is visible and editable, so a correction typed after it
+    /// reaches the model with the evidence it names. A pinned hunk wins over
+    /// the cursor: the comment stays on the lines the person pinned, and a
+    /// stale pin is refused rather than moved to a different hunk.
+    pub fn attach_selected(&mut self) {
+        if !self.workspace.open {
+            return;
+        }
+        if self.workspace.inspector == Inspector::Changes {
+            self.attach_change();
+            return;
+        }
+        if self.workspace.inspector == Inspector::Checks {
+            self.attach_check();
+            return;
+        }
+        if self.workspace.inspector == Inspector::Processes {
+            self.transcript
+                .push_notice("the processes pane has no attachment; ctrl+x stops the selection");
+            return;
+        }
+        let Some(index) = self.workspace.inspected() else {
+            self.transcript
+                .push_notice("select a transcript row with up or down first");
+            return;
+        };
+        let Some(row) = self.transcript.rows().get(index) else {
+            return;
+        };
+        let reference = attachment_reference(index, row);
+        self.attach_text(reference);
+    }
+
+    /// Insert one attached reference and remember it for the receipt.
+    fn attach_text(&mut self, text: String) {
+        let label = text.lines().next().unwrap_or_default().to_owned();
+        let lines = text.lines().count();
+        let chars = text.chars().count();
+        self.composer.insert_str(&text);
+        self.history.reset();
+        self.refresh_completion();
+        self.evidence.push(Evidence {
+            text,
+            label,
+            lines,
+            chars,
+            revision: self.edit_serial,
+        });
+    }
+
+    /// Attach the pinned hunk, or the selected one when nothing is pinned.
+    fn attach_change(&mut self) {
+        if self.all_files_unexpanded() {
+            self.transcript
+                .push_notice("f7 expands the selected file first");
+            return;
+        }
+        let Some(changes) = self.changes.as_ref() else {
+            self.transcript
+                .push_notice("no change view yet; f4 collects one");
+            return;
+        };
+        let reference = match self.workspace.anchor_state(changes) {
+            AnchorState::Fresh(anchor) => {
+                let Some((entry, change)) = changes.hunk_at(&anchor) else {
+                    self.transcript.push_notice(format!(
+                        "the pinned hunk at {} is gone; f8 re-pins the selection",
+                        anchor.range_label()
+                    ));
+                    return;
+                };
+                change::attachment_text(entry, change)
+            }
+            AnchorState::Moved(current) => {
+                let pinned = self.workspace.anchor.as_ref().expect("moved has an anchor");
+                let Some((entry, change)) = changes.hunk_at(&current) else {
+                    self.transcript.push_notice(format!(
+                        "the pinned hunk at {} is gone; f8 re-pins the selection",
+                        pinned.range_label()
+                    ));
+                    return;
+                };
+                // The comment keeps its own words but names both ranges, so a
+                // moved hunk is offered rather than silently retargeted.
+                format!(
+                    "[moved from {} to {}]\n{}",
+                    pinned.range_label(),
+                    current.range_label(),
+                    change::attachment_text(entry, change)
+                )
+            }
+            AnchorState::Stale => {
+                let anchor = self.workspace.anchor.as_ref().expect("stale has an anchor");
+                self.transcript.push_notice(format!(
+                    "the pinned hunk at {} changed; f8 re-pins the selection",
+                    anchor.range_label()
+                ));
+                return;
+            }
+            AnchorState::Gone => {
+                let anchor = self.workspace.anchor.as_ref().expect("gone has an anchor");
+                self.transcript.push_notice(format!(
+                    "{} is no longer in this view; f3 switches to the working tree",
+                    anchor.path
+                ));
+                return;
+            }
+            AnchorState::None => {
+                let Some((entry, change)) = self.workspace.selected_change(changes) else {
+                    self.transcript
+                        .push_notice("select a hunk with up or down first");
+                    return;
+                };
+                change::attachment_text(entry, change)
+            }
+        };
+        self.attach_text(reference);
+    }
+
+    /// Open the receipt for the draft as it stands.
+    ///
+    /// Only items whose exact text is still in the draft are listed, so an
+    /// edited or deleted reference simply stops appearing. The facts name the
+    /// limits too: token counts are a rough local estimate and provider-managed
+    /// context is not visible here.
+    pub fn open_receipt(&mut self) {
+        let text = self.composer.text().to_owned();
+        let mut items = Vec::new();
+        let mut references = 0;
+        for evidence in &self.evidence {
+            if !text.contains(&evidence.text) {
+                continue;
+            }
+            references += 1;
+            items.push(ReceiptItem {
+                label: evidence.label.clone(),
+                detail: format!(
+                    "{} · {} · edit {}",
+                    plural(evidence.lines, "line"),
+                    plural(evidence.chars, "char"),
+                    evidence.revision
+                ),
+                preview: evidence.text.lines().take(40).map(str::to_owned).collect(),
+                target: ReceiptTarget::Text(evidence.text.clone()),
+            });
+        }
+        let mut images = 0;
+        for attached in &self.images {
+            let chip = image_chip(attached.number, &attached.image.name);
+            if !text.contains(&chip) {
+                continue;
+            }
+            images += 1;
+            let image = &attached.image;
+            items.push(ReceiptItem {
+                label: chip.clone(),
+                detail: format!(
+                    "{}×{} {} · {}",
+                    image.width,
+                    image.height,
+                    image.media_type.extension(),
+                    human_bytes(image.byte_size())
+                ),
+                preview: Vec::new(),
+                target: ReceiptTarget::Image(chip),
+            });
+        }
+        let chars = text.chars().count();
+        let lines = text.lines().count();
+        let mut facts = vec![
+            format!(
+                "next request: {} · {} · about {} tokens (rough local estimate)",
+                plural(lines, "line"),
+                plural(chars, "char"),
+                chars / 4
+            ),
+            format!(
+                "attached: {} · {} (image bytes are sent beside the text)",
+                plural(references, "reference"),
+                plural(images, "image")
+            ),
+        ];
+        let pinned = match self.workspace.anchor.as_ref() {
+            Some(anchor) => {
+                let state = self.changes.as_ref().map_or("not collected", |changes| {
+                    self.workspace.anchor_state(changes).word()
+                });
+                format!("pinned: {} · {state}", anchor.range_label())
+            }
+            None => "pinned: nothing".to_owned(),
+        };
+        facts.push(pinned);
+        facts.push(format!("model: {}", self.status.model));
+        facts.push(
+            "not shown: provider-managed context, tool schemas and the system prompt".to_owned(),
+        );
+        self.modal = Some(Modal::Receipt(ReceiptModal::new(items, facts)));
+    }
+
+    /// Whether the all-files list is showing with nothing expanded, so there is
+    /// no hunk to pin or attach yet.
+    fn all_files_unexpanded(&self) -> bool {
+        self.changes.as_ref().is_some_and(|changes| {
+            changes.scope == Scope::AllFiles
+                && changes
+                    .entries
+                    .get(self.workspace.file)
+                    .is_none_or(|entry| entry.hunks.is_empty())
+        })
+    }
+
+    /// Scroll the change view by `delta` lines.
+    fn scroll_inspector(&mut self, delta: isize) {
+        let total = self
+            .changes
+            .as_ref()
+            .map_or(0, |changes| change::view_lines(changes).len());
+        self.workspace.scroll_changes(delta, total);
+    }
+
+    /// Let the inspector own the body, or give it back.
+    pub fn maximize_inspector(&mut self) {
+        if !self.workspace.open {
+            return;
+        }
+        self.workspace.maximized = !self.workspace.maximized;
+        if self.workspace.maximized {
+            self.workspace.inspector_open = true;
+            self.workspace.focus = Pane::Inspector;
+        }
+    }
+
+    /// Show the checks pane, opening the workspace when it is closed.
+    pub fn open_checks(&mut self) {
+        if !self.workspace.open {
+            let rows = self.transcript.rows().len();
+            self.workspace.open(rows);
+            self.workspace.rail = self.rail_entries();
+        }
+        self.workspace.show_checks();
+        self.workspace.move_check(0, self.checks.len());
+    }
+
+    /// Show the background-processes pane, opening the workspace when closed.
+    pub fn open_processes(&mut self) {
+        if !self.workspace.open {
+            let rows = self.transcript.rows().len();
+            self.workspace.open(rows);
+            self.workspace.rail = self.rail_entries();
+        }
+        self.workspace.show_processes();
+        self.workspace.move_process(0, self.process_list().len());
+    }
+
+    /// The shell checks this session recorded, oldest first.
+    #[must_use]
+    pub fn checks(&self) -> &[CheckRecord] {
+        &self.checks
+    }
+
+    /// The current edit serial; a check with a lower serial is stale.
+    #[must_use]
+    pub fn edit_serial(&self) -> u64 {
+        self.edit_serial
+    }
+
+    /// The background processes the host shared, refreshed from the registry.
+    #[must_use]
+    pub fn process_list(&self) -> Vec<ProcessInfo> {
+        self.processes
+            .as_ref()
+            .map(|processes| processes.list())
+            .unwrap_or_default()
+    }
+
+    /// Stop the process selected in the processes pane, and no other.
+    pub fn stop_selected_process(&mut self) {
+        if !self.workspace.open || self.workspace.inspector != Inspector::Processes {
+            self.transcript
+                .push_notice("open the processes pane with f12 first");
+            return;
+        }
+        let listed = self.process_list();
+        let Some(info) = listed.get(self.workspace.process_selected) else {
+            self.transcript
+                .push_notice("no background process is selected");
+            return;
+        };
+        let Some(processes) = self.processes.clone() else {
+            self.transcript.push_notice("no background processes");
+            return;
+        };
+        match processes.stop(info.id) {
+            StopOutcome::Signalled => self
+                .transcript
+                .push_notice(format!("stop requested for process {}", info.id)),
+            StopOutcome::AlreadyFinished => self
+                .transcript
+                .push_notice(format!("process {} had already finished", info.id)),
+            StopOutcome::Unknown => self
+                .transcript
+                .push_notice(format!("no background process {}", info.id)),
+        }
+    }
+
+    /// Put the selected check's command and bounded output in the draft.
+    fn attach_check(&mut self) {
+        let Some(check) = self.checks.get(self.workspace.check_selected) else {
+            self.transcript
+                .push_notice("no check is selected; f11 lists them");
+            return;
+        };
+        let reference = check.attachment_text(self.edit_serial);
+        self.attach_text(reference);
+    }
+
+    /// Scroll the checks detail by `delta` lines.
+    fn scroll_checks(&mut self, delta: isize) {
+        let total = self
+            .checks
+            .get(self.workspace.check_selected)
+            .map_or(0, checks::detail_height);
+        self.workspace.scroll_check(delta, total);
+    }
+
+    /// Scroll the process detail by `delta` lines.
+    fn scroll_processes(&mut self, delta: isize) {
+        let total = self
+            .process_list()
+            .get(self.workspace.process_selected)
+            .map_or(0, |info| checks::process_detail(info).len());
+        self.workspace.scroll_process(delta, total);
+    }
+
+    /// Open the command palette over the commands and workspace actions.
+    ///
+    /// The chords come from the live keymap, so a `[keys]` override is what the
+    /// palette shows and what the footer hints. A row whose action cannot run
+    /// yet stays listed with its reason; Enter on it does nothing rather than
+    /// silently failing.
+    pub fn open_palette(&mut self) {
+        let mut entries: Vec<PaletteEntry> = Vec::new();
+        for info in niki_commands::COMMANDS {
+            entries.push(PaletteEntry {
+                kind: PaletteKind::Command,
+                key: info.name.to_owned(),
+                label: info.name.to_owned(),
+                detail: info.summary.to_owned(),
+                chord: None,
+                disabled: None,
+            });
+        }
+        let actions = [
+            Action::Workspace,
+            Action::FocusNext,
+            Action::Inspect,
+            Action::Pin,
+            Action::AttachEvidence,
+            Action::Changes,
+            Action::Scope,
+            Action::Maximize,
+            Action::Checks,
+            Action::Processes,
+            Action::StopProcess,
+            Action::Back,
+            Action::Help,
+            Action::SessionBrowser,
+            Action::Transcript,
+            Action::ToggleToolOutput,
+            Action::CopyAnswer,
+            Action::OpenEditor,
+            Action::ToggleAutoApprove,
+        ];
+        for action in actions {
+            entries.push(PaletteEntry {
+                kind: PaletteKind::Action,
+                key: action.as_str().to_owned(),
+                label: action.as_str().to_owned(),
+                detail: describe(action).to_owned(),
+                chord: self.keymap.binding_for(action).map(chord_label),
+                disabled: self.palette_disabled(action),
+            });
+        }
+        self.modal = Some(Modal::Palette(PaletteModal::new(entries)));
+    }
+
+    /// Open the actions that apply to the evidence under the inspector.
+    ///
+    /// This is the palette again, over a context-sized list: the same ranking,
+    /// the same live chords and the same disabled reasons. It exists so Enter
+    /// on a row, a hunk or a check does something useful, and so that action
+    /// stays one keystroke away when the chord is forgotten. Opening or closing
+    /// the sheet never touches the draft or the selection; only choosing the
+    /// attach action writes to the composer.
+    pub fn open_context_actions(&mut self) {
+        let actions: &[Action] = match self.workspace.inspector {
+            Inspector::Row => &[
+                Action::AttachEvidence,
+                Action::Pin,
+                Action::Maximize,
+                Action::Changes,
+                Action::Checks,
+                Action::Processes,
+                Action::Back,
+            ],
+            Inspector::Changes => &[
+                Action::AttachEvidence,
+                Action::Pin,
+                Action::Scope,
+                Action::Maximize,
+                Action::Checks,
+            ],
+            Inspector::Checks => &[Action::AttachEvidence, Action::Processes, Action::Back],
+            Inspector::Processes => &[Action::StopProcess, Action::Checks, Action::Back],
+        };
+        let entries = actions
+            .iter()
+            .copied()
+            .map(|action| PaletteEntry {
+                kind: PaletteKind::Action,
+                key: action.as_str().to_owned(),
+                label: context_label(self.workspace.inspector, action).to_owned(),
+                detail: describe(action).to_owned(),
+                chord: self.keymap.binding_for(action).map(chord_label),
+                disabled: self.palette_disabled(action),
+            })
+            .collect();
+        self.modal = Some(Modal::Palette(PaletteModal::new(entries)));
+    }
+
+    /// Why a workspace action cannot run yet, when it cannot.
+    fn palette_disabled(&self, action: Action) -> Option<String> {
+        let needs_workspace = matches!(
+            action,
+            Action::FocusNext
+                | Action::Inspect
+                | Action::Pin
+                | Action::AttachEvidence
+                | Action::Scope
+                | Action::Maximize
+                | Action::Back
+        );
+        if needs_workspace && !self.workspace.open {
+            return Some("workspace is closed".to_owned());
+        }
+        if action == Action::Scope && self.workspace.inspector != Inspector::Changes {
+            return Some("open the change view with f4 first".to_owned());
+        }
+        if action == Action::StopProcess
+            && (!self.workspace.open || self.workspace.inspector != Inspector::Processes)
+        {
+            return Some("open the processes pane with f12 first".to_owned());
+        }
+        if self.workspace.inspector == Inspector::Changes {
+            if matches!(action, Action::Pin | Action::AttachEvidence) && self.changes.is_none() {
+                return Some("no change view collected".to_owned());
+            }
+            return None;
+        }
+        if self.workspace.inspector == Inspector::Checks
+            && action == Action::AttachEvidence
+            && self.checks.is_empty()
+        {
+            return Some("no checks recorded yet".to_owned());
+        }
+        let needs_row = matches!(action, Action::Inspect | Action::Pin);
+        if needs_row && self.workspace.selected.is_none() {
+            return Some("no row selected".to_owned());
+        }
+        if action == Action::AttachEvidence && self.workspace.inspected().is_none() {
+            return Some("no row selected".to_owned());
+        }
+        None
+    }
+
     /// Open the `[ui]` settings on their current values.
     pub fn open_settings(&mut self) {
+        self.config_baseline = match &self.config_path {
+            None => ConfigBaseline::Unknown,
+            Some(path) => match std::fs::read(path) {
+                Ok(bytes) => ConfigBaseline::Read(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    ConfigBaseline::Missing
+                }
+                Err(error) => {
+                    self.transcript.push_error(format!(
+                        "could not read {}: {error}; settings will not be saved",
+                        path.display()
+                    ));
+                    ConfigBaseline::Unknown
+                }
+            },
+        };
         let state = SettingsState {
             theme: self.palette.name.to_owned(),
             motion: match self.motion {
@@ -1430,46 +3226,249 @@ impl App {
             .iter()
             .map(|palette| palette.name.to_owned())
             .collect();
-        self.modal = Some(Modal::Settings(SettingsModal::new(state, themes)));
+        let sources = self.settings_sources();
+        let keys = self
+            .keymap
+            .bindings()
+            .iter()
+            .filter_map(|binding| {
+                let action = binding.action.as_str();
+                (!action.is_empty()).then(|| (action.to_owned(), chord_label(binding)))
+            })
+            .collect();
+        self.modal = Some(Modal::Settings(
+            SettingsModal::new(state, themes)
+                .with_sources(sources)
+                .with_keys(keys, self.key_conflict()),
+        ));
     }
 
-    /// Apply one changed setting to the running screen and write it back.
-    fn apply_setting(&mut self, setting: &Setting) {
-        match setting {
-            Setting::Theme(name) => self.palette = palette(name).unwrap_or(&NIKI),
-            Setting::Motion(value) => self.motion = Motion::from_value(Some(value)),
-            Setting::Glyphs(value) => self.glyphs = GlyphMode::from_value(Some(value)),
-            Setting::Welcome(on) => self.effects.welcome = *on,
-            Setting::Progress(on) => self.effects.progress = *on,
-            Setting::Shimmer(on) => self.effects.shimmer = *on,
-            Setting::Title(on) => self.effects.title = *on,
+    /// Why the file's `[keys]` no longer validates, if it changed under us.
+    ///
+    /// Startup refuses a bad table, so this can only report an edit made while
+    /// the app is running. A file that does not parse is named as such rather
+    /// than treated as "no overrides".
+    fn key_conflict(&self) -> Option<String> {
+        let path = self.config_path.as_ref()?;
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(_) => return None,
+        };
+        let config = match Config::from_str(&text) {
+            Ok(config) => config,
+            Err(_) => return Some("config.toml does not parse; keys were not checked".to_owned()),
+        };
+        niki_tui::Keymap::with_overrides(&config.keys)
+            .err()
+            .map(|error| error.to_string())
+    }
+
+    /// Where each `[ui]` value's effective value came from, in row order.
+    ///
+    /// `NIKI_ASCII` and `NIKI_REDUCED_MOTION` outrank the file at startup, so
+    /// the screen says "environment" for those two. Every other row is
+    /// "config" when the baseline holds the key and the default otherwise.
+    fn settings_sources(&self) -> [Option<&'static str>; 7] {
+        let ascii = match std::env::var("NIKI_ASCII") {
+            Ok(value) => matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on" | "ascii"
+            ),
+            Err(_) => false,
+        };
+        let reduced_motion = match std::env::var("NIKI_REDUCED_MOTION") {
+            Ok(value) => matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on" | "reduce" | "reduced"
+            ),
+            Err(_) => false,
+        };
+        let in_file = |key: &str| match &self.config_baseline {
+            ConfigBaseline::Read(bytes) => config_has_ui_key(bytes, key),
+            _ => false,
+        };
+        let source = |key: &str, environment: bool| -> Option<&'static str> {
+            if environment {
+                Some("environment")
+            } else if in_file(key) {
+                Some("config")
+            } else {
+                None
+            }
+        };
+        [
+            source("theme", false),
+            source("motion", reduced_motion),
+            source("glyphs", ascii),
+            source("welcome", false),
+            source("progress", false),
+            source("shimmer", false),
+            source("title", false),
+        ]
+    }
+
+    /// Apply a settings preview to the running screen without writing it.
+    fn sync_settings(&mut self, state: SettingsState) {
+        self.palette = palette(&state.theme).unwrap_or(&NIKI);
+        self.motion = Motion::from_value(Some(&state.motion));
+        self.glyphs = GlyphMode::from_value(Some(&state.glyphs));
+        self.effects.welcome = state.welcome;
+        self.effects.progress = state.progress;
+        self.effects.shimmer = state.shimmer;
+        self.effects.title = state.title;
+    }
+
+    /// Commit the staged settings: apply them live, then write each key.
+    ///
+    /// A key that was saved stops being staged; a conflict or a write error
+    /// stops the walk and leaves the remaining rows staged, so `Ctrl+S` can be
+    /// retried after the file is reloaded.
+    fn commit_settings(&mut self, settings: &[Setting]) {
+        let state = match self.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.state().clone(),
+            _ => return,
+        };
+        self.sync_settings(state);
+        let path = self
+            .config_path
+            .as_ref()
+            .map(|path| path.display().to_string());
+        let mut session_only = false;
+        for setting in settings {
+            match self.write_ui(setting) {
+                UiWrite::Written => {
+                    if let Some(Modal::Settings(modal)) = self.modal.as_mut() {
+                        modal.mark_saved(setting);
+                    }
+                }
+                UiWrite::SessionOnly => {
+                    session_only = true;
+                    if let Some(Modal::Settings(modal)) = self.modal.as_mut() {
+                        modal.mark_saved(setting);
+                    }
+                }
+                UiWrite::Conflict => {
+                    let text = match &path {
+                        Some(path) => format!(
+                            "not saved: {path} changed on disk; r reloads, o overwrites, esc keeps the file"
+                        ),
+                        None => "not saved: no configuration file".to_owned(),
+                    };
+                    self.set_settings_status(text, true);
+                    if let Some(Modal::Settings(modal)) = self.modal.as_mut() {
+                        modal.set_conflict();
+                    }
+                    if let Some(path) = &self.config_path {
+                        self.transcript.push_notice(format!(
+                            "{} changed on disk; the remaining settings were not saved",
+                            path.display()
+                        ));
+                    }
+                    return;
+                }
+                UiWrite::Error(error) => {
+                    self.set_settings_status(format!("not saved: {error}"), true);
+                    self.transcript.push_error(error);
+                    return;
+                }
+            }
         }
-        self.write_ui(setting);
+        let text = match (path, session_only) {
+            (None, _) => "no configuration file; this session only".to_owned(),
+            (Some(_), true) => "kept for this session; the file was not saved".to_owned(),
+            (Some(path), false) => format!("saved to {path}"),
+        };
+        self.set_settings_status(text, false);
+    }
+
+    /// Put a save result beside the settings rows; a closed modal ignores it.
+    fn set_settings_status(&mut self, text: String, error: bool) {
+        if let Some(Modal::Settings(modal)) = self.modal.as_mut() {
+            modal.set_status(text, error);
+        }
+    }
+
+    /// `r` after a refused save: take the file that is on disk now as the
+    /// baseline, keep the staged values, and let `Ctrl+S` retry against it.
+    fn reload_config_after_conflict(&mut self) {
+        let Some(path) = self.config_path.clone() else {
+            return;
+        };
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                self.config_baseline = ConfigBaseline::Read(bytes);
+                self.set_settings_status(
+                    format!("reloaded {}; ctrl+s retries", path.display()),
+                    false,
+                );
+            }
+            Err(error) => self.set_settings_status(
+                format!("could not reload {}: {error}", path.display()),
+                true,
+            ),
+        }
+    }
+
+    /// `o` after a refused save: the person chose this write over the edit on
+    /// disk, so re-read the file as the baseline and write only the staged keys.
+    /// Unrelated tables and comments still survive `update_ui`.
+    fn overwrite_settings_after_conflict(&mut self) {
+        let Some(path) = self.config_path.clone() else {
+            return;
+        };
+        let staged = match self.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.changed(),
+            _ => return,
+        };
+        if staged.is_empty() {
+            self.set_settings_status("nothing is staged".to_owned(), false);
+            return;
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => self.config_baseline = ConfigBaseline::Read(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                self.config_baseline = ConfigBaseline::Missing;
+            }
+            Err(error) => {
+                self.set_settings_status(
+                    format!("could not read {}: {error}", path.display()),
+                    true,
+                );
+                return;
+            }
+        }
+        self.commit_settings(&staged);
     }
 
     /// Persist one `[ui]` key, when the host named a configuration file.
     ///
     /// A screen without a file keeps the change for the session and says
-    /// nothing: there is nowhere to write, and a notice on every keystroke
-    /// would be noise.
-    fn write_ui(&mut self, setting: &Setting) {
+    /// nothing: there is nowhere to write. A file that changed since the
+    /// settings screen opened is not overwritten: the change stays on screen
+    /// for this session and a notice asks the person to reopen the screen,
+    /// which reloads the file.
+    fn write_ui(&mut self, setting: &Setting) -> UiWrite {
         let Some(path) = &self.config_path else {
-            return;
+            return UiWrite::SessionOnly;
         };
-        let mut text = std::fs::read_to_string(path).unwrap_or_default();
-        text = niki_config::edit::set_ui(&text, setting.key(), &setting.toml());
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                if let Err(error) = std::fs::create_dir_all(parent) {
-                    self.transcript
-                        .push_error(format!("could not create {}: {error}", parent.display()));
-                    return;
-                }
+        let expected = match &self.config_baseline {
+            ConfigBaseline::Read(bytes) => Some(bytes.as_slice()),
+            ConfigBaseline::Missing => None,
+            ConfigBaseline::Unknown => return UiWrite::SessionOnly,
+        };
+        match niki_config::write::update_ui(path, expected, setting.key(), &setting.toml()) {
+            Ok(niki_config::write::Update::Written) => {
+                self.config_baseline = match std::fs::read(path) {
+                    Ok(bytes) => ConfigBaseline::Read(bytes),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        ConfigBaseline::Missing
+                    }
+                    Err(_) => ConfigBaseline::Unknown,
+                };
+                UiWrite::Written
             }
-        }
-        if let Err(error) = std::fs::write(path, &text) {
-            self.transcript
-                .push_error(format!("could not write {}: {error}", path.display()));
+            Ok(niki_config::write::Update::Conflict) => UiWrite::Conflict,
+            Err(error) => UiWrite::Error(error.to_string()),
         }
     }
 
@@ -1478,6 +3477,12 @@ impl App {
         match outcome {
             Outcome::Stay => None,
             Outcome::Close => {
+                // A settings screen restores its staged values on the way out,
+                // so the live screen follows the modal back before it drops it.
+                if let Some(Modal::Settings(modal)) = self.modal.as_ref() {
+                    let state = modal.state().clone();
+                    self.sync_settings(state);
+                }
                 self.modal = None;
                 self.pending = None;
                 self.question = None;
@@ -1508,18 +3513,84 @@ impl App {
                 self.modal = None;
                 self.apply_connect(request)
             }
-            Outcome::Setting(setting) => {
-                self.apply_setting(&setting);
+            Outcome::Sync => {
+                let state = match self.modal.as_ref() {
+                    Some(Modal::Settings(modal)) => modal.state().clone(),
+                    _ => return None,
+                };
+                self.sync_settings(state);
+                None
+            }
+            Outcome::Apply(settings) => {
+                self.commit_settings(&settings);
+                None
+            }
+            Outcome::ReloadConfig => {
+                self.reload_config_after_conflict();
+                None
+            }
+            Outcome::OverwriteConfig => {
+                self.overwrite_settings_after_conflict();
                 None
             }
             Outcome::Session(id) => {
                 self.modal = None;
-                self.resume(Some(&id));
+                self.resume(Some(&id))
+            }
+            Outcome::Draft(id) => {
+                self.recall_draft(id);
+                None
+            }
+            Outcome::DeleteDraft(id) => {
+                self.delete_draft(id);
+                None
+            }
+            Outcome::Rename(id, name) => {
+                self.rename_draft(id, &name);
                 None
             }
             Outcome::Trust => {
                 self.modal = None;
                 self.grant_trust()
+            }
+            Outcome::Palette(choice) => {
+                self.modal = None;
+                match choice.kind {
+                    PaletteKind::Command => self.slash(&choice.key),
+                    PaletteKind::Action => {
+                        Action::from_str(&choice.key).and_then(|action| self.perform_action(action))
+                    }
+                }
+            }
+            Outcome::ReceiptRemove(target) => {
+                match target {
+                    ReceiptTarget::Text(text) => {
+                        let label = text.lines().next().unwrap_or_default().to_owned();
+                        if self.composer.remove(&text) {
+                            self.evidence.retain(|evidence| evidence.text != text);
+                            self.transcript
+                                .push_notice(format!("removed {label} from the draft"));
+                        } else {
+                            self.transcript.push_notice(
+                                "the reference changed or is gone; edit it in the composer",
+                            );
+                        }
+                    }
+                    ReceiptTarget::Image(chip) => {
+                        if self.composer.remove(&chip) {
+                            self.images.retain(|attached| {
+                                image_chip(attached.number, &attached.image.name) != chip
+                            });
+                            self.transcript
+                                .push_notice(format!("removed {chip} from the draft"));
+                        } else {
+                            self.transcript
+                                .push_notice("the image chip is no longer in the draft");
+                        }
+                    }
+                }
+                self.open_receipt();
+                None
             }
         }
     }
@@ -1572,20 +3643,99 @@ impl App {
                 }
             }
             AgentEvent::ToolStart { name, arguments } => {
+                self.journal_calls += 1;
+                let call_id = format!("{}.{}", self.journal_turn, self.journal_calls);
+                self.journal_pending.push(call_id.clone());
+                let payload = serde_json::json!({
+                    "arguments": niki_session::bounded_text(&arguments),
+                });
+                self.journal_event("tool_start", Some(&call_id), Some(&name), payload);
                 self.pending_file = written_path(&name, &arguments);
+                if name == "shell" {
+                    self.pending_check = Some(checks::shell_command(
+                        &arguments,
+                        Path::new(&self.status.cwd),
+                    ));
+                }
                 self.transcript.push_tool_call(&name, &arguments);
             }
             AgentEvent::ToolEnd {
                 name,
                 output,
                 is_error,
+                execution,
             } => {
                 if is_error {
                     self.pending_file = None;
                 } else if let Some(path) = self.pending_file.take() {
                     self.turn_files.insert(path);
                 }
+                // A `!` line runs straight through the host and reports only an
+                // end; there is no journaled start to pair it with.
+                let call_id = self.journal_pending.pop();
+                if let Some(call_id) = &call_id {
+                    let execution = execution.as_ref().map(|outcome| {
+                        serde_json::json!({
+                            "exit_code": outcome.exit_code,
+                            "duration_ms": outcome.duration_ms,
+                            "stdout_bytes": outcome.stdout_bytes,
+                            "stderr_bytes": outcome.stderr_bytes,
+                            "stdout_truncated": outcome.stdout_truncated,
+                            "stderr_truncated": outcome.stderr_truncated,
+                        })
+                    });
+                    let payload = serde_json::json!({
+                        "output": niki_session::bounded_text(&output),
+                        "is_error": is_error,
+                        "execution": execution,
+                    });
+                    self.journal_event("tool_end", Some(call_id), Some(&name), payload);
+                }
+                self.record_check(
+                    &name,
+                    &output,
+                    is_error,
+                    execution.as_ref(),
+                    call_id.as_deref(),
+                );
                 self.transcript.push_tool_result(&name, &output, is_error);
+            }
+            AgentEvent::Mutation(mutation) => {
+                // Every check that finished before this edit is now stale; the
+                // pane keeps it and says so rather than deleting the evidence.
+                self.edit_serial = self.edit_serial.saturating_add(1);
+                // The screen keeps the record even without a session store:
+                // the change inspector proves authorship from it, and a test
+                // or an unsaved session still needs that proof.
+                self.turn_edits.push(EditRecord {
+                    path: mutation.path.clone(),
+                    before_sha: mutation.before_sha.clone(),
+                    after_sha: mutation.after_sha.clone(),
+                    before_text: mutation.before_text.clone(),
+                });
+                let call_id = self.journal_pending.last().cloned();
+                let (Some(call_id), Some(store), Some(session)) =
+                    (call_id, &self.sessions, &self.session)
+                else {
+                    return;
+                };
+                let path = mutation.path.to_string_lossy();
+                if let Err(error) = store.record_edit_fingerprints(
+                    session,
+                    &call_id,
+                    &path,
+                    mutation.before_sha.as_deref(),
+                    mutation.after_sha.as_deref(),
+                    mutation.before_text.as_deref(),
+                    mutation.restorable,
+                ) {
+                    if !self.journal_warned {
+                        self.journal_warned = true;
+                        self.transcript.push_notice(format!(
+                            "warning: the edit journal is not being written: {error}"
+                        ));
+                    }
+                }
             }
             AgentEvent::Usage(usage) => add_usage(&mut self.status.tokens, usage),
             AgentEvent::Notice(text) => self.transcript.push_notice(text),
@@ -1593,6 +3743,7 @@ impl App {
                 .transcript
                 .push_notice(format!("stopped after {steps} model turns")),
             AgentEvent::Cancelled => {
+                self.journal_cancelled_calls();
                 self.transcript.end_stream();
                 self.transcript.push_notice("cancelled");
                 self.status.turn = TurnState::Cancelled;
@@ -1600,11 +3751,77 @@ impl App {
         }
     }
 
+    /// Put a finished shell call in the checks pane.
+    ///
+    /// Only `shell` calls become checks: a read or an edit has no process
+    /// outcome, and a background start is a process, not a result. A call that
+    /// failed before the process existed is kept as `error` with the command it
+    /// named, so the pane never loses the attempt.
+    fn record_check(
+        &mut self,
+        name: &str,
+        output: &str,
+        is_error: bool,
+        execution: Option<&CommandOutcome>,
+        call_id: Option<&str>,
+    ) {
+        if name != "shell" {
+            return;
+        }
+        let id = self.next_check_id;
+        self.next_check_id = self.next_check_id.saturating_add(1);
+        let call = call_id.unwrap_or_default().to_owned();
+        if let Some(outcome) = execution {
+            self.checks.push(CheckRecord::from_outcome(
+                id,
+                call,
+                outcome,
+                output,
+                self.edit_serial,
+            ));
+            self.pending_check = None;
+            return;
+        }
+        let pending = self.pending_check.take();
+        if is_error {
+            let (command, cwd) =
+                pending.unwrap_or_else(|| ("(shell)".to_owned(), PathBuf::from(&self.status.cwd)));
+            self.checks.push(CheckRecord::from_error(
+                id,
+                call,
+                command,
+                cwd,
+                output,
+                self.edit_serial,
+            ));
+        }
+    }
+
     /// Record that the policy needs an answer before a command runs, and ask.
     pub fn request_approval(&mut self, request: ApprovalRequest) {
-        self.modal = Some(Modal::Approval(ApprovalModal::new(request.clone())));
+        self.modal = Some(Modal::Approval(
+            ApprovalModal::new(request.clone()).with_boundary(self.approval_boundary(false)),
+        ));
         self.pending = Some(request);
         self.status.turn = TurnState::Waiting;
+    }
+
+    /// What to say about the boundary under an approval prompt.
+    ///
+    /// A `!` line runs locally through the host shell whatever the configured
+    /// profile is, so the prompt says so rather than implying the sandbox.
+    fn approval_boundary(&self, local: bool) -> String {
+        if local {
+            return "runs on the host as you; `!` does not use the sandbox".to_owned();
+        }
+        match self.status.execution {
+            niki_exec::Profile::Host => {
+                "runs on the host; the workspace policy is not a kernel boundary".to_owned()
+            }
+            niki_exec::Profile::Restricted => {
+                "runs in the restricted sandbox: workspace writable, no network".to_owned()
+            }
+        }
     }
 
     /// Show a structured question from `request_user_input` and wait for one
@@ -1650,6 +3867,7 @@ impl App {
             } else {
                 self.transcript.push_summary(closing);
             }
+            self.finish_journal(&result);
         }
         self.persist_turn();
         if self.status.turn == TurnState::Idle {
@@ -1685,6 +3903,24 @@ impl App {
     /// when the turn ends, and Alt+Enter or Ctrl+Enter hands it to the turn that
     /// is running. With nothing running they keep their composer meanings.
     fn enter(&mut self, modifiers: KeyModifiers) -> Option<Command> {
+        if modifiers.is_empty()
+            && self.composer.is_empty()
+            && self.completion.is_none()
+            && self.workspace.open
+            && self.workspace.focus == Pane::Rail
+        {
+            return self.activate_rail();
+        }
+        if modifiers.is_empty()
+            && self.composer.is_empty()
+            && self.completion.is_none()
+            && self.workspace.open
+            && self.workspace.inspector_open
+            && self.workspace.focus == Pane::Inspector
+        {
+            self.open_context_actions();
+            return None;
+        }
         if modifiers.intersects(KeyModifiers::ALT | KeyModifiers::CONTROL) {
             if self.status.turn.is_busy() {
                 return self.steer();
@@ -1808,6 +4044,7 @@ impl App {
         }
         self.history.record(&text);
         let images = self.take_images(&text);
+        self.evidence.clear();
         Some(self.begin_turn(text, images))
     }
 
@@ -1858,6 +4095,7 @@ impl App {
     /// Hold a prompt until the turn in flight ends.
     fn queue(&mut self, text: String) -> Option<Command> {
         self.composer.clear();
+        self.evidence.clear();
         self.history.record(&text);
         self.queued.push_back(text);
         self.scroll.reset();
@@ -1875,6 +4113,7 @@ impl App {
             return None;
         }
         self.composer.clear();
+        self.evidence.clear();
         self.history.reset();
         self.transcript.push_user(text.clone());
         self.scroll.reset();
@@ -1900,9 +4139,10 @@ impl App {
             }
             Decision::Ask if self.approver => {
                 self.local_shell = Some(command.clone());
-                self.modal = Some(Modal::Approval(ApprovalModal::new(
-                    ApprovalRequest::command(command, self.status.mode),
-                )));
+                self.modal = Some(Modal::Approval(
+                    ApprovalModal::new(ApprovalRequest::command(command, self.status.mode))
+                        .with_boundary(self.approval_boundary(true)),
+                ));
                 None
             }
             Decision::Ask => {
@@ -1962,6 +4202,10 @@ impl App {
         self.turn_start = Some(self.transcript.rows().len());
         self.turn_files.clear();
         self.pending_file = None;
+        self.turn_edits.clear();
+        self.changes = None;
+        self.workspace.expanded = None;
+        self.begin_journal(&text, images.len());
         self.transcript.push_user(text.clone());
         self.scroll.reset();
         self.status.turn = TurnState::Working;
@@ -1971,6 +4215,104 @@ impl App {
             Command::Submit(text)
         } else {
             Command::SubmitImages { text, images }
+        }
+    }
+
+    /// Take the next journal turn number and record the prompt durably.
+    ///
+    /// The journal is the canonical record of the turn; the transcript rows
+    /// are the screen's copy, and a clipped row must not be what a restart
+    /// reads back.
+    fn begin_journal(&mut self, prompt: &str, images: usize) {
+        self.journal_turn = match (&self.sessions, &self.session) {
+            (Some(store), Some(session)) => store.next_turn(session).unwrap_or(1),
+            _ => 1,
+        };
+        self.journal_calls = 0;
+        self.journal_pending.clear();
+        self.journal_warned = false;
+        let payload = serde_json::json!({
+            "prompt": niki_session::bounded_text(prompt),
+            "images": images,
+        });
+        self.journal_event("turn_start", None, None, payload);
+    }
+
+    /// Append one canonical journal event, reporting a failed write once.
+    fn journal_event(
+        &mut self,
+        kind: &str,
+        call_id: Option<&str>,
+        name: Option<&str>,
+        payload: serde_json::Value,
+    ) {
+        let (Some(store), Some(session)) = (&self.sessions, &self.session) else {
+            return;
+        };
+        let text = payload.to_string();
+        if let Err(error) =
+            store.append_event(session, self.journal_turn, kind, call_id, name, &text)
+        {
+            if !self.journal_warned {
+                self.journal_warned = true;
+                self.transcript.push_notice(format!(
+                    "warning: the turn journal is not being written: {error}"
+                ));
+            }
+        }
+    }
+
+    /// Close the journal for a turn that has stopped.
+    fn finish_journal(&mut self, result: &Result<RunOutcome, String>) {
+        self.journal_cancelled_calls();
+        let reason = match result {
+            Ok(outcome) if is_cancelled(&outcome.stop) => "cancelled",
+            Ok(_) => "end_turn",
+            Err(_) => "error",
+        };
+        let steps = result.as_ref().ok().map_or(0, |outcome| outcome.steps);
+        let tool_calls = result.as_ref().ok().map_or(0, |outcome| outcome.tool_calls);
+        let payload = serde_json::json!({
+            "reason": reason,
+            "steps": steps,
+            "tool_calls": tool_calls,
+        });
+        self.journal_event("turn_end", None, None, payload);
+    }
+
+    /// Say when the newest journaled turn stopped mid-call.
+    ///
+    /// The store cannot know whether the process that started the call actually
+    /// ran it, so a resumed turn reports the unknown instead of replaying it.
+    fn warn_unfinished(&mut self) {
+        let names = {
+            let (Some(store), Some(session)) = (&self.sessions, &self.session) else {
+                return;
+            };
+            match store.unfinished_calls(session) {
+                Ok(calls) if !calls.is_empty() => {
+                    let mut names: Vec<String> =
+                        calls.iter().filter_map(|call| call.name.clone()).collect();
+                    if names.is_empty() {
+                        names.push("a tool call".to_owned());
+                    }
+                    Some(names.join(", "))
+                }
+                _ => None,
+            }
+        };
+        if let Some(names) = names {
+            self.transcript.push_notice(format!(
+                "the previous turn stopped during {names}; its outcome is unknown, so nothing was replayed"
+            ));
+        }
+    }
+
+    /// Record that a tool start has no observed ending.
+    fn journal_cancelled_calls(&mut self) {
+        for call_id in std::mem::take(&mut self.journal_pending) {
+            let payload = serde_json::json!({ "cancelled": true });
+            self.journal_event("tool_end", Some(&call_id), None, payload);
         }
     }
 
@@ -2176,6 +4518,27 @@ impl App {
     }
 
     fn slash(&mut self, text: &str) -> Option<Command> {
+        let parked = if matches!(niki_commands::parse(text), Ok(SlashCommand::Park(_))) {
+            let images: Vec<Image> = self.images.iter().map(|held| held.image.clone()).collect();
+            Some((
+                self.composer.text().to_owned(),
+                self.composer.cursor(),
+                images,
+            ))
+        } else {
+            None
+        };
+        // `/receipt` is run from the palette over a draft that is still in the
+        // composer. A typed `/receipt` is the whole draft, so there is nothing
+        // to put back; a marker, not an empty string, tells the two apart.
+        let receipt = (matches!(niki_commands::parse(text), Ok(SlashCommand::Receipt))
+            && self.composer.text().trim() != text.trim())
+        .then(|| (self.composer.text().to_owned(), self.composer.cursor()));
+        // `/recipe save` stores the draft the palette replaced, and `/recipe
+        // <name>` has to see that draft to refuse overwriting it.
+        let recipe = (matches!(niki_commands::parse(text), Ok(SlashCommand::Recipe(_)))
+            && self.composer.text().trim() != text.trim())
+        .then(|| (self.composer.text().to_owned(), self.composer.cursor()));
         self.composer.clear();
         let command = match niki_commands::parse(text) {
             Ok(command) => {
@@ -2263,6 +4626,66 @@ impl App {
                 self.status.turn = TurnState::Working;
                 Some(Command::Recap)
             }
+            SlashCommand::Preview(argument) => {
+                let rest = argument.as_deref().map(str::trim).unwrap_or("");
+                match rest {
+                    "" => {
+                        let line = match (&self.preview_screenshot, &self.preview_capture) {
+                            (Some(shot), _) => format!(
+                                "last shot: {}x{} · {} · /preview attach-image puts it in the draft; \
+                                 /preview compare reads it against the previous shot",
+                                shot.width, shot.height, shot.url
+                            ),
+                            (None, Some(capture)) => format!(
+                                "last capture: {} ({}) · {} · /preview attach puts it in the draft",
+                                capture.title, capture.url, capture.capture_id
+                            ),
+                            (None, None) => "usage: /preview <url> reads a page's structure; \
+                                 /preview shot <url> [--selector <css>] takes a PNG; \
+                                 /preview attach and attach-image put the last result in the draft"
+                                .to_owned(),
+                        };
+                        self.transcript.push_notice(line);
+                        None
+                    }
+                    "attach" => {
+                        self.attach_preview();
+                        None
+                    }
+                    "attach-image" => {
+                        self.attach_screenshot();
+                        None
+                    }
+                    "compare" => {
+                        self.compare_screenshots();
+                        None
+                    }
+                    "shot" => {
+                        self.transcript.push_notice(
+                            "usage: /preview shot <url> [--selector <css>] takes a PNG of the viewport \
+                             or of one element",
+                        );
+                        None
+                    }
+                    rest if rest.starts_with("shot ") => {
+                        let (url, selector) = split_shot(&rest["shot ".len()..]);
+                        if url.is_empty() {
+                            self.transcript
+                                .push_notice("usage: /preview shot <url> [--selector <css>]");
+                            return None;
+                        }
+                        self.status.turn = TurnState::Working;
+                        Some(Command::Screenshot {
+                            url: url.to_owned(),
+                            selector: selector.map(str::to_owned),
+                        })
+                    }
+                    url => {
+                        self.status.turn = TurnState::Working;
+                        Some(Command::Preview(url.to_owned()))
+                    }
+                }
+            }
             SlashCommand::Ps => self.list_processes(),
             SlashCommand::Stop(id) => self.stop_process(id.as_deref()),
             SlashCommand::Compact => {
@@ -2283,18 +4706,12 @@ impl App {
                 self.show_diff(argument.as_deref());
                 None
             }
-            SlashCommand::Resume(target) => {
-                self.resume(target.as_deref());
-                None
-            }
+            SlashCommand::Resume(target) => self.resume(target.as_deref()),
             SlashCommand::Threads => {
                 self.open_threads();
                 None
             }
-            SlashCommand::Fork(target) => {
-                self.fork_session(target.as_deref());
-                None
-            }
+            SlashCommand::Fork(target) => self.fork_session(target.as_deref()),
             SlashCommand::Archive(target) => self.archive_session(target.as_deref()),
             SlashCommand::Export(path) => {
                 if self.refuse_while_busy("/export") {
@@ -2311,6 +4728,61 @@ impl App {
                         Err(error) => error.to_string(),
                     },
                     _ => "no session is saved in this build".to_owned(),
+                };
+                self.transcript.push_notice(line);
+                None
+            }
+            SlashCommand::Review(path) => {
+                if self.refuse_while_busy("/review") {
+                    return None;
+                }
+                let title = self.review_title();
+                let session = self.session_id().unwrap_or("unsaved").to_owned();
+                let home = std::env::var("HOME").ok();
+                let anchor_state = match &self.changes {
+                    Some(changes) => self.workspace.anchor_state(changes).word(),
+                    None => "not pinned",
+                };
+                let data = review::Review {
+                    title: &title,
+                    session: &session,
+                    root: &self.status.cwd,
+                    model: &self.status.model,
+                    mode: self.status.mode.label(),
+                    writes: self.status.writes.label(),
+                    version: env!("CARGO_PKG_VERSION"),
+                    scope: self.changes.as_ref().map(|changes| changes.scope.label()),
+                    changes: self.changes.as_ref(),
+                    anchor: self.workspace.anchor.as_ref(),
+                    anchor_state,
+                    checks: &self.checks,
+                    edit_serial: self.edit_serial,
+                    decision: self
+                        .pending
+                        .as_ref()
+                        .map(|pending| pending.command.as_str()),
+                    home: home.as_deref(),
+                };
+                let line = match path {
+                    Some(raw) => {
+                        match review::write(&data, Path::new(&self.status.cwd), Some(&raw)) {
+                            Ok(written) => format!("wrote {}", written.display()),
+                            Err(error) => error.to_string(),
+                        }
+                    }
+                    None => {
+                        let text = review::render(&data);
+                        let total = text.lines().count();
+                        let mut preview: String =
+                            text.lines().take(80).collect::<Vec<_>>().join("\n");
+                        if total > 80 {
+                            preview.push_str(&format!(
+                                "\n... ({} more lines; /review <path> writes the whole summary)",
+                                total - 80
+                            ));
+                        }
+                        preview
+                    }
                 };
                 self.transcript.push_notice(line);
                 None
@@ -2392,6 +4864,20 @@ impl App {
                 self.show_diagnostics();
                 None
             }
+            SlashCommand::Receipt => {
+                if let Some((draft, cursor)) = receipt {
+                    self.composer.restore_draft(&draft, cursor);
+                }
+                self.open_receipt();
+                None
+            }
+            SlashCommand::Recipe(target) => {
+                if let Some((draft, cursor)) = recipe {
+                    self.composer.restore_draft(&draft, cursor);
+                }
+                self.recipe(target.as_deref());
+                None
+            }
             SlashCommand::Tools => {
                 self.list_tools();
                 None
@@ -2400,6 +4886,64 @@ impl App {
                 self.version();
                 None
             }
+            SlashCommand::Workspace => {
+                self.toggle_workspace();
+                None
+            }
+            SlashCommand::Tour => {
+                self.show_tour();
+                None
+            }
+            SlashCommand::Park(name) => {
+                let (text, cursor, images) = parked.unwrap_or_default();
+                self.park_draft(name.as_deref(), &text, cursor, &images);
+                None
+            }
+            SlashCommand::Drafts => {
+                self.open_drafts();
+                None
+            }
+            SlashCommand::WhatsNew => {
+                self.show_whats_new();
+                None
+            }
+        }
+    }
+
+    /// `/tour`: the five-step map of the workspace review loop.
+    ///
+    /// One notice per step, so a narrow terminal wraps each line on its own
+    /// rather than folding the whole tour into one paragraph.
+    fn show_tour(&mut self) {
+        for line in [
+            "tour: five steps through the workspace, starting from a task",
+            "1. describe a task in the composer. / lists commands; F5 opens the workspace",
+            "2. F6 moves focus between the conversation and the inspector",
+            "3. F4 opens Changes; F3 switches this turn / working tree; F8 pins a hunk; F9 attaches it",
+            "4. Alt+Enter steers the running turn with what is attached; Enter queues it for the next",
+            "5. F11 checks, F12 processes, Ctrl+X stops the selected one. Esc closes overlays",
+            "keep work: /park and /drafts set a draft aside; /recipe keeps an instruction with its check command",
+            "send and return: /receipt lists what will send; /resume reopens the last visit",
+            "more: /review exports a summary, /preview inspects a local page, /help has every key",
+        ] {
+            self.transcript.push_notice(line);
+        }
+    }
+
+    /// `/whats-new`: the release's user-visible additions, in one screen.
+    fn show_whats_new(&mut self) {
+        for line in [
+            "what's new: the workspace, review and checks are the headline additions",
+            "- workspace layout: conversation, project rail and inspector side by side (F5)",
+            "- live hunk review: pin a change with F8 and steer the running turn with Alt+Enter",
+            "- checks that stay honest: a command's exit code is never painted green as a passing test",
+            "- /review writes a local Markdown summary of the chosen changes and checks",
+            "- /receipt lists what the draft will send; /recipe keeps an instruction with its check command",
+            "- /resume reopens the last visit; /park and /drafts set a draft aside with its caret and images",
+            "- /preview inspects a local dev page in a headless browser, on request only",
+            "the full record is in CHANGELOG.md under Unreleased",
+        ] {
+            self.transcript.push_notice(line);
         }
     }
 
@@ -2479,6 +5023,7 @@ impl App {
         self.pastes.clear();
         self.images.clear();
         self.attach_serial = 0;
+        self.evidence.clear();
         self.scroll.reset();
         self.turn_start = None;
         self.queued.clear();
@@ -2545,6 +5090,120 @@ impl App {
         }
     }
 
+    /// Print what `/preview` found, then return to idle.
+    ///
+    /// The capture is kept only for `/preview attach`; nothing from the page
+    /// reaches the draft or the model without that explicit second action.
+    pub fn previewed(&mut self, result: Result<niki_preview::Capture, String>) {
+        self.status.turn = TurnState::Idle;
+        match result {
+            Ok(capture) => {
+                let mut line = format!(
+                    "preview: {} — {} · {} headings, {} controls, {} console errors · capture {}",
+                    capture.title,
+                    capture.url,
+                    capture.headings.len(),
+                    capture.controls.len(),
+                    capture.console_errors.len(),
+                    capture.capture_id
+                );
+                if let Some(first) = capture.console_errors.first() {
+                    line.push_str(&format!(" · first error: {first}"));
+                }
+                line.push_str(" · /preview attach puts this outline in the draft");
+                self.transcript.push_notice(line);
+                self.preview_capture = Some(capture);
+            }
+            Err(error) => self
+                .transcript
+                .push_error(format!("preview failed: {error}")),
+        }
+    }
+
+    /// Put the last capture's outline in the draft, at the caret.
+    fn attach_preview(&mut self) {
+        let Some(capture) = &self.preview_capture else {
+            self.transcript
+                .push_notice("no capture yet; run /preview <url> first");
+            return;
+        };
+        let outline = preview_outline(capture);
+        self.attach_text(outline);
+    }
+
+    /// Report one screenshot and keep it for `/preview attach-image` and
+    /// `/preview compare`. Nothing reaches the draft or the model until the
+    /// person asks; the previous shot is kept so the next one can be compared.
+    pub fn previewed_screenshot(&mut self, result: Result<niki_preview::Screenshot, String>) {
+        self.status.turn = TurnState::Idle;
+        match result {
+            Ok(shot) => {
+                let mut line = format!(
+                    "preview shot: {}x{} · {} bytes · {} · capture {}",
+                    shot.width,
+                    shot.height,
+                    shot.png.len(),
+                    describe_preview_area(&shot.area),
+                    shot.capture_id
+                );
+                line.push_str(
+                    " · /preview attach-image adds it to the draft; /preview compare reads it \
+                     against the previous shot",
+                );
+                self.transcript.push_notice(line);
+                self.shot_serial = self.edit_serial;
+                self.previous_screenshot = self.preview_screenshot.take();
+                self.preview_screenshot = Some(shot);
+            }
+            Err(error) => self
+                .transcript
+                .push_error(format!("preview shot failed: {error}")),
+        }
+    }
+
+    /// Attach the last screenshot as an image chip, only on explicit request.
+    ///
+    /// Whether the endpoint accepts images is not known here, so the notice
+    /// says the endpoint decides instead of claiming the model will see it.
+    fn attach_screenshot(&mut self) {
+        let Some(shot) = self.preview_screenshot.clone() else {
+            self.transcript
+                .push_notice("no screenshot yet; run /preview shot <url> first");
+            return;
+        };
+        let stale = self.edit_serial != self.shot_serial;
+        match Image::from_bytes(format!("preview-{}.png", shot.capture_id), shot.png) {
+            Ok(image) => {
+                self.attach(image);
+                let mut line = format!(
+                    "attached the {}x{} preview image; the endpoint decides whether it accepts images",
+                    shot.width, shot.height
+                );
+                if stale {
+                    line.push_str(" · stale: the working tree changed since the shot was taken");
+                }
+                self.transcript.push_notice(line);
+            }
+            Err(error) => self
+                .transcript
+                .push_notice(format!("preview image could not be attached: {error}")),
+        }
+    }
+
+    /// Compare the newest two shots, reporting only what the files show.
+    fn compare_screenshots(&mut self) {
+        let (Some(before), Some(after)) = (&self.previous_screenshot, &self.preview_screenshot)
+        else {
+            self.transcript.push_notice(
+                "need two screenshots: /preview shot <url> twice, then /preview compare",
+            );
+            return;
+        };
+        let comparison = niki_preview::compare(&before.png, &after.png);
+        self.transcript
+            .push_notice(format!("preview compare: {}", comparison.detail));
+    }
+
     /// Print the report `/context` asked for and remember it.
     /// Print the `/context-doctor` split and return to idle.
     pub fn show_audit(&mut self, audit: niki_agent::ContextAudit) {
@@ -2569,27 +5228,28 @@ impl App {
     ///
     /// The list leaves archived sessions out, but a full id still opens one,
     /// because the person named it rather than picking it from the list.
-    fn resume(&mut self, target: Option<&str>) {
+    fn resume(&mut self, target: Option<&str>) -> Option<Command> {
         if self.refuse_while_busy("/resume") {
-            return;
+            return None;
         }
+        self.remember_workspace();
         self.stash_draft();
         let Some(store) = &self.sessions else {
             self.transcript
                 .push_notice("no sessions are saved in this build");
-            return;
+            return None;
         };
         let summaries = match store.list_active() {
             Ok(summaries) => summaries,
             Err(error) => {
                 self.transcript
                     .push_notice(format!("could not list the sessions: {error}"));
-                return;
+                return None;
             }
         };
         let Some(target) = target else {
             self.list_sessions(&summaries);
-            return;
+            return None;
         };
         let chosen = if let Ok(index) = target.parse::<usize>() {
             index
@@ -2607,7 +5267,7 @@ impl App {
                 Err(error) => {
                     self.transcript
                         .push_notice(format!("could not look up the session: {error}"));
-                    return;
+                    return None;
                 }
             }
         };
@@ -2615,10 +5275,14 @@ impl App {
             self.transcript.push_notice(format!(
                 "there is no saved session {target}; /resume lists them"
             ));
-            return;
+            return None;
         };
+        let media = store.media_dir();
         match store.load(&id) {
             Ok(messages) => {
+                let returning = id.as_str().to_owned();
+                let (history, report) =
+                    niki_agent::history::from_stored(&messages, media.as_deref());
                 self.transcript.clear();
                 for message in &messages {
                     self.replay(&message.role, &message.content, &message.images);
@@ -2629,29 +5293,54 @@ impl App {
                     id.as_str(),
                     plural(count, "message")
                 ));
+                if report.missing_images > 0 {
+                    self.transcript.push_notice(format!(
+                        "{} attached image(s) are no longer on disk; the model will not see them",
+                        report.missing_images
+                    ));
+                }
                 self.session = Some(id);
+                self.turn_edits.clear();
+                self.checks.clear();
+                self.next_check_id = 0;
+                self.edit_serial = 0;
+                self.pending_check = None;
+                self.workspace.check_selected = 0;
+                self.workspace.checks_scroll = 0;
+                self.workspace.process_selected = 0;
+                self.workspace.processes_scroll = 0;
+                self.changes = None;
+                self.workspace.expanded = None;
+                self.workspace.anchor = None;
+                self.workspace.inspector = Inspector::Row;
                 self.saved_turn = count > 0;
                 self.turn_start = None;
                 self.scroll.reset();
                 self.status.turn = TurnState::Idle;
                 self.restore_draft();
+                self.warn_unfinished();
+                self.restore_workspace(&returning);
+                self.resume_notice(&returning);
+                Some(Command::LoadHistory(history))
             }
-            Err(error) => self
-                .transcript
-                .push_notice(format!("could not resume {target}: {error}")),
+            Err(error) => {
+                self.transcript
+                    .push_notice(format!("could not resume {target}: {error}"));
+                None
+            }
         }
     }
 
     /// `/fork [id]`: copy a saved session — this one by default — and open the
     /// copy, so an experiment never writes over the conversation it came from.
-    fn fork_session(&mut self, target: Option<&str>) {
+    fn fork_session(&mut self, target: Option<&str>) -> Option<Command> {
         if self.refuse_while_busy("/fork") {
-            return;
+            return None;
         }
         if self.sessions.is_none() {
             self.transcript
                 .push_notice("no sessions are saved in this build");
-            return;
+            return None;
         }
         let source = match target {
             Some(target) => match self.named_session(target) {
@@ -2660,12 +5349,12 @@ impl App {
                     self.transcript.push_notice(format!(
                         "there is no saved session {target}; /resume lists them"
                     ));
-                    return;
+                    return None;
                 }
                 Err(error) => {
                     self.transcript
                         .push_notice(format!("could not look up the session: {error}"));
-                    return;
+                    return None;
                 }
             },
             None => match &self.session {
@@ -2674,7 +5363,7 @@ impl App {
                     self.transcript.push_notice(
                         "this session has not been saved yet; /fork <id> copies a saved one",
                     );
-                    return;
+                    return None;
                 }
             },
         };
@@ -2685,16 +5374,19 @@ impl App {
             .fork(&source);
         match forked {
             Ok(forked) => {
-                self.resume(Some(forked.as_str()));
+                let command = self.resume(Some(forked.as_str()));
                 self.transcript.push_notice(format!(
                     "forked {} from {}",
                     forked.as_str(),
                     source.as_str()
                 ));
+                command
             }
-            Err(error) => self
-                .transcript
-                .push_notice(format!("could not fork {}: {error}", source.as_str())),
+            Err(error) => {
+                self.transcript
+                    .push_notice(format!("could not fork {}: {error}", source.as_str()));
+                None
+            }
         }
     }
 
@@ -2768,6 +5460,13 @@ impl App {
             Ok(()) => {
                 self.transcript
                     .push_notice(format!("archived {}", id.as_str()));
+                if self.workspace.open {
+                    self.workspace.rail = self.rail_entries();
+                    self.workspace.rail_selected = self
+                        .workspace
+                        .rail_selected
+                        .min(self.workspace.rail.len().saturating_sub(1));
+                }
                 None
             }
             Err(error) => {
@@ -2834,12 +5533,12 @@ impl App {
 
     /// `/diff`: the working tree's staged, unstaged and untracked changes.
     ///
-    /// One row per file under its section heading, then what the cap kept back
-    /// and the section summary. A clean tree is one row.
+    /// Collection runs on its own thread, so the command answers while a turn
+    /// is running and a slow repository never blocks the composer. The rows
+    /// are appended when the collection arrives: the event loop calls
+    /// [`App::poll_diff`] each frame, and a host with no frame loop waits with
+    /// [`App::wait_for_diff`].
     fn show_diff(&mut self, argument: Option<&str>) {
-        if self.refuse_while_busy("/diff") {
-            return;
-        }
         let sections = match argument {
             Some(argument) => match DiffSection::from_argument(argument) {
                 Some(section) => vec![section],
@@ -2852,16 +5551,113 @@ impl App {
             },
             None => DiffSection::ALL.to_vec(),
         };
+        self.collect(change::Request::WorkingTree {
+            root: PathBuf::from(&self.status.cwd),
+            sections,
+            theme: diff_theme(self.palette),
+            edits: self.turn_edits.clone(),
+        });
+    }
+
+    /// Collect the change view one scope shows.
+    ///
+    /// The workspace inspector calls this for its scope switch and for its
+    /// refresh; a classic screen still reports what arrived as a one-line
+    /// notice.
+    pub fn inspect(&mut self, scope: Scope) {
         let root = PathBuf::from(&self.status.cwd);
-        let theme = diff_theme(self.palette);
-        let views = match diff_source::collect(&root, &sections, diff_source::RENDER_WIDTH, &theme)
-        {
-            Ok(views) => views,
-            Err(error) => {
-                self.transcript.push_notice(error.to_string());
-                return;
-            }
+        let edits = self.turn_edits.clone();
+        let request = match scope {
+            Scope::ThisTurn => change::Request::ThisTurn { root, edits },
+            Scope::WorkingTree => change::Request::WorkingTree {
+                root,
+                sections: DiffSection::ALL.to_vec(),
+                theme: diff_theme(self.palette),
+                edits,
+            },
+            Scope::AllFiles => change::Request::AllFiles {
+                root,
+                expand: self.workspace.expanded.clone(),
+                theme: diff_theme(self.palette),
+                edits,
+            },
         };
+        self.collect(request);
+    }
+
+    /// Start one collection, replacing the one already in flight.
+    fn collect(&mut self, request: change::Request) {
+        self.diff_generation += 1;
+        self.diff_job = Some(change::spawn(self.diff_generation, request));
+    }
+
+    /// Whether a collection is in flight.
+    #[must_use]
+    pub fn diff_pending(&self) -> bool {
+        self.diff_job.is_some()
+    }
+
+    /// Apply a finished collection without blocking. Returns whether one was
+    /// applied, so the event loop knows to redraw.
+    pub fn poll_diff(&mut self) -> bool {
+        let generation = self.diff_generation;
+        let Some(outcome) = self.diff_job.as_ref().and_then(change::Job::try_recv) else {
+            return false;
+        };
+        self.diff_job = None;
+        if outcome.generation != generation {
+            return false;
+        }
+        self.apply_collection(outcome)
+    }
+
+    /// Wait at most `timeout` for the collection in flight.
+    ///
+    /// A host with no frame loop uses this; the terminal loop polls instead, so
+    /// a key press never waits for git.
+    pub fn wait_for_diff(&mut self, timeout: Duration) -> bool {
+        let Some(job) = self.diff_job.take() else {
+            return false;
+        };
+        match job.recv_timeout(timeout) {
+            Some(outcome) => {
+                if outcome.generation != self.diff_generation {
+                    return false;
+                }
+                self.apply_collection(outcome)
+            }
+            None => {
+                self.diff_job = Some(job);
+                false
+            }
+        }
+    }
+
+    /// The last collected change view, when there is one.
+    #[must_use]
+    pub fn changes(&self) -> Option<&ChangeSet> {
+        self.changes.as_ref()
+    }
+
+    fn apply_collection(&mut self, outcome: change::Outcome) -> bool {
+        let summary = describe_changes(&outcome.changes);
+        self.changes = Some(outcome.changes);
+        if let Some(changes) = self.changes.as_ref() {
+            self.workspace.refresh_changes(changes);
+        }
+        match outcome.views {
+            Some(views) => self.push_diff_rows(views),
+            None => match outcome.error {
+                Some(error) => self.transcript.push_notice(error),
+                None => self.transcript.push_notice(summary),
+            },
+        }
+        true
+    }
+
+    /// Append the rows `/diff` paints: one per file under its section heading,
+    /// then what the cap kept back and the section summary.
+    fn push_diff_rows(&mut self, views: Vec<diff_source::SectionView>) {
         if views.iter().all(|view| view.files.is_empty()) {
             self.transcript.push_notice("no changes");
             return;
@@ -2908,9 +5704,10 @@ impl App {
     /// Every line is a number the loop produced; nothing is estimated.
     fn show_diagnostics(&mut self) {
         let average = self.frames.average().as_secs_f64() * 1_000.0;
+        let p95 = self.frames.percentile(0.95).as_secs_f64() * 1_000.0;
         let last = self.frames.last().as_secs_f64() * 1_000.0;
         let mut lines = format!(
-            "diagnostics\n  frame: {average:.2} ms average over {} drawn, {last:.2} ms last\n  events folded into the last frame: {}",
+            "diagnostics\n  frame: {average:.2} ms average over {} drawn, {p95:.2} ms p95, {last:.2} ms last\n  events folded into the last frame: {}",
             self.frames.frames(),
             self.frames.events(),
         );
@@ -2988,10 +5785,28 @@ impl App {
     /// rules live only in memory and must not outlive the session they were
     /// given in. The configured shell allow-list is untouched.
     fn new_session(&mut self) {
+        self.remember_workspace();
         self.stash_draft();
         self.session = None;
+        self.turn_edits.clear();
+        self.checks.clear();
+        self.next_check_id = 0;
+        self.edit_serial = 0;
+        self.pending_check = None;
+        self.workspace.check_selected = 0;
+        self.workspace.checks_scroll = 0;
+        self.workspace.process_selected = 0;
+        self.workspace.processes_scroll = 0;
+        self.changes = None;
+        self.workspace.expanded = None;
+        self.workspace.anchor = None;
+        self.workspace.inspector = Inspector::Row;
         self.saved_turn = false;
         self.session_allow = ProgramAllow::default();
+        self.preview_capture = None;
+        self.preview_screenshot = None;
+        self.previous_screenshot = None;
+        self.shot_serial = 0;
         let created = self
             .sessions
             .as_ref()
@@ -3004,6 +5819,10 @@ impl App {
             None => {}
         }
         self.restore_draft();
+        if self.workspace.open {
+            self.workspace.rail = self.rail_entries();
+            self.workspace.rail_selected = 0;
+        }
     }
 
     /// Print the background processes the turns started, one row each.
@@ -3261,6 +6080,69 @@ fn human_bytes(bytes: usize) -> String {
     }
 }
 
+fn describe_changes(changes: &ChangeSet) -> String {
+    if changes.entries.is_empty() {
+        return format!("no changes in the {}", changes.scope.label());
+    }
+    let files = changes.entries.len();
+    if changes.scope == Scope::AllFiles {
+        return format!("{}: {}", changes.scope.label(), plural(files, "file"));
+    }
+    let hunks = changes.hunk_count();
+    format!(
+        "{}: {} and {}",
+        changes.scope.label(),
+        plural(files, "file"),
+        plural(hunks, "hunk")
+    )
+}
+
+/// The draft text `/preview attach` inserts: what the capture found, in a
+/// bounded form. Page text is untrusted data and is deliberately not copied;
+/// the names and the route are what a correction can point at.
+fn preview_outline(capture: &niki_preview::Capture) -> String {
+    let mut text = format!("Page {} — {}\n", capture.title, capture.url);
+    if !capture.headings.is_empty() {
+        text.push_str("Headings: ");
+        text.push_str(&capture.headings.join("; "));
+        text.push('\n');
+    }
+    for control in capture.controls.iter().take(20) {
+        text.push_str(&format!("- {} {:?}\n", control.role, control.name));
+    }
+    if !capture.console_errors.is_empty() {
+        text.push_str(&format!(
+            "Console errors: {}\n",
+            capture.console_errors.len()
+        ));
+    }
+    text
+}
+
+/// Split `/preview shot` arguments into a URL and an optional selector.
+fn split_shot(rest: &str) -> (&str, Option<&str>) {
+    match rest.split_once(" --selector ") {
+        Some((url, selector)) => {
+            let selector = selector.trim();
+            (url.trim(), (!selector.is_empty()).then_some(selector))
+        }
+        None => (rest.trim(), None),
+    }
+}
+
+fn describe_preview_area(area: &niki_preview::Area) -> String {
+    match area {
+        niki_preview::Area::Viewport => "viewport".to_owned(),
+        niki_preview::Area::Region {
+            x,
+            y,
+            width,
+            height,
+        } => format!("region {x},{y} {width}x{height}"),
+        niki_preview::Area::Selector { selector } => format!("selector {selector:?}"),
+    }
+}
+
 fn plural(count: usize, noun: &str) -> String {
     if count == 1 {
         format!("{count} {noun}")
@@ -3319,12 +6201,109 @@ fn diff_theme(palette: &Palette) -> DiffTheme {
     )
 }
 
+/// Whether two roots name the same directory.
+///
+/// The worker is started once with one root, so a session under a different
+/// root cannot be resumed in this process; the rail says so instead of
+/// pretending it switched.
+/// A shelf name from the draft's first line, short enough for one row.
+fn draft_name(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("untitled draft");
+    let mut name: String = line.chars().take(40).collect();
+    if line.chars().count() > 40 {
+        name.push('…');
+    }
+    name
+}
+
+/// What an action is called when it is offered beside the evidence it acts on.
+///
+/// The key stays the action's `[keys]` name so ordinary vocabulary finds it;
+/// only the label carries the context, because "attach evidence" says less than
+/// "put this row in the draft" when the row is already under the cursor.
+fn context_label(inspector: Inspector, action: Action) -> &'static str {
+    match (inspector, action) {
+        (Inspector::Row, Action::AttachEvidence) => "put this row in the draft",
+        (Inspector::Changes, Action::AttachEvidence) => "ask about these lines",
+        (Inspector::Checks, Action::AttachEvidence) => "use this output in prompt",
+        (Inspector::Row, Action::Pin) => "pin this row",
+        (Inspector::Changes, Action::Pin) => "pin this hunk",
+        (Inspector::Row, Action::Back) => "back to the conversation",
+        (Inspector::Checks, Action::Back) | (Inspector::Processes, Action::Back) => {
+            "back to the conversation"
+        }
+        _ => action.as_str(),
+    }
+}
+
+fn same_root(left: &str, right: &str) -> bool {
+    let canon = |path: &str| {
+        Path::new(path)
+            .canonicalize()
+            .unwrap_or_else(|_| PathBuf::from(path))
+    };
+    canon(left) == canon(right)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::change::{ChangeEntry, ChangeHunk, Owner};
     use niki_tools::{AskOption, AskRequest};
     use niki_tui::Keymap;
     use std::collections::BTreeMap;
+
+    fn change_hunk(new_start: u32, text: &str) -> niki_render::Hunk {
+        niki_render::Hunk {
+            old_start: new_start,
+            new_start,
+            lines: vec![niki_render::DiffLine {
+                kind: niki_render::DiffKind::Add,
+                old_no: None,
+                new_no: Some(new_start),
+                text: text.to_owned(),
+            }],
+        }
+    }
+
+    fn change_view(files: &[(&str, Vec<niki_render::Hunk>)]) -> ChangeSet {
+        ChangeSet {
+            scope: Scope::ThisTurn,
+            entries: files
+                .iter()
+                .map(|(path, hunks)| ChangeEntry {
+                    path: (*path).to_owned(),
+                    owner: Owner::Agent,
+                    note: None,
+                    hunks: hunks
+                        .iter()
+                        .cloned()
+                        .map(|hunk| ChangeHunk {
+                            hunk,
+                            owner: Owner::Agent,
+                        })
+                        .collect(),
+                    fingerprint: "f".to_owned(),
+                    additions: 1,
+                    deletions: 0,
+                })
+                .collect(),
+            withheld: None,
+        }
+    }
+
+    fn collected(app: &mut App, changes: ChangeSet) {
+        app.apply_collection(change::Outcome {
+            generation: 0,
+            views: None,
+            changes,
+            error: None,
+        });
+    }
 
     fn app() -> App {
         App::new(SessionInfo {
@@ -3332,6 +6311,399 @@ mod tests {
             mode: Mode::Manual,
             cwd: PathBuf::from("/work"),
         })
+    }
+
+    #[test]
+    fn park_keeps_the_composer_and_recall_restores_it() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        type_text(&mut app, "keep this\nand this");
+        app.slash("/park shorter error");
+
+        let drafts = app
+            .sessions
+            .as_ref()
+            .expect("store")
+            .drafts(&root)
+            .expect("drafts");
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].name, "shorter error");
+        assert_eq!(drafts[0].text, "keep this\nand this");
+        assert_eq!(drafts[0].cursor, 18, "the caret is where it was parked");
+
+        app.composer.clear();
+        app.slash("/drafts");
+        assert!(matches!(app.modal, Some(Modal::Drafts(_))));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.composer.text(), "keep this\nand this");
+        assert_eq!(app.composer.cursor(), 18);
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn a_recipe_saves_the_draft_and_the_last_check() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        app.checks.push(CheckRecord::from_error(
+            1,
+            "call-1".to_owned(),
+            "cargo test --workspace".to_owned(),
+            root.clone(),
+            "boom",
+            0,
+        ));
+        let draft = "shorten this failure\nfor a first-time contributor";
+        type_text(&mut app, draft);
+
+        app.slash("/recipe save shorter error");
+
+        assert_eq!(app.composer.text(), draft, "saving keeps the draft");
+        let saved = app
+            .sessions
+            .as_ref()
+            .expect("store")
+            .recipe(&root, "shorter error")
+            .expect("read")
+            .expect("a saved exercise");
+        assert_eq!(saved.instruction, draft);
+        assert_eq!(saved.command.as_deref(), Some("cargo test --workspace"));
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("saved `shorter error`"), "{}", last.text);
+        assert!(
+            last.text.contains("cargo test --workspace"),
+            "{}",
+            last.text
+        );
+    }
+
+    #[test]
+    fn bare_recipe_saves_the_draft_under_its_first_line() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        type_text(
+            &mut app,
+            "lead with the recovery command\nand keep the exit code",
+        );
+
+        app.slash("/recipe");
+
+        assert_eq!(
+            app.composer.text(),
+            "lead with the recovery command\nand keep the exit code",
+            "the palette path keeps the draft"
+        );
+        let saved = app
+            .sessions
+            .as_ref()
+            .expect("store")
+            .recipe(&root, "lead with the recovery command")
+            .expect("read")
+            .expect("a saved exercise");
+        assert_eq!(
+            saved.instruction,
+            "lead with the recovery command\nand keep the exit code"
+        );
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(
+            last.text.contains("saved `lead with the recovery command`"),
+            "{}",
+            last.text
+        );
+    }
+
+    #[test]
+    fn a_save_without_a_check_says_there_is_no_verification_command() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        type_text(&mut app, "explain the failing step first");
+
+        app.slash("/recipe save order-the-error");
+
+        let saved = app
+            .sessions
+            .as_ref()
+            .expect("store")
+            .recipe(&root, "order-the-error")
+            .expect("read")
+            .expect("a saved exercise");
+        assert!(saved.command.is_none());
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(
+            last.text.contains("no verification command"),
+            "{}",
+            last.text
+        );
+    }
+
+    #[test]
+    fn recalling_a_recipe_fills_an_empty_composer_and_refuses_to_replace_a_draft() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        app.checks.push(CheckRecord::from_error(
+            1,
+            "call-1".to_owned(),
+            "cargo test --workspace".to_owned(),
+            root.clone(),
+            "boom",
+            0,
+        ));
+        type_text(&mut app, "shorten this failure");
+        app.slash("/recipe save shorter error");
+        app.composer.clear();
+
+        app.slash("/recipe shorter error");
+
+        assert_eq!(app.composer.text(), "shorten this failure");
+        let rows = app.transcript.rows();
+        let tail: Vec<&str> = rows
+            .iter()
+            .rev()
+            .take(2)
+            .map(|row| row.text.as_str())
+            .collect();
+        assert!(
+            tail.iter()
+                .any(|text| text.contains("cargo test --workspace")
+                    && text.contains("nothing runs until you send it")),
+            "{tail:?}"
+        );
+
+        app.composer.clear();
+        type_text(&mut app, "keep me");
+        app.slash("/recipe shorter error");
+        assert_eq!(app.composer.text(), "keep me", "the draft is not replaced");
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("park or clear it"), "{}", last.text);
+    }
+
+    #[test]
+    fn recipes_list_for_their_workspace_survive_a_restart_and_delete() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        type_text(&mut app, "shorten this failure");
+        app.slash("/recipe save shorter error");
+        app.composer.clear();
+
+        app.slash("/recipe");
+        let rows = app.transcript.rows();
+        let listed: Vec<&str> = rows
+            .iter()
+            .rev()
+            .take(3)
+            .map(|row| row.text.as_str())
+            .collect();
+        assert!(
+            listed.iter().any(|text| text.contains("shorter error")),
+            "{listed:?}"
+        );
+
+        let mut next = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        next.attach_sessions(store(&temp));
+        next.slash("/recipe");
+        assert!(
+            next.transcript
+                .rows()
+                .iter()
+                .any(|row| row.text.contains("shorter error")),
+            "a restart still lists the saved exercise"
+        );
+
+        let other = temp.path().join("elsewhere");
+        std::fs::create_dir_all(&other).expect("dir");
+        assert!(
+            app.sessions
+                .as_ref()
+                .expect("store")
+                .recipes(&other)
+                .expect("recipes")
+                .is_empty(),
+            "another workspace sees none of them"
+        );
+
+        app.slash("/recipe delete shorter error");
+        assert!(
+            app.sessions
+                .as_ref()
+                .expect("store")
+                .recipes(&root)
+                .expect("recipes")
+                .is_empty()
+        );
+        app.slash("/recipe delete shorter error");
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("no exercise named"), "{}", last.text);
+    }
+
+    #[test]
+    fn parking_the_same_name_replaces_the_old_row_and_d_removes_it() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        type_text(&mut app, "one");
+        app.slash("/park idea");
+        app.composer.clear();
+        type_text(&mut app, "two");
+        app.slash("/park idea");
+        let drafts = app
+            .sessions
+            .as_ref()
+            .expect("store")
+            .drafts(&root)
+            .expect("drafts");
+        assert_eq!(drafts.len(), 1, "the name is the key");
+        assert_eq!(drafts[0].text, "two");
+
+        app.slash("/drafts");
+        press(&mut app, KeyCode::Delete);
+        assert!(
+            app.sessions
+                .as_ref()
+                .expect("store")
+                .drafts(&root)
+                .expect("drafts")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn ctrl_r_in_the_shelf_renames_the_parked_draft() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        type_text(&mut app, "one");
+        app.slash("/park idea");
+        app.slash("/drafts");
+        press_ctrl(&mut app, 'r');
+        for _ in 0.."idea".len() {
+            press(&mut app, KeyCode::Backspace);
+        }
+        type_text(&mut app, "short");
+        press(&mut app, KeyCode::Enter);
+        let drafts = app
+            .sessions
+            .as_ref()
+            .expect("store")
+            .drafts(&root)
+            .expect("drafts");
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].name, "short");
+        assert_eq!(drafts[0].text, "one");
+    }
+
+    #[test]
+    fn parking_an_empty_composer_writes_nothing() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        app.slash("/park nothing");
+        assert!(
+            app.sessions
+                .as_ref()
+                .expect("store")
+                .drafts(&root)
+                .expect("drafts")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn review_previews_then_writes_without_overwriting_or_leaking_a_secret() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        collected(
+            &mut app,
+            change_view(&[(
+                "src/app.rs",
+                vec![change_hunk(3, "token=ghp_abcdefghijklmnopqrst")],
+            )]),
+        );
+        app.pending = Some(ApprovalRequest::command("cargo test", Mode::Manual));
+
+        app.slash("/review");
+        let preview = app
+            .transcript
+            .rows()
+            .last()
+            .map(|row| row.text.clone())
+            .expect("a notice");
+        assert!(preview.contains("## Selected change"), "{preview}");
+        assert!(!preview.contains("ghp_abcdefghijklmnopqrst"), "{preview}");
+        assert!(!root.join("niki-review").exists(), "preview wrote a file");
+
+        app.slash("/review review.md");
+        let written = root.join("review.md");
+        let text = std::fs::read_to_string(&written).expect("written summary");
+        assert!(text.contains("approval pending: `cargo test`"), "{text}");
+        assert!(text.contains("src/app.rs"), "{text}");
+        assert!(!text.contains("ghp_abcdefghijklmnopqrst"), "{text}");
+        assert!(text.contains("## Checks"), "{text}");
+
+        app.slash("/review review.md");
+        assert!(
+            root.join("review-2.md").exists(),
+            "a second write must not replace the first"
+        );
     }
 
     fn store(temp: &tempfile::TempDir) -> SessionStore {
@@ -3350,6 +6722,13 @@ mod tests {
 
     fn press(app: &mut App, code: KeyCode) -> Option<Command> {
         app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn press_ctrl(app: &mut App, character: char) -> Option<Command> {
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char(character),
+            KeyModifiers::CONTROL,
+        ))
     }
 
     fn stroke(app: &mut App, code: KeyCode) {
@@ -3737,6 +7116,57 @@ mod tests {
     }
 
     #[test]
+    fn the_tour_prints_the_workspace_keys() {
+        let mut app = app();
+        type_text(&mut app, "/tour");
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        let text: String = app
+            .transcript
+            .rows()
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for expected in [
+            "F5",
+            "F4",
+            "F8",
+            "Alt+Enter",
+            "Ctrl+X",
+            "/receipt",
+            "/recipe",
+        ] {
+            assert!(
+                text.contains(expected),
+                "tour is missing {expected}: {text}"
+            );
+        }
+        assert!(app.composer.is_empty());
+    }
+
+    #[test]
+    fn whats_new_names_the_review_surface() {
+        let mut app = app();
+        type_text(&mut app, "/whats-new");
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        let text: String = app
+            .transcript
+            .rows()
+            .iter()
+            .map(|row| row.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("/review"), "{text}");
+        assert!(text.contains("/park"), "{text}");
+        assert!(text.contains("/drafts"), "{text}");
+        assert!(text.contains("/receipt"), "{text}");
+        assert!(text.contains("/recipe"), "{text}");
+        assert!(text.contains("/resume"), "{text}");
+        assert!(text.contains("Unreleased"), "{text}");
+        assert!(app.composer.is_empty());
+    }
+
+    #[test]
     fn backtab_cycles_the_approval_mode() {
         let mut app = app();
         assert_eq!(
@@ -3821,6 +7251,7 @@ mod tests {
             name: "shell".to_owned(),
             output: "Cargo.toml\nsrc".to_owned(),
             is_error: false,
+            execution: None,
         });
         app.apply(AgentEvent::Text("Two entries.".to_owned()));
 
@@ -4515,7 +7946,13 @@ mod tests {
     fn the_hints_drop_whole_keys_to_fit_the_width() {
         let mut app = app();
         let wide = app.hints(120);
-        for hint in ["/ commands", "? keys", "ctrl+t transcript", "ctrl+d quit"] {
+        for hint in [
+            "/ commands",
+            "f1 keys",
+            "f5 workspace",
+            "ctrl+t transcript",
+            "ctrl+d quit",
+        ] {
             assert!(wide.contains(hint), "{hint}: {wide}");
         }
         let narrow = app.hints(12);
@@ -4529,6 +7966,504 @@ mod tests {
 
         app.set_glyphs(GlyphMode::Ascii);
         assert!(app.hints(120).is_ascii());
+    }
+
+    #[test]
+    fn the_workspace_command_opens_the_layout_and_lists_the_saved_sessions() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = store(&temp);
+        store.create("/work/one").expect("session");
+        store.create("/work/two").expect("session");
+        let mut app = app();
+        app.attach_sessions(store);
+
+        type_text(&mut app, "/workspace");
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        assert!(app.workspace_open());
+        let rail = &app.workspace().rail;
+        assert!(
+            rail.iter().any(|entry| entry.cwd == "/work/one")
+                && rail.iter().any(|entry| entry.cwd == "/work/two"),
+            "{rail:?}"
+        );
+
+        type_text(&mut app, "/workspace");
+        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        assert!(!app.workspace_open(), "the command toggles the layout");
+    }
+
+    #[test]
+    fn opening_the_workspace_keeps_the_draft_and_the_stream_keeps_the_focus() {
+        let mut app = app();
+        app.transcript.push_user("fix the test".to_owned());
+        app.apply(AgentEvent::Text("the test now passes".to_owned()));
+        type_text(&mut app, "keep this");
+        stroke(&mut app, KeyCode::F(5));
+        assert!(app.workspace_open());
+        assert_eq!(app.composer.text(), "keep this");
+        assert_eq!(app.workspace().selected, Some(1));
+
+        stroke(&mut app, KeyCode::F(7));
+        assert_eq!(app.workspace().focus, Pane::Inspector);
+        app.apply(AgentEvent::Text(" and one more line".to_owned()));
+        assert_eq!(
+            app.workspace().focus,
+            Pane::Inspector,
+            "new output does not pull focus away from the inspector"
+        );
+        assert_eq!(app.workspace().selected, Some(1), "the row stays selected");
+
+        stroke(&mut app, KeyCode::F(5));
+        assert!(!app.workspace_open());
+        assert_eq!(app.composer.text(), "keep this", "closing keeps the draft");
+    }
+
+    #[test]
+    fn the_inspection_chords_pin_and_attach_the_selected_row() {
+        let mut app = app();
+        app.transcript.push_user("fix the test".to_owned());
+        app.apply(AgentEvent::Text("the test now passes".to_owned()));
+        stroke(&mut app, KeyCode::F(5));
+
+        stroke(&mut app, KeyCode::F(8));
+        assert!(app.workspace().inspector_open);
+        assert_eq!(app.workspace().pinned, Some(1));
+        assert_eq!(app.workspace().focus, Pane::Inspector);
+
+        stroke(&mut app, KeyCode::F(9));
+        assert!(
+            app.composer.text().starts_with("[row 1 · answer]"),
+            "{}",
+            app.composer.text()
+        );
+        assert!(app.composer.text().contains("the test now passes"));
+    }
+
+    fn context_entries(app: &App) -> Vec<PaletteEntry> {
+        let Some(Modal::Palette(palette)) = app.modal.as_ref() else {
+            panic!("the context sheet is open");
+        };
+        palette
+            .matches()
+            .into_iter()
+            .map(|(entry, _)| entry.clone())
+            .collect()
+    }
+
+    #[test]
+    fn enter_on_the_inspector_offers_the_actions_for_the_selected_row() {
+        let mut app = app();
+        app.transcript.push_user("fix the test".to_owned());
+        app.apply(AgentEvent::Text("the test now passes".to_owned()));
+        stroke(&mut app, KeyCode::F(5));
+        stroke(&mut app, KeyCode::F(7));
+        assert_eq!(app.workspace().focus, Pane::Inspector);
+        assert!(
+            app.hints(160).contains("enter actions"),
+            "the footer names the sheet: {}",
+            app.hints(160)
+        );
+
+        stroke(&mut app, KeyCode::Enter);
+        let entries = context_entries(&app);
+        let attach = entries
+            .iter()
+            .find(|entry| entry.key == "attach")
+            .expect("the attach action");
+        assert_eq!(attach.label, "put this row in the draft");
+        assert_eq!(attach.chord.as_deref(), Some("f9"));
+        assert!(attach.disabled.is_none());
+        let pin = entries
+            .iter()
+            .find(|entry| entry.key == "pin")
+            .expect("the pin action");
+        assert_eq!(pin.label, "pin this row");
+        assert_eq!(pin.chord.as_deref(), Some("f8"));
+        assert!(
+            entries.iter().all(|entry| entry.key != "workspace"),
+            "the sheet holds the actions for the row, not the whole registry"
+        );
+        assert_eq!(app.composer.text(), "", "opening writes nothing");
+
+        stroke(&mut app, KeyCode::Esc);
+        assert!(app.modal.is_none(), "escape closes the sheet");
+        assert_eq!(app.composer.text(), "", "closing leaves the draft alone");
+        assert_eq!(
+            app.workspace().selected,
+            Some(1),
+            "and the cursor stays put"
+        );
+    }
+
+    #[test]
+    fn choosing_attach_in_the_context_sheet_writes_the_same_reference_as_f9() {
+        let mut app = app();
+        app.transcript.push_user("fix the test".to_owned());
+        app.apply(AgentEvent::Text("the test now passes".to_owned()));
+        stroke(&mut app, KeyCode::F(5));
+        stroke(&mut app, KeyCode::F(7));
+
+        stroke(&mut app, KeyCode::Enter);
+        stroke(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none(), "choosing a row closes the sheet");
+        assert!(
+            app.composer.text().starts_with("[row 1 · answer]"),
+            "{}",
+            app.composer.text()
+        );
+        assert!(app.composer.text().contains("the test now passes"));
+    }
+
+    #[test]
+    fn the_checks_sheet_explains_an_empty_list_and_enter_does_nothing() {
+        let mut app = app();
+        stroke(&mut app, KeyCode::F(11));
+        assert_eq!(app.workspace().inspector, Inspector::Checks);
+
+        stroke(&mut app, KeyCode::Enter);
+        let entries = context_entries(&app);
+        let attach = entries
+            .iter()
+            .find(|entry| entry.key == "attach")
+            .expect("the attach action");
+        assert_eq!(attach.label, "use this output in prompt");
+        assert_eq!(
+            attach.disabled.as_deref(),
+            Some("no checks recorded yet"),
+            "an empty list is a reason, not a silent no-op"
+        );
+
+        stroke(&mut app, KeyCode::Enter);
+        assert!(
+            app.modal.is_some(),
+            "enter on a disabled row leaves the sheet open"
+        );
+        assert_eq!(app.composer.text(), "");
+    }
+
+    #[test]
+    fn the_change_sheet_speaks_about_hunks_and_offers_the_scope_switch() {
+        let mut app = app();
+        stroke(&mut app, KeyCode::F(4));
+        let _ = app.wait_for_diff(Duration::from_secs(5));
+        stroke(&mut app, KeyCode::Enter);
+
+        let entries = context_entries(&app);
+        let attach = entries
+            .iter()
+            .find(|entry| entry.key == "attach")
+            .expect("the attach action");
+        assert_eq!(attach.label, "ask about these lines");
+        let pin = entries
+            .iter()
+            .find(|entry| entry.key == "pin")
+            .expect("the pin action");
+        assert_eq!(pin.label, "pin this hunk");
+        let scope = entries
+            .iter()
+            .find(|entry| entry.key == "scope")
+            .expect("the scope action");
+        assert!(scope.disabled.is_none(), "the change view is collected");
+    }
+
+    #[test]
+    fn the_receipt_lists_the_draft_and_removes_one_reference() {
+        let mut app = app();
+        app.transcript.push_user("fix the test".to_owned());
+        app.apply(AgentEvent::Text("the test now passes".to_owned()));
+        stroke(&mut app, KeyCode::F(5));
+        stroke(&mut app, KeyCode::F(7));
+        stroke(&mut app, KeyCode::F(9));
+        assert!(app.composer.text().starts_with("[row 1"));
+
+        app.slash("/receipt");
+        let Some(Modal::Receipt(receipt)) = app.modal.as_ref() else {
+            panic!("the receipt is open");
+        };
+        assert!(
+            receipt
+                .facts()
+                .iter()
+                .any(|fact| fact.starts_with("next request")),
+            "{:?}",
+            receipt.facts()
+        );
+        assert_eq!(receipt.items().len(), 1);
+        assert!(receipt.items()[0].label.starts_with("[row 1"));
+        assert!(
+            receipt
+                .preview()
+                .iter()
+                .any(|line| line.contains("the test now passes")),
+            "the preview is the bytes the request carries"
+        );
+
+        stroke(&mut app, KeyCode::Char('d'));
+        assert!(
+            matches!(app.modal, Some(Modal::Receipt(_))),
+            "the sheet reopens on what is left"
+        );
+        assert!(app.composer.is_empty(), "the only item was the reference");
+        let Some(Modal::Receipt(receipt)) = app.modal.as_ref() else {
+            panic!("the receipt is still open");
+        };
+        assert!(receipt.items().is_empty());
+        assert!(
+            app.transcript
+                .rows()
+                .iter()
+                .any(|row| row.text.contains("removed [row 1"))
+        );
+    }
+
+    #[test]
+    fn the_receipt_removes_an_image_chip_and_its_bytes() {
+        let mut app = app();
+        let image = Image::from_bytes("shot.png", png(2, 1)).expect("a png header");
+        app.attach(image);
+        assert!(app.composer.text().contains("[image #1: shot.png]"));
+
+        app.slash("/receipt");
+        let Some(Modal::Receipt(receipt)) = app.modal.as_ref() else {
+            panic!("the receipt is open");
+        };
+        assert_eq!(receipt.items().len(), 1);
+        assert_eq!(receipt.items()[0].label, "[image #1: shot.png]");
+        assert!(receipt.items()[0].detail.contains("2×1 png"));
+
+        stroke(&mut app, KeyCode::Char('d'));
+        assert!(app.composer.is_empty());
+        assert!(app.images.is_empty(), "the bytes go with the chip");
+    }
+
+    #[test]
+    fn an_edited_reference_is_not_listed_or_removed() {
+        let mut app = app();
+        app.transcript.push_user("fix the test".to_owned());
+        app.apply(AgentEvent::Text("the test now passes".to_owned()));
+        stroke(&mut app, KeyCode::F(5));
+        stroke(&mut app, KeyCode::F(7));
+        stroke(&mut app, KeyCode::F(9));
+        let edited = app
+            .composer
+            .text()
+            .replace("the test now passes", "I changed this line");
+        app.composer.restore_draft(&edited, edited.chars().count());
+
+        app.slash("/receipt");
+        let Some(Modal::Receipt(receipt)) = app.modal.as_ref() else {
+            panic!("the receipt is open");
+        };
+        assert!(
+            receipt.items().is_empty(),
+            "an edited reference no longer matches its recorded text"
+        );
+        stroke(&mut app, KeyCode::Char('d'));
+        assert_eq!(app.composer.text(), edited, "nothing is half-deleted");
+    }
+
+    #[test]
+    fn the_focus_chord_cycles_only_the_panes_the_band_shows() {
+        let mut app = app();
+        app.transcript.push_user("a prompt".to_owned());
+        stroke(&mut app, KeyCode::F(5));
+        assert_eq!(app.workspace().focus, Pane::Conversation);
+        stroke(&mut app, KeyCode::F(6));
+        assert_eq!(app.workspace().focus, Pane::Inspector);
+        stroke(&mut app, KeyCode::F(6));
+        assert_eq!(
+            app.workspace().focus,
+            Pane::Conversation,
+            "the medium band has no rail to focus"
+        );
+    }
+
+    #[test]
+    fn the_changes_chord_opens_the_inspector_and_collects_the_turn() {
+        let mut app = app();
+        stroke(&mut app, KeyCode::F(4));
+        assert!(app.workspace_open(), "f4 opens the workspace");
+        assert_eq!(app.workspace().inspector, Inspector::Changes);
+        assert_eq!(app.workspace().focus, Pane::Inspector);
+        assert_eq!(app.workspace().scope, Scope::ThisTurn);
+        assert!(app.wait_for_diff(Duration::from_secs(5)));
+        let changes = app.changes().expect("a collected view");
+        assert!(changes.entries.is_empty(), "a fresh turn wrote nothing");
+    }
+
+    #[test]
+    fn the_change_cursor_moves_with_the_arrows_and_the_scope_chord_switches() {
+        let mut app = app();
+        stroke(&mut app, KeyCode::F(4));
+        let _ = app.wait_for_diff(Duration::from_secs(5));
+        collected(
+            &mut app,
+            change_view(&[
+                ("a.rs", vec![change_hunk(1, "one")]),
+                ("b.rs", vec![change_hunk(2, "two")]),
+            ]),
+        );
+        stroke(&mut app, KeyCode::Down);
+        assert_eq!(app.workspace().file, 1);
+        stroke(&mut app, KeyCode::Down);
+        assert_eq!(app.workspace().file, 1, "the cursor stops at the last hunk");
+        stroke(&mut app, KeyCode::Up);
+        assert_eq!(app.workspace().file, 0);
+
+        stroke(&mut app, KeyCode::PageDown);
+        assert!(app.workspace().scroll > 0, "a page moves the change view");
+        stroke(&mut app, KeyCode::PageUp);
+        assert_eq!(app.workspace().scroll, 0);
+
+        stroke(&mut app, KeyCode::F(3));
+        assert_eq!(app.workspace().scope, Scope::WorkingTree);
+        let _ = app.wait_for_diff(Duration::from_secs(5));
+        stroke(&mut app, KeyCode::F(3));
+        assert_eq!(app.workspace().scope, Scope::AllFiles);
+        let _ = app.wait_for_diff(Duration::from_secs(5));
+        stroke(&mut app, KeyCode::F(3));
+        assert_eq!(app.workspace().scope, Scope::ThisTurn);
+        let _ = app.wait_for_diff(Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_refresh_chord_expands_the_selected_all_files_entry() {
+        let mut app = app();
+        stroke(&mut app, KeyCode::F(4));
+        let _ = app.wait_for_diff(Duration::from_secs(5));
+        let mut set = change_view(&[("a.rs", Vec::new()), ("b.rs", Vec::new())]);
+        set.scope = Scope::AllFiles;
+        app.workspace.scope = Scope::AllFiles;
+        collected(&mut app, set);
+        assert_eq!(app.workspace().file, 0);
+
+        stroke(&mut app, KeyCode::Down);
+        assert_eq!(app.workspace().file, 1, "the list moves file to file");
+        stroke(&mut app, KeyCode::F(7));
+        assert_eq!(app.workspace().expanded.as_deref(), Some("b.rs"));
+        let _ = app.wait_for_diff(Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_change_chords_pin_and_attach_the_selected_hunk() {
+        let mut app = app();
+        stroke(&mut app, KeyCode::F(4));
+        let _ = app.wait_for_diff(Duration::from_secs(5));
+        collected(
+            &mut app,
+            change_view(&[("src/a.rs", vec![change_hunk(1, "changed")])]),
+        );
+
+        stroke(&mut app, KeyCode::F(8));
+        let anchor = app.workspace().anchor.clone().expect("a pinned hunk");
+        assert_eq!(anchor.range_label(), "src/a.rs:1");
+        assert_eq!(
+            app.workspace().anchor_state(app.changes().expect("a view")),
+            AnchorState::Fresh(anchor)
+        );
+
+        stroke(&mut app, KeyCode::F(9));
+        assert_eq!(
+            app.composer.text(),
+            "[src/a.rs:1  agent]\n+changed\n",
+            "the exact text the model receives"
+        );
+    }
+
+    #[test]
+    fn attaching_a_moved_hunk_names_both_ranges() {
+        let mut app = app();
+        stroke(&mut app, KeyCode::F(4));
+        let _ = app.wait_for_diff(Duration::from_secs(5));
+        collected(
+            &mut app,
+            change_view(&[("src/a.rs", vec![change_hunk(1, "changed")])]),
+        );
+        stroke(&mut app, KeyCode::F(8));
+        collected(
+            &mut app,
+            change_view(&[("src/a.rs", vec![change_hunk(40, "changed")])]),
+        );
+        stroke(&mut app, KeyCode::F(9));
+        assert!(
+            app.composer
+                .text()
+                .starts_with("[moved from src/a.rs:1 to src/a.rs:40]\n"),
+            "{}",
+            app.composer.text()
+        );
+    }
+
+    #[test]
+    fn a_stale_pin_is_refused_rather_than_silently_moved() {
+        let mut app = app();
+        stroke(&mut app, KeyCode::F(4));
+        let _ = app.wait_for_diff(Duration::from_secs(5));
+        collected(
+            &mut app,
+            change_view(&[("src/a.rs", vec![change_hunk(1, "changed")])]),
+        );
+        stroke(&mut app, KeyCode::F(8));
+        collected(
+            &mut app,
+            change_view(&[("src/a.rs", vec![change_hunk(9, "different")])]),
+        );
+        stroke(&mut app, KeyCode::F(9));
+        assert_eq!(app.composer.text(), "");
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("changed; f8 re-pins"), "{}", last.text);
+    }
+
+    #[test]
+    fn escape_gives_back_the_maximized_inspector_a_layer_at_a_time() {
+        let mut app = app();
+        app.transcript.push_user("a prompt".to_owned());
+        stroke(&mut app, KeyCode::F(5));
+        stroke(&mut app, KeyCode::F(10));
+        assert!(app.workspace().maximized);
+        assert_eq!(app.workspace().focus, Pane::Inspector);
+
+        stroke(&mut app, KeyCode::Esc);
+        assert!(!app.workspace().maximized);
+        assert_eq!(app.workspace().focus, Pane::Inspector);
+
+        stroke(&mut app, KeyCode::Esc);
+        assert!(!app.workspace().inspector_open);
+        assert_eq!(app.workspace().focus, Pane::Conversation);
+    }
+
+    #[test]
+    fn the_palette_ranks_exact_names_and_explains_a_disabled_action() {
+        let mut app = app();
+        app.transcript.push_user("a prompt".to_owned());
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL));
+        assert!(matches!(app.modal, Some(Modal::Palette(_))));
+
+        for character in "inspect".chars() {
+            let _ = app.handle_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE));
+        }
+        let entry = match &app.modal {
+            Some(Modal::Palette(palette)) => palette.selected_entry().cloned().expect("a row"),
+            _ => panic!("the palette closed"),
+        };
+        assert_eq!(entry.key, "inspect");
+        assert_eq!(entry.disabled.as_deref(), Some("workspace is closed"));
+
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(
+            matches!(app.modal, Some(Modal::Palette(_))),
+            "a disabled row keeps the palette open"
+        );
+
+        for _ in 0.."inspect".len() {
+            let _ = app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        }
+        for character in "workspace".chars() {
+            let _ = app.handle_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE));
+        }
+        let _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.modal.is_none(), "Enter runs the chosen command");
+        assert!(app.workspace_open(), "the command row opened the layout");
     }
 
     #[test]
@@ -4669,7 +8604,10 @@ mod tests {
             .expect("append");
 
         type_text(&mut app, "/fork");
-        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            Some(Command::LoadHistory(_))
+        ));
 
         let second = app.session_id().expect("session").to_owned();
         assert_ne!(first, second, "the copy is a new session");
@@ -4708,7 +8646,10 @@ mod tests {
         app.attach_sessions(store(&temp));
         let mine = app.session_id().expect("session").to_owned();
         type_text(&mut app, &format!("/fork {mine}"));
-        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            Some(Command::LoadHistory(_))
+        ));
         let opened = app.session_id().expect("session").to_owned();
         assert_ne!(opened, mine, "the copy is what opens, not the source");
     }
@@ -4971,6 +8912,138 @@ mod tests {
     }
 
     #[test]
+    fn the_rail_names_a_pending_approval_and_folding_it_keeps_the_request() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root,
+        });
+        app.attach_sessions(store(&temp));
+        app.toggle_workspace();
+        app.status.turn = TurnState::Waiting;
+        app.pending = Some(ApprovalRequest::command("cargo test", Mode::Manual));
+        app.workspace.rail = app.rail_entries();
+
+        let entry = app.workspace.rail.first().expect("the current session");
+        assert_eq!(entry.state, RailState::Waiting("cargo test".to_owned()));
+
+        app.workspace.focus = Pane::Rail;
+        app.workspace.rail_selected = 0;
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL)),
+            None
+        );
+        assert_eq!(app.workspace.rail[0].state, RailState::Hidden);
+        assert!(
+            app.pending.is_some(),
+            "dismissal must not answer the request"
+        );
+        assert!(
+            app.transcript
+                .rows()
+                .last()
+                .expect("notice")
+                .text
+                .contains("still pending"),
+            "{}",
+            app.transcript.rows().last().expect("notice").text
+        );
+
+        app.workspace.rail = app.rail_entries();
+        assert_eq!(
+            app.workspace.rail[0].state,
+            RailState::Hidden,
+            "a refresh must not bring the folded marker back"
+        );
+    }
+
+    #[test]
+    fn a_rail_row_opens_only_a_session_with_the_same_root_and_keeps_the_pin() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().canonicalize().expect("root");
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        app.attach_sessions(store(&temp));
+        let first = app.session_id().expect("session").to_owned();
+        let store = app.sessions.as_ref().expect("store");
+        let second = store.create(&root).expect("second session");
+        let elsewhere = store.create("/elsewhere").expect("other root");
+
+        let anchor = Anchor {
+            path: "src/app.rs".to_owned(),
+            fingerprint: "fingerprint".to_owned(),
+            old_start: 1,
+            new_start: 1,
+            new_end: 4,
+        };
+        app.toggle_workspace();
+        app.workspace.anchor = Some(anchor.clone());
+        app.workspace.selected = Some(0);
+        app.workspace.focus = Pane::Rail;
+
+        let at = |app: &mut App, id: &str| {
+            app.workspace.rail = app.rail_entries();
+            app.workspace
+                .rail
+                .iter()
+                .position(|entry| entry.id == id)
+                .expect("the session is in the rail")
+        };
+
+        let index = at(&mut app, second.as_str());
+        app.workspace.rail_selected = index;
+        assert!(
+            matches!(
+                app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                Some(Command::LoadHistory(_))
+            ),
+            "Enter on a same-root row resumes it"
+        );
+        assert_eq!(app.session_id(), Some(second.as_str()));
+        assert!(
+            app.workspace.anchor.is_none(),
+            "a new session starts unpinned"
+        );
+
+        let index = at(&mut app, &first);
+        app.workspace.rail_selected = index;
+        assert!(matches!(
+            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            Some(Command::LoadHistory(_))
+        ));
+        assert_eq!(app.session_id(), Some(first.as_str()));
+        assert_eq!(
+            app.workspace.anchor,
+            Some(anchor),
+            "the pin returns with its session"
+        );
+
+        let index = at(&mut app, elsewhere.as_str());
+        app.workspace.rail_selected = index;
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            None,
+            "a different root cannot be resumed in this process"
+        );
+        assert_eq!(app.session_id(), Some(first.as_str()));
+        assert!(
+            app.transcript
+                .rows()
+                .last()
+                .expect("notice")
+                .text
+                .contains("niki --root"),
+            "{}",
+            app.transcript.rows().last().expect("notice").text
+        );
+    }
+
+    #[test]
     fn resume_lists_sessions_and_rebuilds_the_selected_one() {
         let temp = tempfile::tempdir().expect("tempdir");
         let mut earlier = app();
@@ -5004,7 +9077,10 @@ mod tests {
             "a fresh launch starts its own session"
         );
         type_text(&mut next, "/resume 2");
-        assert_eq!(press(&mut next, KeyCode::Enter), None);
+        assert!(matches!(
+            press(&mut next, KeyCode::Enter),
+            Some(Command::LoadHistory(_))
+        ));
 
         assert_eq!(next.session_id(), Some(id.as_str()));
         let rows = next.transcript.rows();
@@ -5019,10 +9095,98 @@ mod tests {
             "{rows:?}"
         );
         assert!(
-            rows.last().expect("notice").text.contains("resumed"),
-            "{}",
-            rows.last().expect("notice").text
+            rows.iter()
+                .any(|row| row.kind == RowKind::Notice && row.text.contains("resumed")),
+            "{rows:?}"
         );
+        assert!(
+            rows.iter()
+                .any(|row| row.text.contains("left after turn 1 · finished")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn a_restart_reopens_the_saved_selection_and_last_check() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().canonicalize().expect("root");
+        let mut earlier = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root.clone(),
+        });
+        earlier.attach_sessions(store(&temp));
+        let id = earlier.session_id().expect("session").to_owned();
+        earlier.workspace.open = true;
+        earlier.workspace.inspector = Inspector::Checks;
+        earlier.workspace.scope = Scope::AllFiles;
+        earlier.checks.push(CheckRecord::from_error(
+            1,
+            "1.1".to_owned(),
+            "cargo test".to_owned(),
+            root.clone(),
+            "boom",
+            0,
+        ));
+        earlier.remember_workspace();
+
+        let mut next = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: Mode::Manual,
+            cwd: root,
+        });
+        next.attach_sessions(store(&temp));
+        assert!(next.workspace_memory.is_empty(), "a restart starts cold");
+        type_text(&mut next, &format!("/resume {id}"));
+        assert!(matches!(
+            press(&mut next, KeyCode::Enter),
+            Some(Command::LoadHistory(_))
+        ));
+        assert!(next.workspace.open, "the layout reopens with the session");
+        assert_eq!(next.workspace.inspector, Inspector::Checks);
+        assert_eq!(next.workspace.scope, Scope::AllFiles);
+        let rows = next.transcript.rows();
+        assert!(
+            rows.iter()
+                .any(|row| row.text.contains("last check: cargo test · error")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.text.contains("recorded before this restart")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn resume_reports_images_the_media_directory_lost() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let sessions = store(&temp);
+        let session = sessions.create(temp.path()).expect("create");
+        let mut bytes = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        bytes.extend_from_slice(&13u32.to_be_bytes());
+        bytes.extend_from_slice(b"IHDR");
+        bytes.extend_from_slice(&2u32.to_be_bytes());
+        bytes.extend_from_slice(&1u32.to_be_bytes());
+        bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        let image = Image::from_bytes("shot.png", bytes).expect("a png header");
+        sessions
+            .append_with_images(&session, "user", "look", &[image])
+            .expect("append");
+        sessions
+            .append(&session, "assistant", "seen")
+            .expect("append");
+        std::fs::remove_dir_all(sessions.media_dir().expect("media")).expect("remove media");
+
+        let mut app = app();
+        app.attach_sessions(sessions);
+        type_text(&mut app, &format!("/resume {}", session.as_str()));
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            Some(Command::LoadHistory(_))
+        ));
+        let last = app.transcript.rows().last().expect("notice").text.clone();
+        assert!(last.contains("attached image"), "{last}");
     }
 
     #[test]
@@ -5102,7 +9266,10 @@ mod tests {
         type_text(&mut next, "/threads");
         assert_eq!(press(&mut next, KeyCode::Enter), None);
         type_text(&mut next, "DePlOy");
-        assert_eq!(press(&mut next, KeyCode::Enter), None);
+        assert!(matches!(
+            press(&mut next, KeyCode::Enter),
+            Some(Command::LoadHistory(_))
+        ));
 
         assert!(next.modal.is_none());
         assert_eq!(next.session_id(), Some(deploy.as_str()));
@@ -5168,7 +9335,10 @@ mod tests {
         );
 
         type_text(&mut app, &format!("/resume {archived}"));
-        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            Some(Command::LoadHistory(_))
+        ));
         assert_eq!(app.session_id(), Some(archived.as_str()));
         assert!(
             app.transcript
@@ -5243,6 +9413,7 @@ mod tests {
             name: "shell".to_owned(),
             output: "a.txt".to_owned(),
             is_error: false,
+            execution: None,
         });
         assert_eq!(app.finish(Ok(outcome())), None);
 
@@ -5351,7 +9522,10 @@ mod tests {
         assert_ne!(app.session_id(), Some(first.as_str()));
 
         type_text(&mut app, &format!("/resume {first}"));
-        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            Some(Command::LoadHistory(_))
+        ));
         assert_eq!(app.session_id(), Some(first.as_str()));
         assert_eq!(app.composer.text(), "half a thought");
     }
@@ -5374,7 +9548,10 @@ mod tests {
         );
 
         type_text(&mut app, &format!("/resume {first}"));
-        assert_eq!(press(&mut app, KeyCode::Enter), None);
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            Some(Command::LoadHistory(_))
+        ));
         assert!(app.composer.is_empty(), "whitespace is not a draft");
     }
 
@@ -5815,6 +9992,7 @@ mod tests {
             name: "shell".to_owned(),
             output: "exit_code: 0\n--- stdout ---\nhello\n".to_owned(),
             is_error: false,
+            execution: None,
         });
         assert_eq!(app.transcript.rows().len(), 2);
         assert_eq!(app.transcript.rows()[1].kind, RowKind::ToolResult);
@@ -6184,6 +10362,7 @@ mod tests {
                 name: "write_file".to_owned(),
                 output: "wrote src/a.rs".to_owned(),
                 is_error: false,
+                execution: None,
             });
         }
         app.apply(AgentEvent::ToolStart {
@@ -6194,6 +10373,7 @@ mod tests {
             name: "edit_file".to_owned(),
             output: "edited src/b.rs".to_owned(),
             is_error: false,
+            execution: None,
         });
         let mut outcome = outcome();
         outcome.tool_calls = 3;
@@ -6223,6 +10403,7 @@ mod tests {
             name: "write_file".to_owned(),
             output: "refused: outside the workspace".to_owned(),
             is_error: true,
+            execution: None,
         });
         let mut outcome = outcome();
         outcome.tool_calls = 1;
@@ -6466,5 +10647,691 @@ mod tests {
         assert_eq!(app.finish(Ok(outcome())), None);
         let fields = card_fields(&mut app);
         assert_eq!(value(&fields, "session"), Some(id.as_str()));
+    }
+
+    fn tool_start(name: &str, arguments: &str) -> AgentEvent {
+        AgentEvent::ToolStart {
+            name: name.to_owned(),
+            arguments: arguments.to_owned(),
+        }
+    }
+
+    fn tool_end(name: &str, output: &str, is_error: bool) -> AgentEvent {
+        AgentEvent::ToolEnd {
+            name: name.to_owned(),
+            output: output.to_owned(),
+            is_error,
+            execution: None,
+        }
+    }
+
+    #[test]
+    fn repeated_tool_names_get_distinct_journaled_call_ids() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = app();
+        app.attach_sessions(store(&temp));
+        let session = app.session.as_ref().expect("session").clone();
+        type_text(&mut app, "look");
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            Some(Command::Submit(_))
+        ));
+
+        app.apply(tool_start("read_file", r#"{"file_path":"a"}"#));
+        app.apply(tool_end("read_file", "alpha", false));
+        app.apply(tool_start("read_file", r#"{"file_path":"b"}"#));
+        app.apply(tool_end("read_file", "refused", true));
+        assert_eq!(app.finish(Ok(outcome())), None);
+
+        let store = app.sessions.as_ref().expect("store");
+        let events = store.events(&session).expect("events");
+        let kinds: Vec<&str> = events.iter().map(|event| event.kind.as_str()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "turn_start",
+                "tool_start",
+                "tool_end",
+                "tool_start",
+                "tool_end",
+                "turn_end"
+            ]
+        );
+        let starts: Vec<_> = events
+            .iter()
+            .filter(|event| event.kind == "tool_start")
+            .collect();
+        assert_eq!(starts[0].call_id.as_deref(), Some("1.1"));
+        assert_eq!(starts[1].call_id.as_deref(), Some("1.2"));
+        let ends: Vec<_> = events
+            .iter()
+            .filter(|event| event.kind == "tool_end")
+            .collect();
+        assert_eq!(ends[0].call_id.as_deref(), Some("1.1"));
+        assert_eq!(ends[1].call_id.as_deref(), Some("1.2"));
+        assert!(ends[0].payload.contains("alpha"));
+        assert!(ends[1].payload.contains("\"is_error\":true"));
+    }
+
+    #[test]
+    fn a_duplicate_tool_end_does_not_write_a_second_result() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = app();
+        app.attach_sessions(store(&temp));
+        let session = app.session.as_ref().expect("session").clone();
+        type_text(&mut app, "look");
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            Some(Command::Submit(_))
+        ));
+        app.apply(tool_start("shell", r#"{"command":"true"}"#));
+        app.apply(tool_end("shell", "done", false));
+        app.apply(tool_end("shell", "done", false));
+        assert_eq!(app.finish(Ok(outcome())), None);
+
+        let store = app.sessions.as_ref().expect("store");
+        let events = store.events(&session).expect("events");
+        let ends = events
+            .iter()
+            .filter(|event| event.kind == "tool_end")
+            .count();
+        assert_eq!(ends, 1, "the duplicate end has no start left to pair with");
+    }
+
+    #[test]
+    fn a_turn_end_reports_why_it_stopped() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = app();
+        app.attach_sessions(store(&temp));
+        let session = app.session.as_ref().expect("session").clone();
+        type_text(&mut app, "hello");
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            Some(Command::Submit(_))
+        ));
+        assert_eq!(app.finish(Err("provider died".to_owned())), None);
+
+        let store = app.sessions.as_ref().expect("store");
+        let events = store.events(&session).expect("events");
+        let end = events.last().expect("an end");
+        assert_eq!(end.kind, "turn_end");
+        assert!(
+            end.payload.contains("\"reason\":\"error\""),
+            "{}",
+            end.payload
+        );
+    }
+
+    #[test]
+    fn a_finished_shell_line_does_not_fabricate_a_call() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = app();
+        app.attach_sessions(store(&temp));
+        let session = app.session.as_ref().expect("session").clone();
+        type_text(&mut app, "run it");
+        assert!(matches!(
+            press(&mut app, KeyCode::Enter),
+            Some(Command::Submit(_))
+        ));
+        // A `!` line arrives as an end with no start.
+        app.apply(tool_end("shell", "done", false));
+        assert_eq!(app.finish(Ok(outcome())), None);
+
+        let store = app.sessions.as_ref().expect("store");
+        let events = store.events(&session).expect("events");
+        assert!(
+            events.iter().all(|event| event.kind != "tool_end"),
+            "an unmatched end must not invent a call"
+        );
+    }
+
+    fn shell_check(app: &mut App, exit: i32, output: &str) {
+        app.apply(AgentEvent::ToolStart {
+            name: "shell".to_owned(),
+            arguments: r#"{"command":"cargo test"}"#.to_owned(),
+        });
+        app.apply(AgentEvent::ToolEnd {
+            name: "shell".to_owned(),
+            output: output.to_owned(),
+            // A nonzero exit is a completed tool call; the badge must read the
+            // process outcome, not this flag.
+            is_error: false,
+            execution: Some(CommandOutcome {
+                command: "cargo test".to_owned(),
+                cwd: PathBuf::from("/work"),
+                exit_code: Some(exit),
+                duration_ms: 25,
+                stdout_bytes: u64::try_from(output.len()).unwrap_or(u64::MAX),
+                stderr_bytes: 0,
+                stdout_truncated: false,
+                stderr_truncated: false,
+            }),
+        });
+    }
+
+    #[test]
+    fn a_shell_result_becomes_a_check_whose_badge_reads_the_exit() {
+        let mut app = app();
+        shell_check(&mut app, 0, "test result: ok. 10 passed");
+        assert_eq!(app.checks().len(), 1);
+        assert_eq!(app.checks()[0].badge(app.edit_serial()), "exited 0");
+        let detail = app.checks()[0].detail_lines(app.edit_serial()).join("\n");
+        assert!(detail.contains("not counted"), "{detail}");
+
+        shell_check(&mut app, 1, "FAILED");
+        assert_eq!(app.checks()[1].badge(app.edit_serial()), "failed 1");
+        let detail = app.checks()[1].detail_lines(app.edit_serial()).join("\n");
+        assert!(!detail.contains("exited 0"), "{detail}");
+    }
+
+    #[test]
+    fn a_later_edit_marks_the_check_stale_without_deleting_it() {
+        let mut app = app();
+        shell_check(&mut app, 0, "ok");
+        app.apply(AgentEvent::Mutation(niki_tools::FileMutation::new(
+            Path::new("/work/a.rs"),
+            Some(b"before"),
+            Some(b"after"),
+        )));
+        assert_eq!(app.edit_serial(), 1);
+        assert_eq!(app.checks().len(), 1);
+        assert_eq!(app.checks()[0].badge(1), "exited 0 stale");
+        assert!(
+            app.checks()[0]
+                .detail_lines(1)
+                .join("\n")
+                .contains("stale: a file changed")
+        );
+    }
+
+    #[test]
+    fn a_shell_error_keeps_the_command_it_never_ran() {
+        let mut app = app();
+        app.apply(AgentEvent::ToolStart {
+            name: "shell".to_owned(),
+            arguments: r#"{"command":"make test","cwd":"work"}"#.to_owned(),
+        });
+        app.apply(AgentEvent::ToolEnd {
+            name: "shell".to_owned(),
+            output: "refused: manual approval".to_owned(),
+            is_error: true,
+            execution: None,
+        });
+        assert_eq!(app.checks().len(), 1);
+        let check = &app.checks()[0];
+        assert_eq!(check.badge(0), "error");
+        let detail = check.detail_lines(0).join("\n");
+        assert!(detail.contains("make test"), "{detail}");
+        assert!(detail.contains("no process exit was reported"), "{detail}");
+    }
+
+    #[test]
+    fn f11_opens_checks_and_f9_attaches_the_selected_one() {
+        let mut app = app();
+        shell_check(&mut app, 0, "ok");
+        shell_check(&mut app, 1, "FAILED");
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::F(11), KeyModifiers::NONE)),
+            None
+        );
+        assert!(app.workspace_open());
+        assert_eq!(app.workspace().inspector, Inspector::Checks);
+        assert_eq!(app.workspace().focus, Pane::Inspector);
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+            None
+        );
+        assert_eq!(app.workspace().check_selected, 1);
+        assert_eq!(
+            app.handle_key(KeyEvent::new(KeyCode::F(9), KeyModifiers::NONE)),
+            None
+        );
+        assert!(
+            app.composer
+                .text()
+                .starts_with("[check failed 1: cargo test in /work]"),
+            "{}",
+            app.composer.text()
+        );
+    }
+
+    #[test]
+    fn a_new_session_drops_the_checks_and_their_serial() {
+        let mut app = app();
+        shell_check(&mut app, 0, "ok");
+        app.new_session();
+        assert!(app.checks().is_empty());
+        assert_eq!(app.edit_serial(), 0);
+        assert_eq!(app.next_check_id, 0);
+    }
+
+    #[test]
+    fn resuming_a_turn_that_stopped_mid_call_says_the_outcome_is_unknown() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let mut app = app();
+        let sessions = store(&temp);
+        let session = sessions.create("/work").expect("session");
+        sessions
+            .append_event(&session, 1, "turn_start", None, None, "{}")
+            .expect("start");
+        sessions
+            .append_event(&session, 1, "tool_start", Some("1.1"), Some("shell"), "{}")
+            .expect("call");
+        app.attach_sessions(sessions);
+
+        type_text(&mut app, &format!("/resume {}", session.as_str()));
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Some(Command::LoadHistory(Vec::new()))
+        );
+        let rows = app.transcript.rows();
+        assert!(
+            rows.iter()
+                .any(|row| row.text.contains("outcome is unknown") && row.text.contains("shell")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.text.contains("left after turn 1")),
+            "{rows:?}"
+        );
+    }
+
+    fn config_app(path: &std::path::Path) -> App {
+        let mut app = app();
+        app.set_config(
+            Config::from_str("").expect("empty config"),
+            path.to_path_buf(),
+        );
+        app
+    }
+
+    #[test]
+    fn a_setting_write_keeps_the_comment_and_the_next_write_uses_the_new_bytes() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"niki\" # my choice\n").expect("fixture");
+        let mut app = config_app(&path);
+        app.open_settings();
+        // Enter on the theme row stages the next palette; nothing is written.
+        press(&mut app, KeyCode::Enter);
+        let staged = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.state().theme.clone(),
+            other => panic!("settings open: {other:?}"),
+        };
+        let preview = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            preview.contains("theme = \"niki\""),
+            "preview writes nothing: {preview}"
+        );
+        press_ctrl(&mut app, 's');
+        let first = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            first.contains(&format!("theme = \"{staged}\" # my choice")),
+            "{first}"
+        );
+        let (text, error) = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.status().expect("an inline save result"),
+            other => panic!("settings open: {other:?}"),
+        };
+        assert!(!error, "the inline result reads as a success");
+        assert!(text.contains("saved to"), "{text}");
+        // The saved row is no longer staged; stage and save motion.
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        press_ctrl(&mut app, 's');
+        let second = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            second.contains(&format!("theme = \"{staged}\"")),
+            "the first write survived"
+        );
+        assert!(second.contains("motion = \"reduced\""), "{second}");
+    }
+
+    #[test]
+    fn an_external_config_change_is_not_overwritten() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"niki\"\n").expect("fixture");
+        let mut app = config_app(&path);
+        app.open_settings();
+        press(&mut app, KeyCode::Enter);
+        std::fs::write(&path, "[ui]\ntheme = \"high-contrast\"\n").expect("external edit");
+        press_ctrl(&mut app, 's');
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            text.contains("high-contrast"),
+            "the other edit stands: {text}"
+        );
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("changed on disk"), "{}", last.text);
+        let (text, error) = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.status().expect("an inline save result"),
+            other => panic!("settings open: {other:?}"),
+        };
+        assert!(error, "the inline result reads as a failure");
+        assert!(text.contains("changed on disk"), "{text}");
+    }
+
+    #[test]
+    fn a_conflict_reloads_on_r_and_the_retry_keeps_the_external_edit() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"niki\" # mine\n").expect("fixture");
+        let mut app = config_app(&path);
+        app.open_settings();
+        press(&mut app, KeyCode::Enter);
+        let staged = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.state().theme.clone(),
+            other => panic!("settings open: {other:?}"),
+        };
+        std::fs::write(
+            &path,
+            "[ui]\ntheme = \"niki\" # mine\nmotion = \"reduced\"\n",
+        )
+        .expect("external edit");
+        press_ctrl(&mut app, 's');
+        press(&mut app, KeyCode::Char('r'));
+        let (text, error) = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.status().expect("reload result"),
+            other => panic!("settings open: {other:?}"),
+        };
+        assert!(!error, "{text}");
+        assert!(text.contains("reloaded"), "{text}");
+        press_ctrl(&mut app, 's');
+        let saved = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            saved.contains(&format!("theme = \"{staged}\" # mine")),
+            "{saved}"
+        );
+        assert!(saved.contains("motion = \"reduced\""), "{saved}");
+    }
+
+    #[test]
+    fn a_conflict_overwrites_on_o_and_preserves_unrelated_keys() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"niki\"\n").expect("fixture");
+        let mut app = config_app(&path);
+        app.open_settings();
+        press(&mut app, KeyCode::Enter);
+        let staged = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.state().theme.clone(),
+            other => panic!("settings open: {other:?}"),
+        };
+        std::fs::write(&path, "[ui]\ntheme = \"niki\"\nprogress = false\n").expect("external edit");
+        press_ctrl(&mut app, 's');
+        press(&mut app, KeyCode::Char('o'));
+        let saved = std::fs::read_to_string(&path).expect("read");
+        assert!(saved.contains(&format!("theme = \"{staged}\"")), "{saved}");
+        assert!(saved.contains("progress = false"), "{saved}");
+    }
+
+    #[test]
+    fn escape_dismisses_a_conflict_and_keeps_the_file() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"niki\"\n").expect("fixture");
+        let mut app = config_app(&path);
+        app.open_settings();
+        press(&mut app, KeyCode::Enter);
+        std::fs::write(&path, "[ui]\ntheme = \"high-contrast\"\n").expect("external edit");
+        press_ctrl(&mut app, 's');
+        press(&mut app, KeyCode::Esc);
+        let modal = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal,
+            other => panic!("settings stays open: {other:?}"),
+        };
+        assert!(!modal.conflict());
+        assert!(modal.status().is_none());
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("high-contrast"), "{text}");
+    }
+
+    #[test]
+    fn the_settings_page_has_categories_and_a_keys_view() {
+        let mut app = app();
+        app.open_settings();
+        press(&mut app, KeyCode::Tab);
+        let effects = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.rows().len(),
+            other => panic!("settings open: {other:?}"),
+        };
+        assert_eq!(effects, 4, "effects owns four rows");
+        press(&mut app, KeyCode::Tab);
+        let keys = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.key_rows(),
+            other => panic!("settings open: {other:?}"),
+        };
+        assert!(
+            keys.iter()
+                .any(|(action, chord)| action == "workspace" && chord == "f5"),
+            "{keys:?}"
+        );
+        type_text(&mut app, "pin");
+        let filtered = match app.modal.as_ref() {
+            Some(Modal::Settings(modal)) => modal.key_rows(),
+            other => panic!("settings open: {other:?}"),
+        };
+        assert!(
+            filtered.iter().all(|(action, _)| action == "pin"),
+            "{filtered:?}"
+        );
+    }
+
+    #[test]
+    fn a_discarded_preview_leaves_the_file_and_the_screen_alone() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"niki\"\n").expect("fixture");
+        let mut app = config_app(&path);
+        let before = app.palette.name;
+        app.open_settings();
+        press(&mut app, KeyCode::Enter);
+        assert_ne!(app.palette.name, before, "the preview is visible");
+        press_ctrl(&mut app, 'z');
+        assert_eq!(app.palette.name, before, "Ctrl+Z restores the screen");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("theme = \"niki\""), "nothing was written");
+        // The list stays open with no staged rows.
+        let Some(Modal::Settings(modal)) = app.modal.as_ref() else {
+            panic!("the settings screen is still open");
+        };
+        assert!(!modal.is_dirty());
+    }
+
+    #[test]
+    fn the_settings_rows_name_the_source_of_each_value() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("config.toml");
+        std::fs::write(&path, "[ui]\ntheme = \"mono\"\n[keys]\n").expect("fixture");
+        let mut app = config_app(&path);
+        app.open_settings();
+        let Some(Modal::Settings(modal)) = app.modal.as_ref() else {
+            panic!("settings opened");
+        };
+        assert_eq!(modal.source("theme"), "config");
+        assert_eq!(modal.source("welcome"), "default");
+        assert!(modal.timing("theme").contains("saved for the next launch"));
+    }
+
+    #[test]
+    fn an_unreadable_config_is_not_replaced() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("config.toml");
+        std::fs::create_dir(&path).expect("a directory in the file's place");
+        let mut app = config_app(&path);
+        app.open_settings();
+        press(&mut app, KeyCode::Enter);
+        press_ctrl(&mut app, 's');
+        assert!(path.is_dir(), "the unreadable path was left alone");
+        let last = app.transcript.rows().last().expect("an error");
+        assert!(last.text.contains("could not read"), "{}", last.text);
+    }
+
+    #[test]
+    fn a_preview_enters_the_draft_only_when_asked() {
+        let mut app = app();
+        app.previewed(Ok(niki_preview::Capture {
+            protocol: niki_preview::PROTOCOL_VERSION,
+            capture_id: "c1".to_owned(),
+            title: "Example".to_owned(),
+            url: "http://127.0.0.1:3000/".to_owned(),
+            viewport: niki_preview::Viewport {
+                width: 1280,
+                height: 800,
+            },
+            captured_at_ms: 1,
+            headings: vec!["Workspace preview".to_owned()],
+            controls: vec![niki_preview::Control {
+                tag: "button".to_owned(),
+                role: "button".to_owned(),
+                name: "Run the suite".to_owned(),
+            }],
+            text: "Workspace preview Run the suite".to_owned(),
+            console_errors: vec!["boom".to_owned()],
+            browser: "Chrome/1".to_owned(),
+        }));
+        assert!(
+            app.composer.text().is_empty(),
+            "a capture alone must not edit the draft"
+        );
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("preview: Example"), "{}", last.text);
+
+        app.attach_preview();
+        let draft = app.composer.text();
+        assert!(
+            draft.contains("Page Example — http://127.0.0.1:3000/"),
+            "{draft}"
+        );
+        assert!(draft.contains("button \"Run the suite\""), "{draft}");
+        assert!(draft.contains("Console errors: 1"), "{draft}");
+    }
+
+    #[test]
+    fn a_preview_failure_is_one_error_row() {
+        let mut app = app();
+        app.previewed(Err("no browser".to_owned()));
+        let last = app.transcript.rows().last().expect("an error");
+        assert!(
+            last.text.contains("preview failed: no browser"),
+            "{}",
+            last.text
+        );
+        assert_eq!(app.status.turn, TurnState::Idle);
+    }
+
+    /// A header-only PNG: enough for the size and magic checks, not a picture.
+    fn fake_png(width: u32, height: u32, marker: u8) -> Vec<u8> {
+        let mut png = vec![0u8; 32];
+        png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        png[12..16].copy_from_slice(b"IHDR");
+        png[16..20].copy_from_slice(&width.to_be_bytes());
+        png[20..24].copy_from_slice(&height.to_be_bytes());
+        png[24] = marker;
+        png
+    }
+
+    fn fake_shot(id: &str, width: u32, height: u32, marker: u8) -> niki_preview::Screenshot {
+        niki_preview::Screenshot {
+            protocol: niki_preview::PROTOCOL_VERSION,
+            capture_id: id.to_owned(),
+            url: "http://127.0.0.1:3000/".to_owned(),
+            viewport: niki_preview::Viewport {
+                width: 1280,
+                height: 800,
+            },
+            captured_at_ms: 1,
+            width,
+            height,
+            area: niki_preview::Area::Viewport,
+            browser: "Chrome/1".to_owned(),
+            png: fake_png(width, height, marker),
+        }
+    }
+
+    #[test]
+    fn a_screenshot_enters_the_draft_only_when_asked() {
+        let mut app = app();
+        app.previewed_screenshot(Ok(fake_shot("s1", 100, 40, 1)));
+        assert!(
+            app.composer.text().is_empty(),
+            "a shot alone must not edit the draft"
+        );
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("preview shot: 100x40"), "{}", last.text);
+
+        app.attach_screenshot();
+        let draft = app.composer.text();
+        assert!(draft.contains("[image #1: preview-s1.png]"), "{draft}");
+        assert_eq!(app.images.len(), 1);
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("endpoint decides"), "{}", last.text);
+    }
+
+    #[test]
+    fn a_stale_screenshot_is_labelled_when_attached() {
+        let mut app = app();
+        app.previewed_screenshot(Ok(fake_shot("s1", 100, 40, 1)));
+        app.edit_serial = 7;
+        app.attach_screenshot();
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("stale"), "{}", last.text);
+        assert_eq!(app.images.len(), 1, "stale still attaches when asked");
+    }
+
+    #[test]
+    fn two_shots_compare_by_size_and_bytes_only() {
+        let mut app = app();
+        app.previewed_screenshot(Ok(fake_shot("s1", 100, 40, 1)));
+        app.previewed_screenshot(Ok(fake_shot("s2", 100, 40, 1)));
+        app.compare_screenshots();
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("identical"), "{}", last.text);
+
+        app.previewed_screenshot(Ok(fake_shot("s3", 100, 40, 2)));
+        app.compare_screenshots();
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("differ"), "{}", last.text);
+        assert!(
+            last.text.contains("cause is not identified"),
+            "{}",
+            last.text
+        );
+
+        app.previewed_screenshot(Ok(fake_shot("s4", 100, 60, 2)));
+        app.compare_screenshots();
+        let last = app.transcript.rows().last().expect("a notice");
+        assert!(last.text.contains("unmatched"), "{}", last.text);
+        assert!(last.text.contains("100x40"), "{}", last.text);
+        assert!(last.text.contains("100x60"), "{}", last.text);
+
+        assert!(
+            app.composer.text().is_empty(),
+            "comparing never edits the draft"
+        );
+        assert!(app.images.is_empty(), "comparing never attaches an image");
+    }
+
+    #[test]
+    fn the_preview_shot_command_parses_a_url_and_selector() {
+        let mut app = app();
+        assert_eq!(
+            app.slash("/preview shot http://127.0.0.1:3000 --selector #box"),
+            Some(Command::Screenshot {
+                url: "http://127.0.0.1:3000".to_owned(),
+                selector: Some("#box".to_owned()),
+            })
+        );
+        assert_eq!(app.status.turn, TurnState::Working);
+        assert_eq!(
+            app.slash("/preview shot http://127.0.0.1:3000/"),
+            Some(Command::Screenshot {
+                url: "http://127.0.0.1:3000/".to_owned(),
+                selector: None,
+            })
+        );
+        assert_eq!(app.slash("/preview shot"), None);
     }
 }

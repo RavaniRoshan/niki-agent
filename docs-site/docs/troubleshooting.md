@@ -170,7 +170,8 @@ Run `/skills` to list what loaded and what was skipped.
 
 ## A hook timed out or was ignored
 
-A hook is a `/bin/sh -c` child with a timeout: 600 seconds by default, 30
+A hook is a platform-shell child (`/bin/sh -c` on Unix, `cmd.exe /d /s /c` on
+Windows) with a timeout: 600 seconds by default, 30
 seconds for `UserPromptSubmit`. A command that cannot start, times out, exits
 non-zero for a reason other than `2`, or writes output the runner cannot read is
 a warning, and the turn continues.
