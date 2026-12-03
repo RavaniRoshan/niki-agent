@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: e0cc29da3e7b5e39491bb0e5dd330ed17b311bfdea44f229345d6f49b6fa0f46
+  source-sha256: d205875e0f5c9366c67afba01fbcdbb719b5fc14093a3f5c474a61152fd5c7f7
 -->
 # Changelog
 
@@ -134,6 +134,20 @@ The product is a single Rust binary, distributed as one archive per platform.
 - The UI guide's headings render, `/img` is registered, and saved `[ui].glyphs`
   is honoured at startup instead of being read only from `NIKI_ASCII`.
 
+### Security
+
+- `web_fetch` reaches public addresses only. Loopback, private, link-local
+  (including cloud metadata), carrier-grade NAT and unique-local addresses are
+  refused, whether named literally, reached through a redirect, or returned by
+  DNS for a public name. Network errors now include their cause.
+- On Windows, a session or allow-list rule no longer covers a command that
+  `cmd.exe` would chain or expand: an unquoted `&`, `|`, `<`, `>`, `(`, `)` or
+  `^`, any `%` or `!`, or a quote closed after a backslash.
+- The restricted sandbox starts commands with a cleared environment that keeps
+  only locale, terminal and toolchain variables, so API keys and tokens do not
+  reach them, and it hides credential files under the home directory (`.ssh`,
+  `.gnupg`, `.aws`, `.netrc`, `.git-credentials`, the `gh` and `niki` config
+  and others).
 ## [2.9.0] - 2026-11-29
 
 ### Added

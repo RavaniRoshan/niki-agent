@@ -16,7 +16,7 @@ reqwest.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "process"] }
+tokio = { workspace = true, features = ["io-util", "net", "process"] }
 
 [dev-dependencies]
 tempfile.workspace = true

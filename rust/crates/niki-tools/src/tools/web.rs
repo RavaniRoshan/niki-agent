@@ -7,6 +7,7 @@
 //! parser is deliberately small and reports honestly when the page shape
 //! changes rather than inventing results.
 
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -22,20 +23,135 @@ const MAX_CHARS: usize = 80_000;
 /// Rows the search tool returns at most.
 const MAX_RESULTS: usize = 10;
 
+/// Redirects one fetch may follow.
+const MAX_REDIRECTS: usize = 5;
+
 /// A shared client: connection setup costs more than the request.
+///
+/// Every name it resolves goes through [`PublicOnly`], and every redirect hop
+/// is checked by [`hop_is_public`], so a page cannot steer the fetch into the
+/// loopback interface, the local network or a cloud metadata endpoint.
 fn client() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .user_agent(concat!("niki-agent/", env!("CARGO_PKG_VERSION")))
+            .dns_resolver(std::sync::Arc::new(PublicOnly))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= MAX_REDIRECTS {
+                    attempt.error(format!("more than {MAX_REDIRECTS} redirects"))
+                } else if let Err(reason) = hop_is_public(attempt.url()) {
+                    attempt.error(reason)
+                } else {
+                    attempt.follow()
+                }
+            }))
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
+            .expect("the HTTP client builds with a resolver and a redirect policy")
     })
 }
 
+/// Whether an address is reachable from the public internet.
+///
+/// Loopback, private, link-local (which holds the cloud metadata endpoint),
+/// carrier-grade NAT, unique-local, multicast, documentation and unspecified
+/// ranges are all refused. An IPv4-mapped IPv6 address is judged as IPv4.
+fn is_public(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || a == 0
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 192 && b == 0 && v4.octets()[2] == 0)
+                || (a == 198 && (b == 18 || b == 19))
+                || a >= 240)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public(IpAddr::V4(v4));
+            }
+            let first = v6.segments()[0];
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+                || first == 0x2001 && v6.segments()[1] == 0x0db8)
+        }
+    }
+}
+
+/// Refuse a URL whose host is a literal non-public address or a local name.
+///
+/// Names that resolve to private addresses are refused later, by the resolver.
+fn hop_is_public(url: &reqwest::Url) -> Result<(), String> {
+    let refuse = |host: &str| {
+        Err(format!(
+            "web_fetch only reaches public addresses; {host} is local or private"
+        ))
+    };
+    let Some(host) = url.host_str() else {
+        return Err("the URL has no host".to_owned());
+    };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(address) = bare.parse::<IpAddr>() {
+        return if is_public(address) {
+            Ok(())
+        } else {
+            refuse(bare)
+        };
+    }
+    let name = bare.trim_end_matches('.').to_ascii_lowercase();
+    if name == "localhost" || name.ends_with(".localhost") || name.ends_with(".local") {
+        refuse(&name)
+    } else {
+        Ok(())
+    }
+}
+
+/// A resolver that drops every non-public answer.
+///
+/// The connection is made to the addresses this returns, so a name that
+/// resolves to a public address at check time and a private one later (DNS
+/// rebinding) cannot slip through.
+struct PublicOnly;
+
+impl reqwest::dns::Resolve for PublicOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let answers = tokio::net::lookup_host((host.as_str(), 0)).await?;
+            let public: Vec<SocketAddr> = answers.filter(|addr| is_public(addr.ip())).collect();
+            if public.is_empty() {
+                return Err(format!(
+                    "web_fetch only reaches public addresses; {host} resolves to a local or private one"
+                )
+                .into());
+            }
+            Ok(Box::new(public.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 fn network(error: reqwest::Error) -> ToolError {
-    ToolError::Network(error.to_string())
+    // reqwest's own message stops at "error sending request"; the cause (a
+    // refused address, a TLS failure, a timeout) is in the source chain.
+    let mut message = error.to_string();
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    ToolError::Network(message)
 }
 
 /// Fetch one URL and return its readable text.
@@ -85,8 +201,11 @@ impl Tool for WebFetch {
                 usize::try_from(value).unwrap_or(DEFAULT_CHARS)
             })
             .clamp(100, MAX_CHARS);
+        let parsed = reqwest::Url::parse(url)
+            .map_err(|error| ToolError::InvalidArguments(format!("{url} is not a URL: {error}")))?;
+        hop_is_public(&parsed).map_err(ToolError::InvalidArguments)?;
 
-        let response = client().get(url).send().await.map_err(network)?;
+        let response = client().get(parsed).send().await.map_err(network)?;
         let status = response.status();
         let content_type = response
             .headers()
@@ -523,5 +642,91 @@ mod tests {
             })
             .collect::<String>();
         assert_eq!(parse_results(&html, 3).len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    fn ip(text: &str) -> IpAddr {
+        text.parse().expect("an address")
+    }
+
+    #[test]
+    fn local_and_private_addresses_are_refused() {
+        for address in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "255.255.255.255",
+            "::1",
+            "::",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+        ] {
+            assert!(!is_public(ip(address)), "{address} should be refused");
+        }
+    }
+
+    #[test]
+    fn public_addresses_are_allowed() {
+        for address in ["1.1.1.1", "8.8.8.8", "93.184.216.34", "2606:4700::1111"] {
+            assert!(is_public(ip(address)), "{address} should be allowed");
+        }
+    }
+
+    #[test]
+    fn a_url_naming_a_local_host_is_refused_before_any_request() {
+        for url in [
+            "http://localhost:8080/",
+            "http://LOCALHOST./x",
+            "http://app.localhost/",
+            "http://printer.local/",
+            "http://127.0.0.1/",
+            "http://[::1]:3000/",
+            "http://169.254.169.254/latest/meta-data/",
+        ] {
+            let parsed = reqwest::Url::parse(url).expect("parses");
+            assert!(hop_is_public(&parsed).is_err(), "{url} should be refused");
+        }
+        let parsed = reqwest::Url::parse("https://docs.rs/serde").expect("parses");
+        assert!(hop_is_public(&parsed).is_ok());
+    }
+
+    /// Needs the network: `localtest.me` is a public name that resolves to
+    /// 127.0.0.1, which the resolver must drop.
+    #[tokio::test]
+    #[ignore = "needs DNS"]
+    async fn a_public_name_that_resolves_to_loopback_is_refused() {
+        let ctx = ToolContext::new(std::env::temp_dir()).expect("a context");
+        let result = WebFetch
+            .run(json!({"url": "http://localtest.me:9/"}), &ctx)
+            .await;
+        let message = format!("{:?}", result.expect_err("refused"));
+        assert!(message.contains("public addresses"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn the_tool_refuses_a_metadata_url() {
+        let ctx = ToolContext::new(std::env::temp_dir()).expect("a context");
+        let result = WebFetch
+            .run(
+                json!({"url": "http://169.254.169.254/latest/meta-data/"}),
+                &ctx,
+            )
+            .await;
+        match result {
+            Err(ToolError::InvalidArguments(message)) => {
+                assert!(message.contains("public addresses"), "{message}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
     }
 }

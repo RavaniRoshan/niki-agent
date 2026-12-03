@@ -129,6 +129,20 @@ The product is a single Rust binary, distributed as one archive per platform.
 - The UI guide's headings render, `/img` is registered, and saved `[ui].glyphs`
   is honoured at startup instead of being read only from `NIKI_ASCII`.
 
+### Security
+
+- `web_fetch` reaches public addresses only. Loopback, private, link-local
+  (including cloud metadata), carrier-grade NAT and unique-local addresses are
+  refused, whether named literally, reached through a redirect, or returned by
+  DNS for a public name. Network errors now include their cause.
+- On Windows, a session or allow-list rule no longer covers a command that
+  `cmd.exe` would chain or expand: an unquoted `&`, `|`, `<`, `>`, `(`, `)` or
+  `^`, any `%` or `!`, or a quote closed after a backslash.
+- The restricted sandbox starts commands with a cleared environment that keeps
+  only locale, terminal and toolchain variables, so API keys and tokens do not
+  reach them, and it hides credential files under the home directory (`.ssh`,
+  `.gnupg`, `.aws`, `.netrc`, `.git-credentials`, the `gh` and `niki` config
+  and others).
 ## [2.9.0] - 2026-11-29
 
 ### Added
