@@ -28,7 +28,7 @@ Read next:
 | `docs/niki/` | Source-of-truth documents: `ARCHITECTURE`, `INDEPENDENCE`, `KEYMAP`, `PROVIDERS`, `UI` | Edit these, then mirror them (below). |
 | `docs-site/` | VitePress documentation site, deployed as its own Vercel project | `docs/` also holds pages written for the site only (`beta`, `sessions`, `permissions`, `troubleshooting`, …). |
 | `site/` | Marketing site (Vite + React + Tailwind, Bun toolchain), deployed as its own Vercel project | `src/pages/changelog/changelog.generated.ts` is generated. |
-| `launch/` | Product Hunt copy, gallery images, and the MCP launch scripts | Nothing here ships in the binary. |
+| `launch/` | Product Hunt copy, gallery images, the scripts in `gallery/capture/` that rebuild them from a real binary, and the MCP launch scripts | Nothing here ships in the binary. |
 | `install/` | `install.sh` and `install.ps1` | They unpack a release archive; they build nothing. |
 | `.github/workflows/` | CI: Rust gate, helper tests, site builds, release, PR hygiene | Adding a job means adding it to the branch-protection expectations. |
 | `.github/scripts/` | Labeling, scope/branch/format checks, stale-PR cleanup | Tested by `helper-tests.yml`. |

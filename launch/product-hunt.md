@@ -16,12 +16,16 @@ below describes it and must not go live before the tag does)
 **Headline for the gallery and the first slide:** Watch what your coding agent
 changes, and steer it while it works.
 
-**Short description (under 260 chars):**
+**Description (494 of 500 chars; says what you put in, what you do, and what
+you get back, as the composer's assessment asks):**
 
-> Niki edits code from your terminal and shows every change beside the
-> conversation, hunk by hunk, while it works. Point at a line to steer it
-> mid-turn, undo a turn in one command. One native binary, eleven providers,
-> no account.
+> Tell Niki what to change. It reads your code, edits files and runs your tests
+> from the terminal, asking before each command or write. Press F4 and every
+> edit sits beside the conversation while it works, hunk by hunk, with each
+> check’s real exit code. Pin a hunk and type a correction to steer the running
+> turn. /undo puts a turn back without touching your later edits; /takes runs a
+> prompt twice in separate worktrees so you keep the better one. One native
+> binary, eleven providers, no account.
 
 **Topics:** Developer Tools · Artificial Intelligence · Open Source · Productivity
 
@@ -33,23 +37,21 @@ changes, and steer it while it works.
 - Download: https://niki-site.vercel.app/download
 - Changelog: https://niki-site.vercel.app/changelog
 
-**Gallery order and captions (to be re-captured from 2.10.0):**
+**Gallery order and captions** (`gallery/2.10.0/`, captured from the 2.10.0
+binary):
 
-1. A 20-second loop: a change appears in the change view, one hunk is pinned,
-   `Alt+Enter` steers a correction, the turn fixes it. Caption: *See it. Point
-   at it. Steer it.*
-2. The change view beside the conversation: files, hunks marked `agent` or
-   `pre-existing`, and a check with its real exit code. Caption: *Every change,
-   as it happens.*
-3. The approval card on a shell command. Caption: *Nothing runs unasked.*
-4. `/undo` putting a turn back, with a file the person edited left alone.
-   Caption: *Undo a turn. Your edits stay.*
-5. Install and a first answer from a free local model (Ollama). Caption: *One
-   line to install. Free to try.*
-6. Thumbnail.
+1. `00-loop.gif` — Watch it work. Steer every change. (13 s loop: ask, approve,
+   report, the change view, pin a hunk, write the correction.)
+2. `01-see-it.png` — Every change, beside the conversation.
+3. `02-steer-it.png` — Point at a hunk, say what to change.
+4. `03-nothing-unasked.png` — Commands wait for your answer.
+5. `04-undo.png` — Put it back. Your edits stay.
+6. `05-takes.png` — Run two takes, keep the better one.
+7. `06-start.png` — Install in one line, free to try.
+8. `gallery/thumbnail-240.png` — Thumbnail.
 
-The 2.4.0 slides in `gallery/` predate the change view and must not be the ones
-that go live.
+The 2.4.0 slides at the top of `gallery/` predate the change view; they stay
+only because the listing shows them until the release ships.
 
 ## Maker comment
 
@@ -89,8 +91,9 @@ that go live.
 > ```
 >
 > Then run `niki` and press `F4` for the change view. Free ways to try it: a
-> local model with Ollama (`niki --model ollama:qwen2.5-coder:7b`), or a
-> free-tier key from Groq or NVIDIA through `/connect`.
+> local model with Ollama (start it with `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`,
+> then `niki --model ollama:qwen2.5-coder:7b`), or a free-tier key from Groq or
+> NVIDIA through `/connect`.
 >
 > Docs: https://niki-docs.vercel.app. Known gaps and how to report something:
 > https://niki-docs.vercel.app/beta. MIT licensed:
@@ -145,8 +148,8 @@ Before submitting:
 - [ ] `niki --version` and the README badge match the newest tag.
 - [ ] `CHANGELOG.md` has an entry for that tag.
 - [ ] Both install one-liners were run into a fresh `HOME` on Linux.
-- [ ] The gallery images are the current UI: re-captured from the 2.10.0
-      session, change view and steering included.
+- [x] The gallery images are the current UI: re-captured from the 2.10.0
+      binary, change view, steering, `/undo` and `/takes` included.
 - [ ] The site and docs are deployed and the beta/changelog links resolve.
 - [ ] The repo About line and topics match the listing.
 - [ ] A test issue submitted through the beta form reaches the right label.
@@ -182,7 +185,7 @@ Gates before the date is booked:
 - [ ] The release the listing links to (`v2.10.0`) is tagged, and every
       archive installs.
 - [ ] The site, docs, changelog, and download pages are deployed from it.
-- [ ] The gallery images show that release, not an earlier build.
+- [x] The gallery images show that release, not an earlier build.
 - [x] The Product Hunt account is connected to the MCP server (below) so the
       draft can be created and scheduled without a browser form.
 
@@ -245,12 +248,18 @@ node launch/ph-launch.mjs --submit <id>              # preview, then schedule
 ```
 
 `values.json` keys must match the `editable_fields` that `--check` returns; an
-empty draft is fine and can be filled later. Images are staged from public URLs,
-so the gallery has to be on the default branch first:
+empty draft is fine and can be filled later. `prepare_launch_asset` stages an
+image two ways: from a public URL such as
 
 ```
 https://raw.githubusercontent.com/RavaniRoshan/niki-agent/niki-agent/launch/gallery/01-hero.png
 ```
+
+or, called without `source_url`, it returns a one-asset upload ticket and the
+file is POSTed as the multipart field `file` to the URL it names, so a local
+gallery needs no public copy. Staging changes neither the displayed images nor
+the launch revision; `update_launch` with `galleryAssetIds` attaches them, in
+order, and `get_launch` shows the result.
 
 The draft does not move the date; the server schedules a submitted launch for its
 `launchDate`, which is set from the values it already has when `--submit` runs.
