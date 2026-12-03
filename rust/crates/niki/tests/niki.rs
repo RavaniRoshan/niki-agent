@@ -574,7 +574,7 @@ fn jsonl_truncates_a_tool_result_larger_than_four_kibibytes() {
     let workspace = tempfile::tempdir().expect("workspace");
     let config_dir = tempfile::tempdir().expect("config");
     let home = tempfile::tempdir().expect("home");
-    let big = "x".repeat(5000);
+    let big: String = (0..100).map(|_| format!("{}\n", "x".repeat(60))).collect();
     std::fs::write(workspace.path().join("big.txt"), &big).expect("big file");
     let (base_url, _seen) = serve(vec![read_file_turn("big.txt"), answer_turn()]);
     let config = config_dir.path().join("config.toml");
@@ -615,7 +615,12 @@ fn jsonl_truncates_a_tool_result_larger_than_four_kibibytes() {
     assert_eq!(result["truncated"], true, "{result}");
     let text = result["text"].as_str().expect("text is a string");
     assert_eq!(text.len(), 4096, "cut at the 4 KiB budget");
-    assert!(text.chars().all(|character| character == 'x'), "{result}");
+    assert!(text.starts_with("     1\txxx"), "{result}");
+    assert!(
+        text.chars()
+            .all(|character| matches!(character, 'x' | '0'..='9' | ' ' | '\t' | '\n')),
+        "{result}"
+    );
     assert_eq!(values.last().expect("end")["type"], "end");
 }
 

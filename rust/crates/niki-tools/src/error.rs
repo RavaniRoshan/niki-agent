@@ -18,11 +18,23 @@ pub enum ToolError {
         source: io::Error,
     },
 
-    #[error("`old` does not occur in {path}")]
-    NoMatch { path: String },
+    #[error("`old` does not occur in {path}{hint}")]
+    NoMatch {
+        path: String,
+        /// Where the closest text is, or empty; starts with a separator.
+        hint: String,
+    },
 
-    #[error("`old` occurs {count} times in {path}; pass replace_all to replace every occurrence")]
-    AmbiguousMatch { path: String, count: usize },
+    #[error(
+        "`old` occurs {count} times in {path}{lines}; add surrounding lines to make it unique, \
+         or pass replace_all to replace every occurrence"
+    )]
+    AmbiguousMatch {
+        path: String,
+        count: usize,
+        /// Where the matches start, or empty; starts with a separator.
+        lines: String,
+    },
 
     #[error("invalid regular expression `{pattern}`: {message}")]
     Regex { pattern: String, message: String },

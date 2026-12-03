@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: d205875e0f5c9366c67afba01fbcdbb719b5fc14093a3f5c474a61152fd5c7f7
+  source-sha256: 20e6458b0abd4d891e50bbfe42571cfde1cb351c5fab268d7def1092a049bc18
 -->
 # Changelog
 
@@ -124,6 +124,23 @@ The product is a single Rust binary, distributed as one archive per platform.
   unknown tables and the file's mode, and refuse to overwrite a file changed by
   another writer; an unreadable file is reported instead of replaced.
 
+### Changed
+
+- `read_file` numbers its lines (`<number><TAB><text>`), cuts a line longer
+  than 2,000 bytes with a note, and ends a partial page with the next
+  `offset` to use and the file's line count.
+- `edit_file` finds text that differs only in line endings, trailing spaces or
+  indentation, as long as the match is unique, and says which rule matched. It
+  also strips line numbers copied from `read_file`. A miss names the closest
+  lines in the file, an ambiguous match names the lines it occurs on, and
+  `edits` applies several changes to one file as a unit: all of them or none.
+- `grep` and `glob` honour `.gitignore` as git does, including nested files,
+  `!` negation and `.git/info/exclude`. `grep` adds `case_insensitive`,
+  `context`, and `output_mode` (`content`, `files_with_matches`, `count`),
+  searches files in parallel, cuts long lines, and says when it found nothing
+  or stopped at the output cap. `glob` adds `path` and `sort=modified`. A bare
+  `glob` filter in `grep` such as `*.rs` now matches at any depth.
+
 ### Fixed
 
 - `niki` with no config and no model now opens the app; it asks for a model only
@@ -133,6 +150,9 @@ The product is a single Rust binary, distributed as one archive per platform.
   JSON and JSONL, not only inside the output string.
 - The UI guide's headings render, `/img` is registered, and saved `[ui].glyphs`
   is honoured at startup instead of being read only from `NIKI_ASCII`.
+- Hooks receive `edit_file`, `write_file` and `read_file` arguments when a
+  model sends the long names (`file_path`, `old_string`, `new_string`); they
+  were dropped before.
 
 ### Security
 

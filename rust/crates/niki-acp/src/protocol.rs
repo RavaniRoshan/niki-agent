@@ -216,7 +216,18 @@ pub(crate) struct Presentation {
 
 /// The title, kind and inline content of one call, by the tool's own names.
 pub(crate) fn present(name: &str, arguments: &Value) -> Presentation {
-    let field = |key: &str| arguments.get(key).and_then(Value::as_str).unwrap_or("");
+    // The schemas advertise `file_path`; older callers send `path`.
+    let field = |key: &str| {
+        let alias = match key {
+            "path" => Some("file_path"),
+            _ => None,
+        };
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .or_else(|| alias.and_then(|alias| arguments.get(alias).and_then(Value::as_str)))
+            .unwrap_or("")
+    };
     let named = |label: &str, value: &str| {
         if value.is_empty() {
             name.to_owned()
@@ -237,16 +248,37 @@ pub(crate) fn present(name: &str, arguments: &Value) -> Presentation {
         },
         "edit_file" => {
             let path = field("path");
-            let old = field("old");
-            let new = field("new");
-            let content = (!path.is_empty() && !old.is_empty() && !new.is_empty()).then(|| {
-                json!([{
-                    "type": "diff",
-                    "path": path,
-                    "oldText": old,
-                    "newText": new,
-                }])
-            });
+            let text = |value: &Value, keys: [&str; 2]| {
+                keys.iter()
+                    .find_map(|key| value.get(*key).and_then(Value::as_str))
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            let mut pairs = vec![(
+                text(arguments, ["old", "old_string"]),
+                text(arguments, ["new", "new_string"]),
+            )];
+            if let Some(more) = arguments.get("edits").and_then(Value::as_array) {
+                pairs.extend(more.iter().map(|edit| {
+                    (
+                        text(edit, ["old_string", "old"]),
+                        text(edit, ["new_string", "new"]),
+                    )
+                }));
+            }
+            let diffs: Vec<Value> = pairs
+                .into_iter()
+                .filter(|(old, _)| !old.is_empty())
+                .map(|(old, new)| {
+                    json!({
+                        "type": "diff",
+                        "path": path,
+                        "oldText": old,
+                        "newText": new,
+                    })
+                })
+                .collect();
+            let content = (!path.is_empty() && !diffs.is_empty()).then_some(Value::Array(diffs));
             Presentation {
                 title: named("Edit", path),
                 kind: "edit",
@@ -483,6 +515,21 @@ mod tests {
                 "newText": "two",
             }]))
         );
+
+        let several = present(
+            "edit_file",
+            &json!({
+                "file_path": "b.rs",
+                "old_string": "a",
+                "new_string": "b",
+                "edits": [{ "old_string": "c", "new_string": "" }]
+            }),
+        );
+        assert_eq!(several.title, "Edit `b.rs`");
+        let diffs = several.content.expect("diffs");
+        assert_eq!(diffs.as_array().map(Vec::len), Some(2));
+        assert_eq!(diffs[1]["oldText"], "c");
+        assert_eq!(diffs[1]["newText"], "", "a deletion still shows its diff");
 
         let shell = present("shell", &json!({ "command": "cargo test -j 1" }));
         assert_eq!(shell.title, "cargo test -j 1");

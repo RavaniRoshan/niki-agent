@@ -120,41 +120,47 @@ fn wire_tool_input(name: &str, input: &Value) -> Value {
         return input.clone();
     };
     let mut wire = Map::new();
-    let mut copy = |from: &str, to: &str| {
-        if let Some(value) = input.get(from) {
+    // Models send the canonical names the schemas advertise (`file_path`,
+    // `old_string`); older callers send the short ones. Either reaches the hook.
+    let mut copy = |from: &[&str], to: &str| {
+        if let Some(value) = from.iter().find_map(|key| input.get(*key)) {
             wire.insert(to.to_owned(), value.clone());
         }
     };
     match name {
         "shell" | "execute" | "bash" => {
-            copy("command", "command");
-            copy("timeout", "timeout");
+            copy(&["command"], "command");
+            copy(&["timeout"], "timeout");
         }
         "write_file" => {
-            copy("path", "file_path");
-            copy("content", "content");
+            copy(&["file_path", "path"], "file_path");
+            copy(&["content"], "content");
         }
         "edit_file" => {
-            copy("path", "file_path");
-            copy("old", "old_string");
-            copy("new", "new_string");
-            copy("replace_all", "replace_all");
+            copy(&["file_path", "path"], "file_path");
+            copy(&["old_string", "old"], "old_string");
+            copy(&["new_string", "new"], "new_string");
+            copy(&["replace_all"], "replace_all");
+            copy(&["edits"], "edits");
         }
         "read_file" => {
-            copy("path", "file_path");
-            copy("offset", "offset");
-            copy("limit", "limit");
+            copy(&["file_path", "path"], "file_path");
+            copy(&["offset"], "offset");
+            copy(&["limit"], "limit");
         }
         "glob" => {
-            copy("pattern", "pattern");
-            copy("path", "path");
+            copy(&["pattern"], "pattern");
+            copy(&["path"], "path");
         }
         "grep" => {
-            copy("pattern", "pattern");
-            copy("path", "path");
-            copy("glob", "glob");
+            copy(&["pattern"], "pattern");
+            copy(&["path"], "path");
+            copy(&["glob"], "glob");
+            copy(&["case_insensitive"], "-i");
+            copy(&["context"], "-C");
+            copy(&["output_mode"], "output_mode");
         }
-        "list_dir" | "ls" => copy("path", "path"),
+        "list_dir" | "ls" => copy(&["path"], "path"),
         _ => return Value::Object(input.clone()),
     }
     Value::Object(wire)
@@ -181,6 +187,14 @@ mod tests {
         assert_eq!(
             wire_tool_input("write_file", &json!({"path": "a.txt", "content": "hi"})),
             json!({"file_path": "a.txt", "content": "hi"})
+        );
+        assert_eq!(
+            wire_tool_input(
+                "edit_file",
+                &json!({"file_path": "a.txt", "old_string": "x", "new_string": "y"})
+            ),
+            json!({"file_path": "a.txt", "old_string": "x", "new_string": "y"}),
+            "the canonical names a model sends reach the hook"
         );
         assert_eq!(
             wire_tool_input("shell", &json!({"command": "ls"})),
