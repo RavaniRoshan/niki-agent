@@ -1,0 +1,497 @@
+//! The turn loop's resilience: parallel reads, cancelled calls, context
+//! budgets and retries.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use futures_util::StreamExt;
+use futures_util::stream::BoxStream;
+use niki_agent::{Agent, AgentConfig, AgentEvent, CancelHandle, Role};
+use niki_provider::{
+    ChatRequest, Message, Provider, ProviderError, StopReason, StreamEvent, ToolCall, Usage,
+};
+use niki_tools::{Registry, Tool, ToolContext, ToolError, ToolOutput};
+use serde_json::{Value, json};
+
+type Turn = Vec<Result<StreamEvent, ProviderError>>;
+
+/// Replays one scripted turn per request and records every request.
+#[derive(Clone, Default)]
+struct Script {
+    turns: Arc<Mutex<VecDeque<Turn>>>,
+    seen: Arc<Mutex<Vec<ChatRequest>>>,
+}
+
+impl Script {
+    fn new(turns: Vec<Turn>) -> Self {
+        Self {
+            turns: Arc::new(Mutex::new(turns.into())),
+            seen: Arc::default(),
+        }
+    }
+
+    fn requests(&self) -> Vec<ChatRequest> {
+        self.seen.lock().expect("lock").clone()
+    }
+}
+
+impl Provider for Script {
+    fn name(&self) -> &str {
+        "script"
+    }
+
+    fn stream(
+        &self,
+        request: ChatRequest,
+    ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
+        self.seen.lock().expect("lock").push(request);
+        let events = self
+            .turns
+            .lock()
+            .expect("lock")
+            .pop_front()
+            .unwrap_or_default();
+        futures_util::stream::iter(events).boxed()
+    }
+}
+
+fn text(answer: &str) -> Turn {
+    vec![
+        Ok(StreamEvent::TextDelta(answer.to_owned())),
+        Ok(StreamEvent::Done(StopReason::EndTurn)),
+    ]
+}
+
+/// One model turn asking for each `(id, tool)` in order.
+fn calls(calls: &[(&str, &str)]) -> Turn {
+    let mut turn: Turn = calls
+        .iter()
+        .enumerate()
+        .map(|(index, (id, name))| {
+            Ok(StreamEvent::ToolCallDelta {
+                index,
+                id: Some((*id).to_owned()),
+                name: Some((*name).to_owned()),
+                arguments: "{}".to_owned(),
+            })
+        })
+        .collect();
+    turn.push(Ok(StreamEvent::Done(StopReason::ToolUse)));
+    turn
+}
+
+/// A tool that waits, counting how many of its calls overlap.
+struct Slow {
+    name: &'static str,
+    parallel: bool,
+    wait: Duration,
+    running: Arc<AtomicUsize>,
+    peak: Arc<AtomicUsize>,
+}
+
+impl Tool for Slow {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn description(&self) -> &str {
+        "Waits, then answers."
+    }
+
+    fn schema(&self) -> Value {
+        json!({"type": "object", "properties": {}})
+    }
+
+    fn parallel_safe(&self) -> bool {
+        self.parallel
+    }
+
+    async fn run(&self, _args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+        let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
+        tokio::time::sleep(self.wait).await;
+        self.running.fetch_sub(1, Ordering::SeqCst);
+        Ok(ToolOutput::new(format!("{} done", self.name)))
+    }
+}
+
+struct Counters {
+    peak: Arc<AtomicUsize>,
+}
+
+fn registry(wait: Duration) -> (Registry, Counters) {
+    let running = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let mut registry = Registry::new();
+    for (name, parallel) in [("look", true), ("peek", true), ("poke", false)] {
+        registry.register(Slow {
+            name,
+            parallel,
+            wait,
+            running: Arc::clone(&running),
+            peak: Arc::clone(&peak),
+        });
+    }
+    (registry, Counters { peak })
+}
+
+fn agent(provider: &Script, dir: &tempfile::TempDir, config: AgentConfig) -> Agent {
+    Agent::new(
+        Box::new(provider.clone()),
+        ToolContext::new(dir.path()).expect("workspace"),
+        config,
+    )
+}
+
+fn config() -> AgentConfig {
+    AgentConfig {
+        model: "test-model".to_owned(),
+        environment: false,
+        ..AgentConfig::default()
+    }
+}
+
+/// The names of the tool events, in the order they were reported.
+fn tool_events(events: &[AgentEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ToolStart { name, .. } => Some(format!("start {name}")),
+            AgentEvent::ToolEnd { name, .. } => Some(format!("end {name}")),
+            _ => None,
+        })
+        .collect()
+}
+
+fn notices(events: &[AgentEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Notice(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn side_by_side_reads_run_together_and_report_in_order() {
+    let dir = tempfile::tempdir().expect("dir");
+    let script = Script::new(vec![
+        calls(&[("1", "look"), ("2", "peek"), ("3", "look")]),
+        text("read"),
+    ]);
+    let (registry, counters) = registry(Duration::from_millis(300));
+    let mut agent = agent(&script, &dir, config()).with_registry(registry);
+
+    let mut events = Vec::new();
+    let started = Instant::now();
+    agent
+        .run("read three", &mut |event| events.push(event.clone()))
+        .await
+        .expect("run");
+
+    assert_eq!(
+        counters.peak.load(Ordering::SeqCst),
+        3,
+        "all three overlapped"
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(800),
+        "three 300 ms reads took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        tool_events(&events),
+        [
+            "start look",
+            "end look",
+            "start peek",
+            "end peek",
+            "start look",
+            "end look"
+        ]
+    );
+    let results: Vec<Option<&str>> = agent
+        .messages()
+        .iter()
+        .filter(|message| message.role == Role::Tool)
+        .map(|message| message.tool_call_id.as_deref())
+        .collect();
+    assert_eq!(results, [Some("1"), Some("2"), Some("3")]);
+}
+
+#[tokio::test]
+async fn a_tool_that_is_not_parallel_safe_runs_alone() {
+    let dir = tempfile::tempdir().expect("dir");
+    let script = Script::new(vec![
+        calls(&[("1", "look"), ("2", "poke"), ("3", "peek")]),
+        text("done"),
+    ]);
+    let (registry, counters) = registry(Duration::from_millis(50));
+    let mut agent = agent(&script, &dir, config()).with_registry(registry);
+
+    agent.run("mixed", &mut |_| {}).await.expect("run");
+
+    assert_eq!(
+        counters.peak.load(Ordering::SeqCst),
+        1,
+        "nothing overlapped"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_mid_call_answers_every_call_so_the_next_turn_is_valid() {
+    let dir = tempfile::tempdir().expect("dir");
+    let script = Script::new(vec![calls(&[("1", "poke"), ("2", "poke")]), text("after")]);
+    let (registry, _) = registry(Duration::from_secs(5));
+    let cancel = CancelHandle::new();
+    let mut agent = agent(&script, &dir, config())
+        .with_registry(registry)
+        .with_cancel(cancel.clone());
+
+    let trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        trigger.cancel();
+    });
+    let outcome = agent.run("slow", &mut |_| {}).await.expect("run");
+    assert_eq!(outcome.stop, StopReason::Other("cancelled".to_owned()));
+
+    let answered: Vec<(Option<&str>, bool)> = agent
+        .messages()
+        .iter()
+        .filter(|message| message.role == Role::Tool)
+        .map(|message| {
+            (
+                message.tool_call_id.as_deref(),
+                message.content.contains("cancelled"),
+            )
+        })
+        .collect();
+    assert_eq!(answered, [(Some("1"), true), (Some("2"), true)]);
+
+    cancel.reset();
+    agent.run("again", &mut |_| {}).await.expect("second run");
+    let request = script.requests().pop().expect("second request");
+    let tool_results = request
+        .messages
+        .iter()
+        .filter(|message| message.role == Role::Tool)
+        .count();
+    assert_eq!(tool_results, 2, "every call in the request has its result");
+}
+
+#[tokio::test]
+async fn a_history_with_an_unanswered_call_is_repaired_before_it_is_sent() {
+    let dir = tempfile::tempdir().expect("dir");
+    let script = Script::new(vec![text("fine")]);
+    let call = ToolCall {
+        id: "old".to_owned(),
+        name: "look".to_owned(),
+        arguments: "{}".to_owned(),
+    };
+    let mut asked = Message::assistant("");
+    asked.tool_calls.push(call);
+    let mut agent = agent(&script, &dir, config()).with_history(vec![Message::user("hi"), asked]);
+
+    agent.run("continue", &mut |_| {}).await.expect("run");
+
+    let request = script.requests().remove(0);
+    assert_eq!(request.messages[2].role, Role::Tool);
+    assert_eq!(request.messages[2].tool_call_id.as_deref(), Some("old"));
+    assert_eq!(request.messages[3], Message::user("continue"));
+}
+
+fn big_history() -> Vec<Message> {
+    let mut history = Vec::new();
+    for turn in 0..3 {
+        history.push(Message::user(format!("question {turn}")));
+        let call = ToolCall {
+            id: format!("call-{turn}"),
+            name: "look".to_owned(),
+            arguments: "{}".to_owned(),
+        };
+        let mut asked = Message::assistant("");
+        asked.tool_calls.push(call.clone());
+        history.push(asked);
+        history.push(Message::tool_result(&call, "x".repeat(8_000)));
+        history.push(Message::assistant(format!("answer {turn}")));
+    }
+    history
+}
+
+#[tokio::test]
+async fn a_conversation_over_the_budget_is_shrunk_before_the_request() {
+    let dir = tempfile::tempdir().expect("dir");
+    // The summary request, then the turn itself.
+    let script = Script::new(vec![text("earlier: three questions"), text("ok")]);
+    let config = AgentConfig {
+        context_window: Some(4_000),
+        max_tokens: 500,
+        ..config()
+    };
+    let mut agent = agent(&script, &dir, config).with_history(big_history());
+
+    let mut events = Vec::new();
+    agent
+        .run("next", &mut |event| events.push(event.clone()))
+        .await
+        .expect("run");
+
+    let requests = script.requests();
+    let turn = requests.last().expect("the turn's request");
+    let size: usize = turn.messages.iter().map(Message::token_cost).sum();
+    assert!(size < 2_800, "the request still holds {size} tokens");
+    assert!(
+        turn.messages[0]
+            .content
+            .starts_with("Summary of the earlier conversation"),
+        "{:?}",
+        turn.messages[0].content
+    );
+    let said = notices(&events).join("\n");
+    assert!(said.starts_with("context: "), "{said}");
+}
+
+#[tokio::test]
+async fn a_request_refused_as_too_long_is_shrunk_and_sent_once_more() {
+    let dir = tempfile::tempdir().expect("dir");
+    let script = Script::new(vec![
+        vec![Err(ProviderError::Http {
+            provider: "script".to_owned(),
+            status: 400,
+            body: "prompt is too long: 250000 tokens > 200000 maximum".to_owned(),
+        })],
+        text("summary of before"),
+        text("answered"),
+    ]);
+    let mut agent = agent(&script, &dir, config()).with_history(big_history());
+
+    let mut events = Vec::new();
+    let outcome = agent
+        .run("next", &mut |event| events.push(event.clone()))
+        .await
+        .expect("the second attempt answers");
+
+    assert_eq!(outcome.text, "answered");
+    assert_eq!(script.requests().len(), 3);
+    let said = notices(&events);
+    assert!(said[0].contains("too long"), "{said:?}");
+    let last = script.requests().pop().expect("retry");
+    assert!(
+        last.messages
+            .iter()
+            .all(|message| message.content.len() < 8_000),
+        "the bulky tool output is gone"
+    );
+}
+
+#[tokio::test]
+async fn a_second_refusal_as_too_long_ends_the_turn() {
+    let dir = tempfile::tempdir().expect("dir");
+    let refusal = || {
+        vec![Err(ProviderError::Http {
+            provider: "script".to_owned(),
+            status: 400,
+            body: "maximum context length exceeded".to_owned(),
+        })]
+    };
+    let script = Script::new(vec![refusal(), refusal()]);
+    let mut agent = agent(&script, &dir, config());
+
+    let error = agent.run("hi", &mut |_| {}).await.expect_err("fails");
+    assert!(
+        error.to_string().contains("maximum context length"),
+        "{error}"
+    );
+    assert_eq!(script.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_stream_that_breaks_before_any_text_is_sent_again() {
+    let dir = tempfile::tempdir().expect("dir");
+    let script = Script::new(vec![
+        vec![
+            Ok(StreamEvent::Usage(Usage {
+                input_tokens: 5,
+                output_tokens: 0,
+            })),
+            Err(ProviderError::Transport {
+                provider: "script".to_owned(),
+                detail: "connection reset".to_owned(),
+            }),
+        ],
+        text("second try"),
+    ]);
+    let mut agent = agent(&script, &dir, config());
+
+    let mut events = Vec::new();
+    let outcome = agent
+        .run("hi", &mut |event| events.push(event.clone()))
+        .await
+        .expect("the resend answers");
+
+    assert_eq!(outcome.text, "second try");
+    assert_eq!(script.requests().len(), 2);
+    assert!(notices(&events)[0].contains("retrying in 2s"));
+}
+
+#[tokio::test]
+async fn a_failure_to_connect_is_not_sent_again_by_the_loop() {
+    let dir = tempfile::tempdir().expect("dir");
+    let script = Script::new(vec![vec![Err(ProviderError::Transport {
+        provider: "script".to_owned(),
+        detail: "refused".to_owned(),
+    })]]);
+    let mut agent = agent(&script, &dir, config());
+
+    assert!(agent.run("hi", &mut |_| {}).await.is_err());
+    assert_eq!(
+        script.requests().len(),
+        1,
+        "the client already retried the connection"
+    );
+}
+
+#[tokio::test]
+async fn a_failure_after_text_was_shown_is_not_sent_again() {
+    let dir = tempfile::tempdir().expect("dir");
+    let script = Script::new(vec![
+        vec![
+            Ok(StreamEvent::TextDelta("half".to_owned())),
+            Err(ProviderError::Transport {
+                provider: "script".to_owned(),
+                detail: "reset".to_owned(),
+            }),
+        ],
+        text("never"),
+    ]);
+    let mut agent = agent(&script, &dir, config());
+
+    assert!(agent.run("hi", &mut |_| {}).await.is_err());
+    assert_eq!(script.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn the_request_ends_with_the_environment_section() {
+    let dir = tempfile::tempdir().expect("dir");
+    let script = Script::new(vec![text("hi")]);
+    let config = AgentConfig {
+        system: "base prompt".to_owned(),
+        environment: true,
+        ..config()
+    };
+    let mut agent = agent(&script, &dir, config);
+
+    agent.run("hi", &mut |_| {}).await.expect("run");
+
+    let system = script.requests().remove(0).system;
+    assert!(
+        system.starts_with("base prompt\n\n# Environment\n"),
+        "{system}"
+    );
+    assert!(system.contains("- Workspace root: "));
+    assert!(system.contains("- Git: "));
+}

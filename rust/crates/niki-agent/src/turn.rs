@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use futures_util::StreamExt;
@@ -11,25 +11,55 @@ use niki_hooks::{
 use niki_policy::{AllowList, Decision, Mode, ProgramAllow, WriteAccess, decide};
 use niki_provider::openai::ToolCallAssembler;
 use niki_provider::{
-    ChatRequest, Image, Message, Provider, Role, StopReason, StreamEvent, ToolCall, ToolSpec, Usage,
+    ChatRequest, Image, Message, Provider, ProviderError, Role, StopReason, StreamEvent, ToolCall,
+    ToolSpec, Usage,
 };
 use niki_tools::{Asker, CommandOutcome, Registry, ToolContext, ToolOutput};
 use serde_json::{Map, Value};
 
 use crate::context::{
-    Compaction, ContextAudit, ContextReport, SessionUsage, audit_context, estimate_text_tokens,
-    estimate_tokens, keep_from,
+    Compaction, ContextAudit, ContextReport, SessionUsage, audit_context, elide_tool_results,
+    estimate_text_tokens, estimate_tokens, keep_from, repair_tool_pairs,
 };
 use crate::{
     AgentError, AgentEvent, Approval, ApprovalRequest, Approver, CancelHandle, RunOutcome, Steering,
 };
 
 /// System prompt handed to the model when the caller sets none.
+///
+/// The environment section ([`crate::environment::describe`]) and the
+/// project's instruction files are added after it.
 pub const DEFAULT_SYSTEM_PROMPT: &str = "\
-You are Niki, a coding agent working directly in the user's workspace. Use the \
-tools to inspect and change files. Prefer small, verifiable steps, run the \
-project's own checks when they exist, and say what you changed and what you did \
-not verify.";
+You are Niki, a coding agent working in the user's workspace from their \
+terminal. You read, search, edit and run code with the tools you are given, and \
+a person can watch, review and redirect what you do while you work.
+
+How to work:
+- Understand before you change. Find the relevant code with grep and glob, read \
+the files you will touch, and follow the conventions you find there: naming, \
+error handling, test style, formatting.
+- Make the smallest change that fully solves the request. Do not refactor, \
+rename or reformat code you were not asked to touch, and do not add features \
+nobody asked for.
+- Edit with edit_file, copying old_string from the file. read_file shows line \
+numbers before a tab; they are not part of the file. Use write_file only to \
+create a file or to replace one entirely.
+- After a change, run the project's own checks when they exist (tests, type \
+checker, linter, build) and fix what you broke. If a check cannot run, say so \
+rather than claiming it passed.
+- Independent reads and searches can be requested together in one response; \
+read_file, list_dir, grep and glob calls side by side run at the same time.
+- Prefer non-interactive commands and flags that keep a program from waiting \
+for input or paging. Start servers and watchers with background: true.
+- Never run a destructive command (deleting data, rewriting git history, force \
+pushing, dropping a database) unless the person asked for exactly that.
+- Do not invent APIs, paths, versions or command output. Look in the workspace, \
+or say what you could not confirm.
+- If the request is ambiguous in a way that changes the result, ask one short \
+question. Otherwise state the assumption you made and continue.
+
+When you finish, answer briefly and plainly: what you changed, with file paths; \
+what you verified and how; what you did not verify or left open. No preamble.";
 
 /// Instruction sent with the older history to produce a compaction summary.
 const COMPACT_INSTRUCTION: &str = "\
@@ -54,6 +84,14 @@ pub struct AgentConfig {
     pub max_steps: u32,
     /// Upper bound on each answer.
     pub max_tokens: u32,
+    /// The model's context window in tokens. `None` reads the published
+    /// figure for the model's name ([`niki_provider::models::context_window`]);
+    /// when that is unknown too, the conversation is shrunk only after the
+    /// provider refuses it as too long.
+    pub context_window: Option<u32>,
+    /// Whether the system prompt ends with the environment section: the
+    /// workspace root, the platform and shell, the date and the git branch.
+    pub environment: bool,
 }
 
 impl Default for AgentConfig {
@@ -63,6 +101,8 @@ impl Default for AgentConfig {
             system: DEFAULT_SYSTEM_PROMPT.to_owned(),
             max_steps: 40,
             max_tokens: 8_192,
+            context_window: None,
+            environment: true,
         }
     }
 }
@@ -89,6 +129,12 @@ pub struct Agent {
     messages: Vec<Message>,
     session: SessionUsage,
     last_usage: Usage,
+    /// Messages the last request carried, so the provider's reported input
+    /// count can be extended by what was added since. `None` after the
+    /// history was shrunk, when that count no longer describes it.
+    last_request_len: Option<usize>,
+    /// The environment section, read once on first use.
+    environment: OnceLock<String>,
 }
 
 impl Agent {
@@ -115,6 +161,8 @@ impl Agent {
             messages: Vec::new(),
             session: SessionUsage::default(),
             last_usage: Usage::default(),
+            last_request_len: None,
+            environment: OnceLock::new(),
         }
     }
 
@@ -291,6 +339,7 @@ impl Agent {
             return false;
         };
         self.messages.truncate(index);
+        self.last_request_len = None;
         true
     }
 
@@ -329,7 +378,7 @@ impl Agent {
     /// figures describe the request the turn loop would actually build.
     #[must_use]
     pub fn context_audit(&self) -> ContextAudit {
-        audit_context(&self.config.system, &self.messages, &self.registry)
+        audit_context(&self.system_text(), &self.messages, &self.registry)
     }
 
     /// Run one prompt to completion.
@@ -416,69 +465,115 @@ impl Agent {
             steps += 1;
             let _ = self.drain_steering();
 
-            let request = ChatRequest {
-                model: self.config.model.clone(),
-                system: self.config.system.clone(),
-                messages: self.messages.clone(),
-                tools: tool_specs(&self.registry),
-                max_tokens: self.config.max_tokens,
+            // A history rebuilt from a store, or cut by a cancel, may hold a
+            // call with no result; no provider accepts that shape.
+            let _ = repair_tool_pairs(&mut self.messages);
+            self.fit_context(on_event).await;
+
+            let mut retries = 0u32;
+            let mut shrunk = false;
+            let (turn_text, calls, stop_reason) = loop {
+                let request = self.request(self.messages.clone(), tool_specs(&self.registry));
+                self.last_request_len = Some(self.messages.len());
+                let mut turn_text = String::new();
+                let mut assembler = ToolCallAssembler::default();
+                let mut stop_reason = StopReason::EndTurn;
+                // Whether anything reached the person; after that a retry
+                // would show the same text twice.
+                let mut shown = false;
+                // Whether the response began. A failure before that already
+                // went through the client's own connection retries.
+                let mut started = false;
+                let mut stream = self.provider.stream(request);
+                let failure = loop {
+                    let next = tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => {
+                            on_event(&AgentEvent::Cancelled);
+                            stop = StopReason::Other("cancelled".to_owned());
+                            break 'outer;
+                        }
+                        next = stream.next() => next,
+                    };
+                    let Some(event) = next else { break None };
+                    started |= event.is_ok();
+                    match event {
+                        Err(source) => break Some(source),
+                        Ok(StreamEvent::TextDelta(delta)) => {
+                            shown = true;
+                            turn_text.push_str(&delta);
+                            on_event(&AgentEvent::Text(delta));
+                        }
+                        Ok(StreamEvent::ToolCallDelta {
+                            index,
+                            id,
+                            name,
+                            arguments,
+                        }) => {
+                            shown = true;
+                            assembler.push(index, id, name, &arguments);
+                        }
+                        Ok(StreamEvent::Usage(usage)) => {
+                            run_usage.input_tokens += usage.input_tokens;
+                            run_usage.output_tokens += usage.output_tokens;
+                            self.session.input_tokens += usage.input_tokens;
+                            self.session.output_tokens += usage.output_tokens;
+                            self.last_usage = usage;
+                            on_event(&AgentEvent::Usage(usage));
+                        }
+                        Ok(StreamEvent::Done(reason)) => {
+                            // The usage chunk follows the finish reason, so the
+                            // stream is read to its end before the turn closes.
+                            stop_reason = reason;
+                        }
+                    }
+                };
+                drop(stream);
+                let Some(source) = failure else {
+                    break (turn_text, assembler.finish(), stop_reason);
+                };
+                if !shown && !shrunk && source.is_context_overflow() {
+                    shrunk = true;
+                    on_event(&AgentEvent::Notice(
+                        "the conversation is too long for the model; shrinking it and retrying"
+                            .to_owned(),
+                    ));
+                    let limit = self.context_limit().unwrap_or(0);
+                    self.shrink(on_event, limit, true).await;
+                    continue;
+                }
+                let overloaded = matches!(source, ProviderError::Http { status: 529, .. });
+                if !shown
+                    && (started || overloaded)
+                    && retries < STREAM_RETRIES
+                    && niki_provider::retry::is_retryable(&source)
+                {
+                    retries += 1;
+                    let wait = retry_wait(retries);
+                    on_event(&AgentEvent::Notice(format!(
+                        "{source}; retrying in {}s",
+                        wait.as_secs()
+                    )));
+                    tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => {
+                            on_event(&AgentEvent::Cancelled);
+                            stop = StopReason::Other("cancelled".to_owned());
+                            break 'outer;
+                        }
+                        () = tokio::time::sleep(wait) => {}
+                    }
+                    continue;
+                }
+                // A failed turn is announced like a finished one, with
+                // `error` as the reason.
+                self.fire_turn_end("error", steps, tool_calls, &last_text);
+                return Err(AgentError::Provider {
+                    provider: self.provider.name().to_owned(),
+                    source,
+                });
             };
 
-            let mut turn_text = String::new();
-            let mut assembler = ToolCallAssembler::default();
-            let mut stop_reason = StopReason::EndTurn;
-            let mut stream = self.provider.stream(request);
-            loop {
-                let next = tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => {
-                        on_event(&AgentEvent::Cancelled);
-                        stop = StopReason::Other("cancelled".to_owned());
-                        break 'outer;
-                    }
-                    next = stream.next() => next,
-                };
-                let Some(event) = next else { break };
-                let event = match event {
-                    Ok(event) => event,
-                    Err(source) => {
-                        // A failed turn is announced like a finished one, with
-                        // `error` as the reason.
-                        self.fire_turn_end("error", steps, tool_calls, &last_text);
-                        return Err(AgentError::Provider {
-                            provider: self.provider.name().to_owned(),
-                            source,
-                        });
-                    }
-                };
-                match event {
-                    StreamEvent::TextDelta(delta) => {
-                        turn_text.push_str(&delta);
-                        on_event(&AgentEvent::Text(delta));
-                    }
-                    StreamEvent::ToolCallDelta {
-                        index,
-                        id,
-                        name,
-                        arguments,
-                    } => assembler.push(index, id, name, &arguments),
-                    StreamEvent::Usage(usage) => {
-                        run_usage.input_tokens += usage.input_tokens;
-                        run_usage.output_tokens += usage.output_tokens;
-                        self.session.input_tokens += usage.input_tokens;
-                        self.session.output_tokens += usage.output_tokens;
-                        self.last_usage = usage;
-                        on_event(&AgentEvent::Usage(usage));
-                    }
-                    StreamEvent::Done(reason) => {
-                        // The usage chunk follows the finish reason, so the
-                        // stream is read to its end before the turn closes.
-                        stop_reason = reason;
-                    }
-                }
-            }
-
-            let calls = assembler.finish();
             self.messages.push(Message {
                 role: Role::Assistant,
                 content: turn_text.clone(),
@@ -496,41 +591,63 @@ impl Agent {
                 break 'outer;
             }
 
-            for call in calls {
+            let mut index = 0;
+            while index < calls.len() {
                 if cancel.is_cancelled() {
+                    self.answer_unfinished(&calls[index..]);
                     on_event(&AgentEvent::Cancelled);
                     stop = StopReason::Other("cancelled".to_owned());
                     break 'outer;
                 }
+                let end = self.parallel_end(&calls, index);
+                if end - index > 1 {
+                    // Reads that change nothing run side by side; their events
+                    // are reported in order once all of them are back, so a
+                    // view pairs every start with its own end.
+                    let batch = &calls[index..end];
+                    let runs = tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => None,
+                        runs = futures_util::future::join_all(
+                            batch.iter().map(|call| self.execute_ungated(call)),
+                        ) => Some(runs),
+                    };
+                    let Some(runs) = runs else {
+                        self.answer_unfinished(&calls[index..]);
+                        on_event(&AgentEvent::Cancelled);
+                        stop = StopReason::Other("cancelled".to_owned());
+                        break 'outer;
+                    };
+                    for (call, run) in batch.iter().zip(runs) {
+                        on_event(&AgentEvent::ToolStart {
+                            name: call.name.clone(),
+                            arguments: call.arguments.clone(),
+                        });
+                        self.finish_call(call, run, on_event);
+                        tool_calls += 1;
+                    }
+                    index = end;
+                    continue;
+                }
+                let call = &calls[index];
                 on_event(&AgentEvent::ToolStart {
                     name: call.name.clone(),
                     arguments: call.arguments.clone(),
                 });
                 let run = tokio::select! {
                     biased;
-                    () = cancel.cancelled() => {
-                        on_event(&AgentEvent::Cancelled);
-                        stop = StopReason::Other("cancelled".to_owned());
-                        break 'outer;
-                    }
-                    run = self.execute(&call) => run,
+                    () = cancel.cancelled() => None,
+                    run = self.execute(call) => Some(run),
                 };
-                for notice in &run.notices {
-                    on_event(&AgentEvent::Notice(notice.clone()));
-                }
-                for mutation in &run.mutations {
-                    on_event(&AgentEvent::Mutation(mutation.clone()));
-                }
-                on_event(&AgentEvent::ToolEnd {
-                    name: call.name.clone(),
-                    output: run.output.clone(),
-                    is_error: run.is_error,
-                    execution: run.execution.clone(),
-                });
-                self.messages.push(Message::tool_result_with_images(
-                    &call, run.output, run.images,
-                ));
+                let Some(run) = run else {
+                    self.answer_unfinished(&calls[index..]);
+                    on_event(&AgentEvent::Cancelled);
+                    stop = StopReason::Other("cancelled".to_owned());
+                    break 'outer;
+                };
+                self.finish_call(call, run, on_event);
                 tool_calls += 1;
+                index += 1;
             }
         }
 
@@ -579,42 +696,41 @@ impl Agent {
 
         let mut request_messages = self.messages[..split].to_vec();
         request_messages.push(Message::user(COMPACT_INSTRUCTION));
-        let request = ChatRequest {
-            model: self.config.model.clone(),
-            system: self.config.system.clone(),
-            messages: request_messages,
-            tools: Vec::new(),
-            max_tokens: self.config.max_tokens,
-        };
+        let request = self.request(request_messages, Vec::new());
+        let (summary, usage) =
+            summarise(provider, request)
+                .await
+                .map_err(|source| AgentError::Provider {
+                    provider: provider.name().to_owned(),
+                    source,
+                })?;
+        self.count_side_request(usage);
+        Ok(self.apply_summary(split, &summary))
+    }
 
-        let mut summary = String::new();
-        let mut stream = provider.stream(request);
-        while let Some(event) = stream.next().await {
-            match event.map_err(|source| AgentError::Provider {
-                provider: provider.name().to_owned(),
-                source,
-            })? {
-                StreamEvent::TextDelta(delta) => summary.push_str(&delta),
-                StreamEvent::Usage(usage) => {
-                    self.session.input_tokens += usage.input_tokens;
-                    self.session.output_tokens += usage.output_tokens;
-                    self.last_usage = usage;
-                }
-                StreamEvent::ToolCallDelta { .. } | StreamEvent::Done(_) => {}
-            }
-        }
-
+    /// Replace `messages[..split]` with `summary`, unless it is empty.
+    fn apply_summary(&mut self, split: usize, summary: &str) -> Compaction {
         let summary = summary.trim();
         if summary.is_empty() {
-            return Ok(Compaction::default());
+            return Compaction::default();
         }
         let content = format!("Summary of the earlier conversation:\n\n{summary}");
         let summary_tokens = estimate_text_tokens(&content);
         self.replace_older(split, content);
-        Ok(Compaction {
+        Compaction {
             replaced: split,
             summary_tokens,
-        })
+        }
+    }
+
+    /// Add a request that is not a model turn (a summary, a recap) to the
+    /// session's spending. Its input count says nothing about the history, so
+    /// the next budget check estimates instead of extending it.
+    fn count_side_request(&mut self, usage: Usage) {
+        self.session.input_tokens += usage.input_tokens;
+        self.session.output_tokens += usage.output_tokens;
+        self.last_usage = usage;
+        self.last_request_len = None;
     }
 
     /// Ask the provider to recap where the conversation stands, without
@@ -633,29 +749,15 @@ impl Agent {
         }
         let mut request_messages = self.messages.clone();
         request_messages.push(Message::user(RECAP_INSTRUCTION));
-        let request = ChatRequest {
-            model: self.config.model.clone(),
-            system: self.config.system.clone(),
-            messages: request_messages,
-            tools: Vec::new(),
-            max_tokens: self.config.max_tokens,
-        };
-        let mut summary = String::new();
-        let mut stream = provider.stream(request);
-        while let Some(event) = stream.next().await {
-            match event.map_err(|source| AgentError::Provider {
-                provider: provider.name().to_owned(),
-                source,
-            })? {
-                StreamEvent::TextDelta(delta) => summary.push_str(&delta),
-                StreamEvent::Usage(usage) => {
-                    self.session.input_tokens += usage.input_tokens;
-                    self.session.output_tokens += usage.output_tokens;
-                    self.last_usage = usage;
-                }
-                StreamEvent::ToolCallDelta { .. } | StreamEvent::Done(_) => {}
-            }
-        }
+        let request = self.request(request_messages, Vec::new());
+        let (summary, usage) =
+            summarise(provider, request)
+                .await
+                .map_err(|source| AgentError::Provider {
+                    provider: provider.name().to_owned(),
+                    source,
+                })?;
+        self.count_side_request(usage);
         Ok(summary.trim().to_owned())
     }
 
@@ -692,6 +794,190 @@ impl Agent {
         messages.push(Message::assistant(content));
         messages.extend_from_slice(&self.messages[split..]);
         self.messages = messages;
+        self.last_request_len = None;
+    }
+
+    /// The system text a request carries: the configured prompt, then the
+    /// environment section when it is enabled.
+    fn system_text(&self) -> String {
+        if !self.config.environment {
+            return self.config.system.clone();
+        }
+        let environment = self
+            .environment
+            .get_or_init(|| crate::environment::describe(&self.ctx.root));
+        if self.config.system.is_empty() {
+            return environment.clone();
+        }
+        format!("{}\n\n{environment}", self.config.system)
+    }
+
+    /// A request to this agent's model with `messages` and `tools`.
+    fn request(&self, messages: Vec<Message>, tools: Vec<ToolSpec>) -> ChatRequest {
+        ChatRequest {
+            model: self.config.model.clone(),
+            system: self.system_text(),
+            messages,
+            tools,
+            max_tokens: self.config.max_tokens,
+        }
+    }
+
+    /// The prompt size above which the conversation is shrunk before a
+    /// request: four fifths of what the window leaves after the answer.
+    fn context_limit(&self) -> Option<usize> {
+        let window = self
+            .config
+            .context_window
+            .or_else(|| niki_provider::models::context_window(&self.config.model))?;
+        let room = usize::try_from(window)
+            .unwrap_or(usize::MAX)
+            .saturating_sub(self.config.max_tokens as usize);
+        Some(room / 5 * 4)
+    }
+
+    /// The best available estimate of the next request's prompt tokens.
+    ///
+    /// The provider's count for the last request, plus an estimate of what was
+    /// added since, is closer than a character count of everything; when there
+    /// is no such count the estimate covers the system prompt, the tool
+    /// schemas and the conversation. The larger of the two is used.
+    fn estimated_prompt(&self) -> usize {
+        let estimate =
+            audit_context(&self.system_text(), &self.messages, &self.registry).total_tokens();
+        let reported = match self.last_request_len {
+            Some(len) if len <= self.messages.len() && self.last_usage.input_tokens > 0 => {
+                usize::try_from(self.last_usage.input_tokens).unwrap_or(usize::MAX)
+                    + estimate_tokens(&self.messages[len..])
+            }
+            _ => 0,
+        };
+        estimate.max(reported)
+    }
+
+    /// Shrink the conversation before a request that would not fit.
+    async fn fit_context<F>(&mut self, on_event: &mut F)
+    where
+        F: FnMut(&AgentEvent),
+    {
+        let Some(limit) = self.context_limit() else {
+            return;
+        };
+        if self.estimated_prompt() > limit {
+            self.shrink(on_event, limit, false).await;
+        }
+    }
+
+    /// Make the conversation smaller, cheapest step first, and say what was
+    /// done.
+    ///
+    /// Older tool output goes first: the model has read it, and the call and
+    /// its result stay in place. Then the turns before the current one are
+    /// summarised through this agent's provider. Last, all but the newest tool
+    /// result are cleared. `forced` runs every step, for a request the
+    /// provider already refused; otherwise each step runs only while the
+    /// estimate is above `limit`.
+    async fn shrink<F>(&mut self, on_event: &mut F, limit: usize, forced: bool)
+    where
+        F: FnMut(&AgentEvent),
+    {
+        let before = self.estimated_prompt();
+        let over = |agent: &Self| forced || agent.estimated_prompt() > limit;
+        let mut done = Vec::new();
+
+        let elided = elide_tool_results(&mut self.messages, KEEP_RECENT_RESULTS);
+        if elided > 0 {
+            self.last_request_len = None;
+            done.push(format!("cleared {}", plural(elided, "older tool result")));
+        }
+        if over(self) {
+            match self.fold_older(1).await {
+                Ok(compaction) if compaction.replaced > 0 => done.push(format!(
+                    "summarised {}",
+                    plural(compaction.replaced, "earlier message")
+                )),
+                Ok(_) => {}
+                Err(error) => done.push(format!("could not summarise earlier turns ({error})")),
+            }
+        }
+        if over(self) {
+            let more = elide_tool_results(&mut self.messages, 1);
+            if more > 0 {
+                self.last_request_len = None;
+                done.push(format!("cleared {}", plural(more, "more tool result")));
+            }
+        }
+        if done.is_empty() {
+            return;
+        }
+        on_event(&AgentEvent::Notice(format!(
+            "context: {} (about {before} to {} tokens)",
+            done.join("; "),
+            self.estimated_prompt()
+        )));
+    }
+
+    /// Summarise the turns older than the last `keep_last` through this
+    /// agent's own provider.
+    async fn fold_older(&mut self, keep_last: usize) -> Result<Compaction, ProviderError> {
+        let split = keep_from(&self.messages, keep_last);
+        if split == 0 {
+            return Ok(Compaction::default());
+        }
+        let mut request_messages = self.messages[..split].to_vec();
+        request_messages.push(Message::user(COMPACT_INSTRUCTION));
+        let request = self.request(request_messages, Vec::new());
+        let (summary, usage) = summarise(self.provider.as_ref(), request).await?;
+        self.count_side_request(usage);
+        Ok(self.apply_summary(split, &summary))
+    }
+
+    /// Give every call in `calls` a result saying it was cancelled, so the
+    /// history stays a shape every provider accepts.
+    fn answer_unfinished(&mut self, calls: &[ToolCall]) {
+        for call in calls {
+            self.messages.push(Message::tool_result(call, CANCELLED));
+        }
+    }
+
+    /// The end of the run of calls starting at `start` that may execute
+    /// together; `start + 1` when the call at `start` must run alone.
+    fn parallel_end(&self, calls: &[ToolCall], start: usize) -> usize {
+        let safe = |call: &ToolCall| {
+            self.registry
+                .get(&call.name)
+                .is_some_and(|tool| tool.parallel_safe())
+        };
+        let mut end = start + 1;
+        if !safe(&calls[start]) {
+            return end;
+        }
+        while end < calls.len() && end - start < MAX_PARALLEL && safe(&calls[end]) {
+            end += 1;
+        }
+        end
+    }
+
+    /// Report one finished call and add its result to the history.
+    fn finish_call<F>(&mut self, call: &ToolCall, run: ToolRun, on_event: &mut F)
+    where
+        F: FnMut(&AgentEvent),
+    {
+        for notice in &run.notices {
+            on_event(&AgentEvent::Notice(notice.clone()));
+        }
+        for mutation in &run.mutations {
+            on_event(&AgentEvent::Mutation(mutation.clone()));
+        }
+        on_event(&AgentEvent::ToolEnd {
+            name: call.name.clone(),
+            output: run.output.clone(),
+            is_error: run.is_error,
+            execution: run.execution.clone(),
+        });
+        self.messages.push(Message::tool_result_with_images(
+            call, run.output, run.images,
+        ));
     }
 
     /// Append the lines steered since the last step and say whether any came.
@@ -737,30 +1023,40 @@ impl Agent {
         outcome
     }
 
+    /// Run one call through the approval gate.
     async fn execute(&mut self, call: &ToolCall) -> ToolRun {
+        let prepared = match self.prepare(call) {
+            Ok(prepared) => prepared,
+            Err(run) => return *run,
+        };
+        let gate = self.gate(&call.name, &prepared.args).await;
+        self.invoke(call, prepared, gate).await
+    }
+
+    /// Run one call of a [`parallel_safe`](niki_tools::Tool::parallel_safe)
+    /// tool. Such a tool never asks for approval and never writes, so the gate
+    /// has nothing to decide and the call can share the agent with others.
+    async fn execute_ungated(&self, call: &ToolCall) -> ToolRun {
+        let prepared = match self.prepare(call) {
+            Ok(prepared) => prepared,
+            Err(run) => return *run,
+        };
+        self.invoke(call, prepared, Ok(())).await
+    }
+
+    /// Check the call names a tool, parse its arguments and run `PreToolUse`.
+    /// A call that cannot go further is the error value: the run to report.
+    fn prepare(&self, call: &ToolCall) -> Result<Prepared, Box<ToolRun>> {
         let mut notices = Vec::new();
         if self.registry.get(&call.name).is_none() {
-            return ToolRun {
-                output: format!("error: there is no tool named {:?}", call.name),
-                is_error: true,
+            return Err(Box::new(ToolRun::failed(
+                format!("error: there is no tool named {:?}", call.name),
                 notices,
-                images: Vec::new(),
-                execution: None,
-                mutations: Vec::new(),
-            };
+            )));
         }
         let args = match parse_arguments(&call.arguments) {
             Ok(args) => args,
-            Err(message) => {
-                return ToolRun {
-                    output: message,
-                    is_error: true,
-                    notices,
-                    images: Vec::new(),
-                    execution: None,
-                    mutations: Vec::new(),
-                };
-            }
+            Err(message) => return Err(Box::new(ToolRun::failed(message, notices))),
         };
 
         let mut context = Vec::new();
@@ -780,36 +1076,43 @@ impl Agent {
                 // `PostToolUse` for it; the reason is the tool result.
                 let mut output = message;
                 append_context(&mut output, &outcome.context);
-                return ToolRun {
-                    output,
-                    is_error: true,
-                    notices,
-                    images: Vec::new(),
-                    execution: None,
-                    mutations: Vec::new(),
-                };
+                return Err(Box::new(ToolRun::failed(output, notices)));
             }
             context.extend(outcome.context);
         }
+        Ok(Prepared {
+            args,
+            notices,
+            context,
+        })
+    }
 
+    /// Run a prepared call that `gate` admitted, then `PostToolUse`.
+    async fn invoke(
+        &self,
+        call: &ToolCall,
+        prepared: Prepared,
+        gate: Result<(), String>,
+    ) -> ToolRun {
+        let Prepared {
+            args,
+            mut notices,
+            mut context,
+        } = prepared;
         let started = Instant::now();
         let mut images = Vec::new();
         let mut execution: Option<CommandOutcome> = None;
         let mut mutations = Vec::new();
-        let (mut output, is_error) = match self.gate(&call.name, &args).await {
+        let (mut output, is_error) = match gate {
             Err(refusal) => (refusal, true),
             Ok(()) => {
-                // INFALLIBLE: the registry was checked above and nothing
+                // INFALLIBLE: `prepare` checked the registry and nothing
                 // between the two lookups can remove a tool.
                 let Some(handle) = self.registry.get(&call.name) else {
-                    return ToolRun {
-                        output: format!("error: there is no tool named {:?}", call.name),
-                        is_error: true,
+                    return ToolRun::failed(
+                        format!("error: there is no tool named {:?}", call.name),
                         notices,
-                        images: Vec::new(),
-                        execution: None,
-                        mutations: Vec::new(),
-                    };
+                    );
                 };
                 match handle.run(args.clone(), &self.ctx).await {
                     Ok(output) => {
@@ -1017,6 +1320,76 @@ struct ToolRun {
     images: Vec<niki_provider::Image>,
     execution: Option<CommandOutcome>,
     mutations: Vec<niki_tools::FileMutation>,
+}
+
+impl ToolRun {
+    /// A call that ended before its tool ran.
+    fn failed(output: String, notices: Vec<String>) -> Self {
+        Self {
+            output,
+            is_error: true,
+            notices,
+            images: Vec::new(),
+            execution: None,
+            mutations: Vec::new(),
+        }
+    }
+}
+
+/// A call whose arguments parsed and whose `PreToolUse` let it through.
+struct Prepared {
+    args: Value,
+    notices: Vec<String>,
+    context: Vec<String>,
+}
+
+/// Tool results the first shrinking step keeps whole.
+const KEEP_RECENT_RESULTS: usize = 4;
+
+/// Calls that may run side by side at most.
+const MAX_PARALLEL: usize = 8;
+
+/// Times a model request is sent again after its stream began and then broke
+/// before showing anything, or reported an overload. A failure to connect is
+/// not resent here: the provider client has already retried it.
+const STREAM_RETRIES: u32 = 2;
+
+/// The result a call gets when the person cancelled the turn before it ended.
+const CANCELLED: &str = "error: the person cancelled the turn before this call finished";
+
+/// How long to wait before the `retry`th resend: 2 s, then 6 s.
+fn retry_wait(retry: u32) -> std::time::Duration {
+    std::time::Duration::from_secs(2 * 3u64.pow(retry.saturating_sub(1).min(3)))
+}
+
+/// `count` and a noun, in the plural when it is not one.
+fn plural(count: usize, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+/// Stream a request that wants text only and collect the answer.
+async fn summarise(
+    provider: &dyn Provider,
+    request: ChatRequest,
+) -> Result<(String, Usage), ProviderError> {
+    let mut text = String::new();
+    let mut usage = Usage::default();
+    let mut stream = provider.stream(request);
+    while let Some(event) = stream.next().await {
+        match event? {
+            StreamEvent::TextDelta(delta) => text.push_str(&delta),
+            StreamEvent::Usage(reported) => {
+                usage.input_tokens += reported.input_tokens;
+                usage.output_tokens += reported.output_tokens;
+            }
+            StreamEvent::ToolCallDelta { .. } | StreamEvent::Done(_) => {}
+        }
+    }
+    Ok((text, usage))
 }
 
 /// Rules chosen with "allow for this session".

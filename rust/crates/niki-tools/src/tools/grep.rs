@@ -57,6 +57,10 @@ impl Tool for Grep {
         "grep"
     }
 
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "Search workspace files with a regular expression, honouring .gitignore. \
          Returns path:line:text for each match (context rows use path-line-text), \

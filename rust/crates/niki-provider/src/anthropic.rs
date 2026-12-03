@@ -71,7 +71,7 @@ impl AnthropicProvider {
     }
 
     fn body(&self, request: &ChatRequest) -> Value {
-        let tools: Vec<Value> = request
+        let mut tools: Vec<Value> = request
             .tools
             .iter()
             .map(|tool| {
@@ -82,14 +82,58 @@ impl AnthropicProvider {
                 })
             })
             .collect();
-        json!({
+        // Prompt caching: the system text, the tool list and the conversation
+        // so far are a stable prefix from one step to the next, so each gets a
+        // breakpoint and a step pays for only what it added. Three of the four
+        // breakpoints the API allows are used; a prompt below the model's
+        // minimum cacheable size is simply not cached.
+        if let Some(last) = tools.last_mut() {
+            last["cache_control"] = ephemeral();
+        }
+        let mut messages: Vec<Value> = request.messages.iter().map(encode_message).collect();
+        mark_last_block(&mut messages);
+        let mut body = json!({
             "model": request.model,
             "max_tokens": request.max_tokens,
-            "system": request.system,
-            "messages": request.messages.iter().map(encode_message).collect::<Vec<_>>(),
+            "messages": messages,
             "tools": tools,
             "stream": true,
-        })
+        });
+        if !request.system.is_empty() {
+            body["system"] = json!([{
+                "type": "text",
+                "text": request.system,
+                "cache_control": ephemeral(),
+            }]);
+        }
+        body
+    }
+}
+
+/// The cache breakpoint marker.
+fn ephemeral() -> Value {
+    json!({"type": "ephemeral"})
+}
+
+/// Put a cache breakpoint on the newest content block that can carry one.
+///
+/// An empty text block cannot, so it is skipped.
+fn mark_last_block(messages: &mut [Value]) {
+    let Some(blocks) = messages
+        .last_mut()
+        .and_then(|message| message.get_mut("content"))
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    if let Some(block) = blocks.iter_mut().rev().find(|block| {
+        block.get("type").and_then(Value::as_str) != Some("text")
+            || block
+                .get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.is_empty())
+    }) {
+        block["cache_control"] = ephemeral();
     }
 }
 
@@ -241,13 +285,13 @@ impl ParseState {
             .unwrap_or_default();
         match kind {
             "message_start" => {
-                if let Some(tokens) = value
-                    .get("message")
-                    .and_then(|m| m.get("usage"))
-                    .and_then(|u| u.get("input_tokens"))
-                    .and_then(Value::as_u64)
-                {
-                    self.input_tokens = tokens;
+                // Cached prompt tokens are reported apart from the rest; the
+                // context the model read is all three together.
+                if let Some(usage) = value.get("message").and_then(|m| m.get("usage")) {
+                    let count = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
+                    self.input_tokens = count("input_tokens")
+                        + count("cache_read_input_tokens")
+                        + count("cache_creation_input_tokens");
                 }
                 Ok(Vec::new())
             }
@@ -315,15 +359,35 @@ impl ParseState {
             "message_stop" => Ok(vec![StreamEvent::Done(
                 self.stop.clone().unwrap_or(StopReason::EndTurn),
             )]),
-            "error" => Err(ProviderError::Decode {
-                provider: provider.to_owned(),
-                detail: value
-                    .get("error")
+            "error" => {
+                let error = value.get("error");
+                let message = error
                     .and_then(|e| e.get("message"))
                     .and_then(Value::as_str)
                     .unwrap_or("stream error")
-                    .to_owned(),
-            }),
+                    .to_owned();
+                // An overload or a transient server fault mid-stream is the
+                // same answer the status line would have given; keeping it an
+                // HTTP error lets the caller retry when nothing was shown yet.
+                let status = match error.and_then(|e| e.get("type")).and_then(Value::as_str) {
+                    Some("overloaded_error") => Some(529),
+                    Some("api_error") => Some(500),
+                    Some("rate_limit_error") => Some(429),
+                    Some("request_too_large") => Some(413),
+                    _ => None,
+                };
+                Err(match status {
+                    Some(status) => ProviderError::Http {
+                        provider: provider.to_owned(),
+                        status,
+                        body: message,
+                    },
+                    None => ProviderError::Decode {
+                        provider: provider.to_owned(),
+                        detail: message,
+                    },
+                })
+            }
             _ => Ok(Vec::new()),
         }
     }

@@ -46,6 +46,11 @@ export const CHANGELOG: ChangelogRelease[] = [
       {
         "title": "Changed",
         "items": [
+          "The agent's instructions are rewritten: read before changing, make the smallest complete change, run the project's checks, never run destructive commands unasked, and report what was verified. The system prompt now ends with the workspace root, the platform and shell, the date, and the git branch with the count of changed tracked files.",
+          "A long turn shrinks its own conversation before the next request would pass about four fifths of the model's context window: older tool output first, then a summary of earlier turns, with a `context:` notice. A request the provider refuses as too long is shrunk and sent once more. The window comes from the model's published figure, and the status bar now shows the context as a percentage for known models.",
+          "Consecutive `read_file`, `list_dir`, `grep` and `glob` calls in one answer run at the same time.",
+          "Anthropic requests mark the system prompt, the tools and the newest message for prompt caching, and cached input counts toward the context figure.",
+          "A provider stream that broke after it began, or answered overloaded, before showing anything is sent again up to twice. The client now makes four attempts with backoff up to 8 seconds and honours a `Retry-After` up to 20 seconds; 529 is retried.",
           "`read_file` numbers its lines (`<number><TAB><text>`), cuts a line longer than 2,000 bytes with a note, and ends a partial page with the next `offset` to use and the file's line count.",
           "`edit_file` finds text that differs only in line endings, trailing spaces or indentation, as long as the match is unique, and says which rule matched. It also strips line numbers copied from `read_file`. A miss names the closest lines in the file, an ambiguous match names the lines it occurs on, and `edits` applies several changes to one file as a unit: all of them or none.",
           "`grep` and `glob` honour `.gitignore` as git does, including nested files, `!` negation and `.git/info/exclude`. `grep` adds `case_insensitive`, `context`, and `output_mode` (`content`, `files_with_matches`, `count`), searches files in parallel, cuts long lines, and says when it found nothing or stopped at the output cap. `glob` adds `path` and `sort=modified`. A bare `glob` filter in `grep` such as `*.rs` now matches at any depth."
@@ -57,6 +62,7 @@ export const CHANGELOG: ChangelogRelease[] = [
           "`niki` with no config and no model now opens the app; it asks for a model only when a prompt needs inference. `/connect` and `[models].default` work without a restart, and headless runs keep their no-model error.",
           "A shell command that exits nonzero is reported as a failed outcome in text, JSON and JSONL, not only inside the output string.",
           "The UI guide's headings render, `/img` is registered, and saved `[ui].glyphs` is honoured at startup instead of being read only from `NIKI_ASCII`.",
+          "Cancelling a turn while a tool runs no longer leaves a tool call without a result in the history, which made the next request fail; a history that has one is repaired before it is sent.",
           "Hooks receive `edit_file`, `write_file` and `read_file` arguments when a model sends the long names (`file_path`, `old_string`, `new_string`); they were dropped before."
         ]
       },

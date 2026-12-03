@@ -12,6 +12,10 @@ impl Tool for ListDir {
         "list_dir"
     }
 
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "List the entries of a workspace directory. Directories end with a slash."
     }

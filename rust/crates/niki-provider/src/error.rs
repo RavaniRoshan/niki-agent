@@ -86,6 +86,44 @@ impl ProviderError {
     pub fn is_retryable_status(status: u16) -> bool {
         crate::retry::is_retryable_status(status)
     }
+
+    /// Whether the provider refused the request because it is too large for
+    /// the model's context (or for the account's per-request token budget).
+    ///
+    /// Vendors word this differently and none shares a code, so the body is
+    /// read for the phrases they use. Shrinking the conversation is the fix in
+    /// every case, which is what the turn loop does with this answer.
+    #[must_use]
+    pub fn is_context_overflow(&self) -> bool {
+        match self {
+            Self::Http { status, body, .. } => {
+                matches!(status, 400 | 413 | 422) && mentions_context_limit(body)
+            }
+            Self::Decode { detail, .. } => mentions_context_limit(detail),
+            _ => false,
+        }
+    }
+}
+
+/// Whether an error text says the prompt does not fit.
+fn mentions_context_limit(text: &str) -> bool {
+    const PHRASES: [&str; 13] = [
+        "context length",
+        "context_length",
+        "context window",
+        "maximum context",
+        "prompt is too long",
+        "input is too long",
+        "too many tokens",
+        "too many input tokens",
+        "reduce the length",
+        "exceeds the context",
+        "request too large",
+        "tokens exceeds",
+        "input length",
+    ];
+    let text = text.to_ascii_lowercase();
+    PHRASES.iter().any(|phrase| text.contains(phrase))
 }
 
 /// Whether a response body refuses image input.

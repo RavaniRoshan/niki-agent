@@ -69,15 +69,16 @@ impl Status {
     /// Build a status line for a fresh session.
     #[must_use]
     pub fn new(model: impl Into<String>, mode: Mode, cwd: impl Into<String>) -> Self {
+        let model = model.into();
         Self {
-            model: model.into(),
+            context_window: window_for(&model),
+            model,
             mode,
             writes: WriteAccess::default(),
             turn: TurnState::Idle,
             tokens: Usage::default(),
             context: None,
             usage: None,
-            context_window: None,
             git_branch: None,
             cwd: cwd.into(),
             execution: niki_exec::Profile::Host,
@@ -92,6 +93,13 @@ impl Status {
     /// Name the checked-out branch, if the workspace has one.
     pub fn set_branch(&mut self, branch: Option<String>) {
         self.git_branch = branch.filter(|branch| !branch.is_empty() && branch != "HEAD");
+    }
+
+    /// Switch the model the bar names, and the context window it measures
+    /// against.
+    pub fn set_model(&mut self, spec: &str) {
+        spec.clone_into(&mut self.model);
+        self.context_window = window_for(spec);
     }
 
     /// Remember the agent's context report and session usage.
@@ -351,6 +359,12 @@ pub fn describe_context(report: ContextReport, usage: SessionUsage) -> String {
         report.steps,
         format_tokens(usage.total_tokens()),
     )
+}
+
+/// The published context window for a `provider:model` spec, when known.
+fn window_for(spec: &str) -> Option<usize> {
+    let model = spec.split_once(':').map_or(spec, |(_, model)| model);
+    niki_provider::models::context_window(model).and_then(|window| usize::try_from(window).ok())
 }
 
 #[cfg(test)]

@@ -617,3 +617,67 @@ async fn a_response_that_refuses_images_becomes_one_sentence_naming_the_model() 
     assert!(text.contains("does not accept image input"), "{text}");
     assert!(text.contains("small-model"), "{text}");
 }
+
+#[test]
+fn anthropic_marks_the_system_the_tools_and_the_newest_block_for_caching() {
+    let call = niki_provider::ToolCall {
+        id: "call-1".to_owned(),
+        name: "read_file".to_owned(),
+        arguments: "{}".to_owned(),
+    };
+    let body = anthropic_body_for(vec![
+        Message::user("read it"),
+        Message {
+            role: niki_provider::Role::Assistant,
+            content: String::new(),
+            images: Vec::new(),
+            tool_calls: vec![call.clone()],
+            tool_call_id: None,
+        },
+        Message::tool_result(&call, "contents"),
+    ]);
+    let ephemeral = serde_json::json!({"type": "ephemeral"});
+    assert_eq!(body["system"][0]["text"], "be brief");
+    assert_eq!(body["system"][0]["cache_control"], ephemeral);
+    let tools = body["tools"].as_array().expect("tools");
+    assert_eq!(tools.last().expect("a tool")["cache_control"], ephemeral);
+    let messages = body["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[2]["content"][0]["cache_control"], ephemeral);
+    assert!(
+        messages[0]["content"][0].get("cache_control").is_none(),
+        "only the newest block is a breakpoint"
+    );
+}
+
+#[test]
+fn context_overflow_answers_are_recognised_across_vendors() {
+    let http = |status: u16, body: &str| ProviderError::Http {
+        provider: "p".to_owned(),
+        status,
+        body: body.to_owned(),
+    };
+    for (status, body) in [
+        (400, "prompt is too long: 210000 tokens > 200000 maximum"),
+        (
+            400,
+            "This model's maximum context length is 128000 tokens. Please reduce the length of the messages.",
+        ),
+        (400, "{\"error\":{\"code\":\"context_length_exceeded\"}}"),
+        (
+            413,
+            "Request too large for model llama-3.3-70b on tokens per minute",
+        ),
+    ] {
+        assert!(http(status, body).is_context_overflow(), "{status} {body}");
+    }
+    assert!(!http(400, "invalid api key").is_context_overflow());
+    assert!(!http(500, "maximum context length").is_context_overflow());
+    assert!(
+        !ProviderError::Transport {
+            provider: "p".to_owned(),
+            detail: "reset".to_owned()
+        }
+        .is_context_overflow()
+    );
+}

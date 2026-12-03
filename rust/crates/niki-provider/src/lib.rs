@@ -20,6 +20,7 @@ use serde_json::Value;
 pub mod anthropic;
 pub mod error;
 pub mod image;
+pub mod models;
 pub mod openai;
 pub mod retry;
 pub mod sse;

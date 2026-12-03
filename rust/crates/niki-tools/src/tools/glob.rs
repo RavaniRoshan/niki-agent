@@ -15,6 +15,10 @@ impl Tool for Glob {
         "glob"
     }
 
+    fn parallel_safe(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "Find workspace files by glob pattern, honouring .gitignore. Paths are relative \
          to the workspace root and sorted by name, or newest first with sort=modified."

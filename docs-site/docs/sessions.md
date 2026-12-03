@@ -320,6 +320,17 @@ and the session's token total.
 the whole conversation. It does not touch the system prompt, the tool schemas or
 the workspace files.
 
+A long turn does not need `/compact`. When the model's context window is known,
+Niki shrinks the conversation on its own before a request would pass about four
+fifths of it: older tool output first, then a summary of the earlier turns. A
+request the provider refuses as too long is shrunk the same way and sent once
+more. A notice that starts `context:` says what was cleared.
+
+A local server can run a model with a smaller window than the model supports;
+Ollama, for one, uses a few thousand tokens unless `OLLAMA_CONTEXT_LENGTH` (or a
+model's `num_ctx`) says more, and drops the oldest text without an error. Set it
+to the size you want before starting the server.
+
 ## Next
 
 [Headless and scripted runs](/headless) covers `-n`, the output formats and
