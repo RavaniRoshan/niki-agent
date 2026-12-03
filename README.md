@@ -184,7 +184,7 @@ variable:
 
 ```toml
 [models]
-default = "groq:llama-3.3-70b-versatile"
+default = "groq:openai/gpt-oss-120b"
 ```
 
 Anything else with an OpenAI-compatible API is configuration, not code:

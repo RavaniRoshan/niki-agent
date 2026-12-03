@@ -135,7 +135,7 @@ export function FeatureShowcaseSection() {
               <div className="bg-[#0c0e14] pr-[9%]">
                 <TerminalTitleBar
                   title="niki · ~/projects/app"
-                  rightLabel="manual · groq:llama-3.3-70b"
+                  rightLabel="manual · groq:openai/gpt-oss-120b"
                   borderColor={INK.edge}
                   bgColor={INK.bar}
                   textColor={INK.muted}
@@ -170,7 +170,7 @@ export function FeatureShowcaseSection() {
                   style={{ borderTop: `1px solid ${INK.edge}`, color: INK.muted }}
                 >
                   <div className="truncate">
-                    <span className="hidden sm:inline">groq:llama-3.3-70b · </span>
+                    <span className="hidden sm:inline">groq:openai/gpt-oss-120b · </span>
                     manual ·<span className="hidden sm:inline"> niki-agent ·</span> waiting for you ·
                     ~/projects/app
                   </div>

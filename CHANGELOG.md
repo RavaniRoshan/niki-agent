@@ -184,6 +184,10 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- `/connect` suggested `llama-3.3-70b-versatile` for Groq, which Groq no longer
+  serves to free and developer accounts; a new key got "model does not exist"
+  on its first prompt. It now suggests `openai/gpt-oss-120b`, and the examples
+  in the README, the provider guide and the site use it too.
 - Token counts were doubled for Groq, and for any OpenAI-compatible server that
   sends a request's totals more than once. Groq repeats them on the finish chunk
   and again on the usage chunk, and both were added to the footer, `/cost`, the

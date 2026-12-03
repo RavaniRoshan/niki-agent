@@ -35,7 +35,7 @@ const TOML_GATEWAYS = [
     section: '[providers.groq]',
     protocol: 'openai',
     env: 'GROQ_API_KEY',
-    model: 'llama-3.3-70b-versatile',
+    model: 'openai/gpt-oss-120b',
   },
   {
     id: 'nvidia',

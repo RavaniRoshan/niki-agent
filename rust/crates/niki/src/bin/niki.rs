@@ -1972,7 +1972,7 @@ fn live_config(path: &Path, fallback: &Config) -> Config {
 
 fn split_spec(spec: &str) -> Result<(&str, &str)> {
     spec.split_once(':').with_context(|| {
-        format!("model spec {spec:?} is not provider:model (for example groq:llama-3.3-70b)")
+        format!("model spec {spec:?} is not provider:model (for example groq:openai/gpt-oss-120b)")
     })
 }
 

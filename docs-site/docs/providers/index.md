@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/PROVIDERS.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: fc6c0562a6a0b8e3cfec8f5e1cd3c631924d381a7a46b0dcf25b71a7ecb518ad
+  source-sha256: 503bbf862aacdf49838b2137a03f0b39c44a00751f159fb7aa0886f04a87b7df
 -->
 # Providers
 
@@ -68,7 +68,7 @@ Without either, `[models].default` decides:
 
 ```toml
 [models]
-default = "groq:llama-3.3-70b-versatile"
+default = "groq:openai/gpt-oss-120b"
 ```
 
 The picker reads `[models].default` first, then every `provider:model` pair in a
@@ -76,7 +76,7 @@ provider block's `models` array:
 
 ```toml
 [providers.groq]
-models = ["llama-3.3-70b-versatile", "moonshotai/kimi-k2-instruct"]
+models = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
 ```
 
 A built-in provider has no model list of its own, so it runs from `--model` or
@@ -101,7 +101,7 @@ look at a screenshot it just took.
   no difference.
 - **A text-only model.** The vendor's 400 becomes one sentence naming the model
   and the fix, instead of the vendor's JSON:
-  `groq model llama-3.3-70b-versatile does not accept image input; remove the
+  `groq model openai/gpt-oss-120b does not accept image input; remove the
   attachment or switch models`. The turn is not lost; the rest of the
   conversation still runs.
 

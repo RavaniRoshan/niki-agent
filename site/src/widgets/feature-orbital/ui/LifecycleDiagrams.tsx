@@ -558,7 +558,7 @@ function ScaleStage() {
 
 function RouteStage() {
   const routes = [
-    { id: 'groq', name: 'Groq', mode: 'built in', model: 'llama-3.3-70b-versatile', base: 'https://api.groq.com/openai/v1', env: 'GROQ_API_KEY', protocol: 'openai' },
+    { id: 'groq', name: 'Groq', mode: 'built in', model: 'openai/gpt-oss-120b', base: 'https://api.groq.com/openai/v1', env: 'GROQ_API_KEY', protocol: 'openai' },
     { id: 'nvidia', name: 'NVIDIA NIM', mode: 'built in', model: 'qwen/qwen3-coder-480b-a35b-instruct', base: 'https://integrate.api.nvidia.com/v1', env: 'NVIDIA_API_KEY', protocol: 'openai' },
     { id: 'ollama', name: 'Ollama', mode: 'built in, no key', model: 'qwen2.5-coder:7b', base: 'http://localhost:11434/v1', env: 'OLLAMA_API_KEY', protocol: 'openai' },
   ];

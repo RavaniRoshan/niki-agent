@@ -49,7 +49,7 @@ standard output.
 {
   "schema": 1,
   "session": { "id": "9f2c1a7e4b" },
-  "model": { "id": "groq:llama-3.3-70b-versatile", "provider": "groq" },
+  "model": { "id": "groq:openai/gpt-oss-120b", "provider": "groq" },
   "workspace": { "cwd": "/home/dev/app", "git_branch": "main" },
   "mode": { "approval": "manual", "writes": "allow writes" },
   "turn": { "state": "idle" },

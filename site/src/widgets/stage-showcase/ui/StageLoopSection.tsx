@@ -294,7 +294,7 @@ export function StageLoopSection() {
                   <div className="ss-niki__body">
                     <div className="ss-niki__welcome" data-on={!s.started}>
                       <span className="ss-niki__welcome-title">niki</span>
-                      <span className="ss-niki__welcome-meta">groq:llama-3.3-70b · manual</span>
+                      <span className="ss-niki__welcome-meta">groq:openai/gpt-oss-120b · manual</span>
                     </div>
 
                     <div className="ss-niki__rows">
@@ -371,7 +371,7 @@ export function StageLoopSection() {
 
                   <div className="ss-niki__footer">
                     <div className="ss-niki__footer-row">
-                      <span>manual · main · groq:llama-3.3-70b</span>
+                      <span>manual · main · groq:openai/gpt-oss-120b</span>
                       <span className="ss-niki__footer-right">ctx 12% · 1,200 tok</span>
                     </div>
                     <div className="ss-niki__footer-row">

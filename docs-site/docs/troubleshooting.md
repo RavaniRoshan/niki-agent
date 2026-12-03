@@ -82,7 +82,7 @@ surface still loads.
 | Message | Fix |
 | --- | --- |
 | `niki: no model selected: set [models].default in <path> or pass --model provider:model` | Add `[models].default`, or pass `--model`. |
-| `niki: model spec "<spec>" is not provider:model (for example groq:llama-3.3-70b)` | The spec needs a colon. |
+| `niki: model spec "<spec>" is not provider:model (for example groq:openai/gpt-oss-120b)` | The spec needs a colon. |
 | `niki: unknown provider "<name>"; this build resolves: …` | Use a name from the list, or add a `[providers.<name>]` block. |
 
 The model picker lists `[models].default` and every `provider:model` in a user

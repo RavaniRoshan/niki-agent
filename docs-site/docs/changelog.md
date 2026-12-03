@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 076e9506bceb254dd84231985e9472b62c63b56a891baae43a21db0ee110256c
+  source-sha256: f9e7262e6bf3e3fde2f87e018cbfbb6c85ba68678562744e135e606649abc8cb
 -->
 # Changelog
 
@@ -189,6 +189,10 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- `/connect` suggested `llama-3.3-70b-versatile` for Groq, which Groq no longer
+  serves to free and developer accounts; a new key got "model does not exist"
+  on its first prompt. It now suggests `openai/gpt-oss-120b`, and the examples
+  in the README, the provider guide and the site use it too.
 - Token counts were doubled for Groq, and for any OpenAI-compatible server that
   sends a request's totals more than once. Groq repeats them on the finish chunk
   and again on the usage chunk, and both were added to the footer, `/cost`, the

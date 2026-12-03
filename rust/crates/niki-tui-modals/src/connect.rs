@@ -356,7 +356,7 @@ fn suggestions(name: &str) -> &'static [&'static str] {
         "anthropic" => &["claude-sonnet-4-5"],
         "openai" => &["gpt-5.1-codex"],
         "google_genai" => &["gemini-2.5-pro"],
-        "groq" => &["llama-3.3-70b-versatile"],
+        "groq" => &["openai/gpt-oss-120b"],
         "openrouter" => &["anthropic/claude-sonnet-4.5"],
         "nvidia" => &["nvidia/llama-3.3-nemotron-super-49b-v1"],
         "deepseek" => &["deepseek-chat"],

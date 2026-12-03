@@ -63,7 +63,7 @@ Without either, `[models].default` decides:
 
 ```toml
 [models]
-default = "groq:llama-3.3-70b-versatile"
+default = "groq:openai/gpt-oss-120b"
 ```
 
 The picker reads `[models].default` first, then every `provider:model` pair in a
@@ -71,7 +71,7 @@ provider block's `models` array:
 
 ```toml
 [providers.groq]
-models = ["llama-3.3-70b-versatile", "moonshotai/kimi-k2-instruct"]
+models = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
 ```
 
 A built-in provider has no model list of its own, so it runs from `--model` or
@@ -96,7 +96,7 @@ look at a screenshot it just took.
   no difference.
 - **A text-only model.** The vendor's 400 becomes one sentence naming the model
   and the fix, instead of the vendor's JSON:
-  `groq model llama-3.3-70b-versatile does not accept image input; remove the
+  `groq model openai/gpt-oss-120b does not accept image input; remove the
   attachment or switch models`. The turn is not lost; the rest of the
   conversation still runs.
 
