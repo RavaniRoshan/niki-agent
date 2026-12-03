@@ -443,6 +443,55 @@ async fn a_stream_that_breaks_before_any_text_is_sent_again() {
 }
 
 #[tokio::test]
+async fn a_tool_call_the_server_refused_is_asked_for_again() {
+    // The stream yielded nothing before the error frame, so no event marked
+    // it as started; the frame alone shows the server answered.
+    let dir = tempfile::tempdir().expect("dir");
+    let script = Script::new(vec![
+        vec![Err(ProviderError::Stream {
+            provider: "script".to_owned(),
+            message: "Tool call validation failed".to_owned(),
+            retryable: true,
+        })],
+        text("second try"),
+    ]);
+    let mut agent = agent(&script, &dir, config());
+
+    let mut events = Vec::new();
+    let outcome = agent
+        .run("hi", &mut |event| events.push(event.clone()))
+        .await
+        .expect("the resend answers");
+
+    assert_eq!(outcome.text, "second try");
+    assert_eq!(script.requests().len(), 2);
+    let notice = &notices(&events)[0];
+    assert!(notice.contains("Tool call validation failed"), "{notice}");
+    assert!(notice.contains("retrying in 2s"), "{notice}");
+}
+
+#[tokio::test]
+async fn a_stream_error_the_server_will_repeat_ends_the_turn() {
+    let dir = tempfile::tempdir().expect("dir");
+    let script = Script::new(vec![
+        vec![Err(ProviderError::Stream {
+            provider: "script".to_owned(),
+            message: "the model is not available".to_owned(),
+            retryable: false,
+        })],
+        text("never"),
+    ]);
+    let mut agent = agent(&script, &dir, config());
+
+    let error = agent.run("hi", &mut |_| {}).await.expect_err("no resend");
+    assert!(
+        error.to_string().contains("the model is not available"),
+        "{error}"
+    );
+    assert_eq!(script.requests().len(), 1);
+}
+
+#[tokio::test]
 async fn a_failure_to_connect_is_not_sent_again_by_the_loop() {
     let dir = tempfile::tempdir().expect("dir");
     let script = Script::new(vec![vec![Err(ProviderError::Transport {

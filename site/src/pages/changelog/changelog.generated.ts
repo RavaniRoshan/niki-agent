@@ -65,6 +65,7 @@ export const CHANGELOG: ChangelogRelease[] = [
       {
         "title": "Fixed",
         "items": [
+          "A turn could end at once with no answer and no error. Groq, and gateways that do the same, end a stream with an `error` frame, for example when the model writes a tool call that does not match the tool's schema or output Groq cannot parse; the frame was skipped, so the empty stream read as a finished answer. The error is now reported, and a refused tool call, refused output or a transient failure is sent again (up to twice, with a notice) before the turn fails.",
           "`/connect` suggested `llama-3.3-70b-versatile` for Groq, which Groq no longer serves to free and developer accounts; a new key got \"model does not exist\" on its first prompt. It now suggests `openai/gpt-oss-120b`, and the examples in the README, the provider guide and the site use it too.",
           "Token counts were doubled for Groq, and for any OpenAI-compatible server that sends a request's totals more than once. Groq repeats them on the finish chunk and again on the usage chunk, and both were added to the footer, `/cost`, the turn's closing line and the JSONL `end` event. Each request is now counted once, from the last totals it sent.",
           "A local model server that silently drops most of a request, as Ollama does past its default 4,096-token context, is now reported once per session with the setting that fixes it, instead of the model answering without its instructions.",

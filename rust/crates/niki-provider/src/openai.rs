@@ -278,6 +278,9 @@ fn parse_frame(provider: &str, event: SseEvent) -> Result<Vec<StreamEvent>, Prov
             event.data.chars().take(120).collect::<String>()
         ),
     })?;
+    if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
+        return Err(stream_error(provider, error));
+    }
     let mut events = Vec::new();
     let choices = value
         .get("choices")
@@ -329,6 +332,37 @@ fn parse_frame(provider: &str, event: SseEvent) -> Result<Vec<StreamEvent>, Prov
         events.push(StreamEvent::Usage(usage));
     }
     Ok(events)
+}
+
+/// The error an `error` frame in the stream stands for.
+///
+/// Groq ends a stream this way when it refuses what the model wrote: a tool
+/// call that does not match the tool's schema (`code: tool_use_failed`) or
+/// output it could not parse. Both carry the refused text in
+/// `failed_generation`, and the same request can succeed, because the model
+/// may write it correctly next time. OpenRouter and other gateways use the
+/// frame for an upstream failure and put its HTTP status in `code` or
+/// `status_code`.
+fn stream_error(provider: &str, error: &Value) -> ProviderError {
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| error.as_str())
+        .unwrap_or("the server reported an error")
+        .chars()
+        .take(400)
+        .collect::<String>();
+    let status = ["status_code", "code"]
+        .iter()
+        .find_map(|key| error.get(*key).and_then(Value::as_u64))
+        .and_then(|status| u16::try_from(status).ok());
+    let refused_output = error.get("failed_generation").is_some()
+        || error.get("code").and_then(Value::as_str) == Some("tool_use_failed");
+    ProviderError::Stream {
+        provider: provider.to_owned(),
+        message,
+        retryable: refused_output || status.is_some_and(crate::retry::is_retryable_status),
+    }
 }
 
 fn usage_of(value: &Value) -> Option<Usage> {

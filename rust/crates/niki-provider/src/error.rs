@@ -53,6 +53,20 @@ pub enum ProviderError {
         /// Model identifier the request named.
         model: String,
     },
+    /// The server ended a stream it had started with an error of its own,
+    /// such as Groq refusing a tool call the model wrote that does not match
+    /// the tool's schema.
+    #[error("{provider} ended the stream with an error: {message}")]
+    Stream {
+        /// Provider name.
+        provider: String,
+        /// The server's message.
+        message: String,
+        /// Whether sending the same request again can succeed: true for a
+        /// refused tool call, which the model may write correctly next time,
+        /// and for a transient status.
+        retryable: bool,
+    },
 }
 
 impl ProviderError {
@@ -100,6 +114,7 @@ impl ProviderError {
                 matches!(status, 400 | 413 | 422) && mentions_context_limit(body)
             }
             Self::Decode { detail, .. } => mentions_context_limit(detail),
+            Self::Stream { message, .. } => mentions_context_limit(message),
             _ => false,
         }
     }

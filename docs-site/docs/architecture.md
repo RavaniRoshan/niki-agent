@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/ARCHITECTURE.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 326649a8e68e93fc5b8df083a2e0a4c04334cad20bc95b950792b6390210acb5
+  source-sha256: 95af6312cf5060130d92cfaabd3cae3710d0bf545ee9a6be2c6743f60444f82c
 -->
 # How Niki Agent fits together
 
@@ -134,9 +134,10 @@ the order the model sent it.
 
 A model stream that broke after it began, before any text or tool call was
 shown, is sent again twice, after 2 and 6 seconds; an overloaded answer (HTTP
-529) is too. A failure to connect is not resent by the loop, because the
-provider client retried it already: four attempts, backoff up to 8 seconds, and
-a `Retry-After` of up to 20 seconds honoured.
+529) is too, and so is a stream the server ended with an `error` frame that
+refuses what the model wrote. A failure to connect is not resent by the loop,
+because the provider client retried it already: four attempts, backoff up to 8
+seconds, and a `Retry-After` of up to 20 seconds honoured.
 
 The Anthropic adapter marks the system prompt, the tool list and the newest
 message as cache breakpoints, and counts cached input as input.

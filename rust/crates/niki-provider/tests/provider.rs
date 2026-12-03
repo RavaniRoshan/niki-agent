@@ -268,6 +268,78 @@ async fn usage_repeated_across_frames_is_reported_once() {
 }
 
 #[tokio::test]
+async fn an_error_frame_in_the_stream_is_a_stream_error() {
+    // Groq's shape when the model writes a call its schema refuses: a
+    // started stream, then an `event: error` frame with the reason.
+    let body = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+        "event: error\n",
+        "data: {\"error\":{\"message\":\"Tool call validation failed: parameters for tool read_file did not match schema\",",
+        "\"type\":\"invalid_request_error\",\"code\":\"tool_use_failed\",\"status_code\":400}}\n\n",
+    );
+    let refusal = "data: {\"error\":{\"message\":\"the model is not available\",\"code\":400}}\n\n";
+    let server = MockServer::start(vec![MockResponse::sse(body), MockResponse::sse(refusal)]);
+    let provider = OpenAiProvider::new("groq", server.url(), "k", RetryPolicy::default_policy())
+        .expect("provider");
+
+    let events: Vec<_> = provider.stream(request()).collect().await;
+    match events.as_slice() {
+        [
+            Err(ProviderError::Stream {
+                provider,
+                message,
+                retryable,
+            }),
+        ] => {
+            assert_eq!(provider, "groq");
+            assert!(
+                message.starts_with("Tool call validation failed"),
+                "{message}"
+            );
+            assert!(
+                *retryable,
+                "the model may write the call correctly next time"
+            );
+        }
+        other => panic!("expected one stream error, got {other:?}"),
+    }
+
+    let events: Vec<_> = provider.stream(request()).collect().await;
+    assert!(
+        matches!(
+            events.as_slice(),
+            [Err(ProviderError::Stream {
+                retryable: false,
+                ..
+            })]
+        ),
+        "a 400 in the frame is the server's answer: {events:?}"
+    );
+
+    // Groq's frame for output it could not parse names no code we know, but
+    // carries the refused text, so the model gets another try.
+    let unparsed = concat!(
+        "event: error\n",
+        "data: {\"error\":{\"message\":\"Parsing failed. The model generated output that could not be parsed.\",",
+        "\"type\":\"invalid_request_error\",\"failed_generation\":\"<|channel|>commentary\"}}\n\n",
+    );
+    let server = MockServer::start(vec![MockResponse::sse(unparsed)]);
+    let provider = OpenAiProvider::new("groq", server.url(), "k", RetryPolicy::default_policy())
+        .expect("provider");
+    let events: Vec<_> = provider.stream(request()).collect().await;
+    assert!(
+        matches!(
+            events.as_slice(),
+            [Err(ProviderError::Stream {
+                retryable: true,
+                ..
+            })]
+        ),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
 async fn openai_assembles_tool_call_fragments() {
     let body = concat!(
         "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"pa\"}}]}}]}\n\n",

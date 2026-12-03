@@ -553,8 +553,12 @@ impl Agent {
                     continue;
                 }
                 let overloaded = matches!(source, ProviderError::Http { status: 529, .. });
+                // An error frame means the server accepted the request and
+                // then refused what the model wrote, so the request itself
+                // was never retried by the client.
+                let began = started || matches!(source, ProviderError::Stream { .. });
                 if !shown
-                    && (started || overloaded)
+                    && (began || overloaded)
                     && retries < STREAM_RETRIES
                     && niki_provider::retry::is_retryable(&source)
                 {

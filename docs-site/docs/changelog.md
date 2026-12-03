@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: f9e7262e6bf3e3fde2f87e018cbfbb6c85ba68678562744e135e606649abc8cb
+  source-sha256: 5f133c74e45daa43fb16c811f163793d3ec3731746fad561f74fc135eaa9e727
 -->
 # Changelog
 
@@ -189,6 +189,13 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- A turn could end at once with no answer and no error. Groq, and gateways
+  that do the same, end a stream with an `error` frame, for example when the
+  model writes a tool call that does not match the tool's schema or output
+  Groq cannot parse; the frame was skipped, so the empty stream read as a
+  finished answer. The error is now reported, and a refused tool call, refused
+  output or a transient failure is sent again (up to twice, with a notice)
+  before the turn fails.
 - `/connect` suggested `llama-3.3-70b-versatile` for Groq, which Groq no longer
   serves to free and developer accounts; a new key got "model does not exist"
   on its first prompt. It now suggests `openai/gpt-oss-120b`, and the examples

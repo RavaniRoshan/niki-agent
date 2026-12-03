@@ -78,6 +78,7 @@ pub fn is_retryable(error: &ProviderError) -> bool {
     match error {
         ProviderError::Http { status, .. } => is_retryable_status(*status),
         ProviderError::Transport { .. } => true,
+        ProviderError::Stream { retryable, .. } => *retryable,
         ProviderError::Decode { .. }
         | ProviderError::MissingKey { .. }
         | ProviderError::ImagesRejected { .. } => false,
