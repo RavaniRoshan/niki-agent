@@ -52,6 +52,62 @@ async fn read_file_honours_offset_and_limit() {
 }
 
 #[tokio::test]
+async fn read_file_treats_offset_zero_and_limit_zero_as_the_smallest_page() {
+    let dir = TempDir::new().expect("temp dir");
+    fs::write(dir.path().join("notes.txt"), "one\ntwo\n").expect("write");
+    let ctx = context(&dir);
+    let registry = Registry::new();
+
+    let output = ok(
+        &registry,
+        &ctx,
+        "read_file",
+        json!({"path": "notes.txt", "offset": 0, "limit": 0}),
+    )
+    .await;
+
+    assert!(output.text.starts_with("     1\tone\n"), "{}", output.text);
+}
+
+/// Groq checks each tool call against the schema before the model's turn is
+/// sent back, and ends the stream with an error when a bound is broken, so a
+/// model asking `read_file` for offset 0 lost its whole turn. Every tool
+/// clamps its numbers itself; the schemas state the range in prose.
+#[test]
+fn no_builtin_schema_bounds_a_number() {
+    fn bounds(value: &Value, path: &str, found: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, inner) in map {
+                    if matches!(
+                        key.as_str(),
+                        "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum"
+                    ) {
+                        found.push(format!("{path}/{key}"));
+                    }
+                    bounds(inner, &format!("{path}/{key}"), found);
+                }
+            }
+            Value::Array(items) => {
+                for (index, inner) in items.iter().enumerate() {
+                    bounds(inner, &format!("{path}/{index}"), found);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for spec in Registry::new().specs().as_array().expect("specs") {
+        bounds(
+            &spec["parameters"],
+            spec["name"].as_str().expect("name"),
+            &mut found,
+        );
+    }
+    assert!(found.is_empty(), "bounded numbers: {found:?}");
+}
+
+#[tokio::test]
 async fn read_file_hands_an_image_back_instead_of_garbage_text() {
     let dir = TempDir::new().expect("temp dir");
     let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();

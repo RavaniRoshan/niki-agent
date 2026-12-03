@@ -176,8 +176,9 @@ impl Tool for WebFetch {
                 },
                 "max_chars": {
                     "type": "integer",
-                    "minimum": 100,
-                    "description": "Characters to return. Defaults to 20000."
+                    "description": format!(
+                        "Characters to return, from 100 to {MAX_CHARS}. Defaults to {DEFAULT_CHARS}."
+                    )
                 }
             },
             "required": ["url"],
@@ -271,9 +272,7 @@ impl Tool for WebSearch {
                 },
                 "limit": {
                     "type": "integer",
-                    "minimum": 1,
-                    "maximum": 10,
-                    "description": "Results to return. Defaults to 5."
+                    "description": format!("Results to return, from 1 to {MAX_RESULTS}. Defaults to 5.")
                 }
             },
             "required": ["query"],

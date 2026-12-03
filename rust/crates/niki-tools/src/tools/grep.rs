@@ -89,9 +89,9 @@ impl Tool for Grep {
                 },
                 "context": {
                     "type": "integer",
-                    "minimum": 0,
-                    "maximum": MAX_CONTEXT,
-                    "description": "Lines of context to show before and after each match."
+                    "description": format!(
+                        "Lines of context to show before and after each match, at most {MAX_CONTEXT}."
+                    )
                 },
                 "output_mode": {
                     "type": "string",

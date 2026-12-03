@@ -36,13 +36,11 @@ impl Tool for ReadFile {
                 },
                 "offset": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "1-based line to start at. Defaults to 1."
+                    "description": "1-based line to start at. Defaults to 1; 0 reads from the start."
                 },
                 "limit": {
                     "type": "integer",
-                    "minimum": 1,
-                    "description": "Maximum number of lines to return."
+                    "description": "Maximum number of lines to return, at least 1."
                 }
             },
             "required": ["file_path"],

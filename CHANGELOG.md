@@ -184,6 +184,11 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- Tool schemas no longer set numeric bounds. Groq checks each tool call
+  against its schema and refuses the whole turn when one is broken, so a model
+  that asked `read_file` for offset 0 lost its turn although the tool reads
+  that as line 1. The tools still clamp every number, and the schemas give the
+  range in words.
 - A turn could end at once with no answer and no error. Groq, and gateways
   that do the same, end a stream with an `error` frame, for example when the
   model writes a tool call that does not match the tool's schema or output

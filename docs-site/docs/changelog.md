@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 5f133c74e45daa43fb16c811f163793d3ec3731746fad561f74fc135eaa9e727
+  source-sha256: 454d89b2d503b3a6f65e0a2a165f52962f56e1b82fd85fc2711c22ea15400816
 -->
 # Changelog
 
@@ -189,6 +189,11 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- Tool schemas no longer set numeric bounds. Groq checks each tool call
+  against its schema and refuses the whole turn when one is broken, so a model
+  that asked `read_file` for offset 0 lost its turn although the tool reads
+  that as line 1. The tools still clamp every number, and the schemas give the
+  range in words.
 - A turn could end at once with no answer and no error. Groq, and gateways
   that do the same, end a stream with an `error` frame, for example when the
   model writes a tool call that does not match the tool's schema or output
