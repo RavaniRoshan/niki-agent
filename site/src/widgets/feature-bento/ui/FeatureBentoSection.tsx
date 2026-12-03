@@ -43,7 +43,7 @@ const TOML_GATEWAYS = [
     section: '[providers.nvidia]',
     protocol: 'openai',
     env: 'NVIDIA_API_KEY',
-    model: 'qwen/qwen3-coder-480b-a35b-instruct',
+    model: 'nvidia/nemotron-3-ultra-550b-a55b',
   },
 ];
 

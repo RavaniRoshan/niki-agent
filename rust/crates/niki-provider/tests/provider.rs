@@ -436,6 +436,24 @@ async fn a_json_error_body_is_shown_as_its_message() {
 }
 
 #[tokio::test]
+async fn a_problem_body_is_shown_as_its_detail() {
+    // NVIDIA's answer for a retired model.
+    let server = MockServer::start(vec![MockResponse::status(
+        410,
+        "{\"type\":\"about:blank\",\"title\":\"Gone\",\"status\":410,\"detail\":\"The model 'nvidia/llama-3.3-nemotron-super-49b-v1' has reached its end of life on 2026-08-26T09:00:00Z and is no longer available.\"}",
+    )]);
+    let provider = OpenAiProvider::new("nvidia", server.url(), "k", RetryPolicy::default_policy())
+        .expect("provider");
+
+    let events: Vec<_> = provider.stream(request()).collect().await;
+    let error = events[0].as_ref().expect_err("an error");
+    assert_eq!(
+        error.to_string(),
+        "nvidia returned HTTP 410: The model 'nvidia/llama-3.3-nemotron-super-49b-v1' has reached its end of life on 2026-08-26T09:00:00Z and is no longer available."
+    );
+}
+
+#[tokio::test]
 async fn openai_reports_a_400_with_provider_and_status() {
     let server = MockServer::start(vec![MockResponse::status(400, "{\"error\":\"bad model\"}")]);
     let provider = OpenAiProvider::new("groq", server.url(), "k", RetryPolicy::default_policy())

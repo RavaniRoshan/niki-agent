@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: fe246b79013665432b55c6f957164c2df5a48a5c0932f969a9799acab579b5a7
+  source-sha256: fc52466bc3dc0c01e25ded845bdf93f6e2a9468f93eb341e501c22753bf46069
 -->
 # Changelog
 
@@ -189,6 +189,11 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- `/connect` suggested `nvidia/llama-3.3-nemotron-super-49b-v1` for NVIDIA,
+  which NVIDIA retired on 2026-08-26, and an error answered in NVIDIA's
+  problem format was shown as raw JSON. It now suggests
+  `nvidia/nemotron-3-ultra-550b-a55b`, the site's examples match, and a
+  retired model's error reads "The model … has reached its end of life …".
 - A rate limit that names no wait ended the turn within four seconds. NVIDIA's
   free endpoints refuse a quick burst to one model with a bare 429 and accept
   again about five seconds later, which the retries (0.3, 0.9 and 2.7 seconds

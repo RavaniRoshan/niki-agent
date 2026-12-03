@@ -65,6 +65,7 @@ export const CHANGELOG: ChangelogRelease[] = [
       {
         "title": "Fixed",
         "items": [
+          "`/connect` suggested `nvidia/llama-3.3-nemotron-super-49b-v1` for NVIDIA, which NVIDIA retired on 2026-08-26, and an error answered in NVIDIA's problem format was shown as raw JSON. It now suggests `nvidia/nemotron-3-ultra-550b-a55b`, the site's examples match, and a retired model's error reads \"The model … has reached its end of life …\".",
           "A rate limit that names no wait ended the turn within four seconds. NVIDIA's free endpoints refuse a quick burst to one model with a bare 429 and accept again about five seconds later, which the retries (0.3, 0.9 and 2.7 seconds apart) never reached. After a 429 the client now waits 2, 6 and 18 seconds.",
           "A spent daily token budget made a turn wait a minute and then print the provider's raw JSON. Groq answers it with a `Retry-After` of several minutes, which the client cut to 20 seconds and waited out three times, failing each time. A wait longer than 20 seconds now ends the turn at once, and an error shows the server's own sentence, which says when to try again, instead of its JSON.",
           "Tool schemas no longer set numeric bounds. Groq checks each tool call against its schema and refuses the whole turn when one is broken, so a model that asked `read_file` for offset 0 lost its turn although the tool reads that as line 1. The tools still clamp every number, and the schemas give the range in words.",

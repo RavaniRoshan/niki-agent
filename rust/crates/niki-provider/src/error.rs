@@ -123,16 +123,18 @@ impl ProviderError {
 /// The sentence a JSON error body carries, or the body as it came.
 ///
 /// OpenAI-compatible servers answer `{"error": {"message": "..."}}` and some
-/// put a bare string in `error`; showing that sentence instead of the JSON
-/// keeps the part a person acts on, such as when a rate limit resets.
+/// put a bare string in `error`; NVIDIA answers with an RFC 9457 problem
+/// (`{"title": "Gone", "detail": "The model ... has reached its end of
+/// life ..."}`). Showing that sentence instead of the JSON keeps the part a
+/// person acts on, such as when a rate limit resets or that a model is gone.
 fn error_message(body: &str) -> String {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
         return body.to_owned();
     };
     let error = value.get("error").unwrap_or(&value);
-    error
-        .get("message")
-        .and_then(serde_json::Value::as_str)
+    ["message", "detail", "title"]
+        .iter()
+        .find_map(|key| error.get(*key).and_then(serde_json::Value::as_str))
         .or_else(|| error.as_str())
         .map_or_else(|| body.to_owned(), str::to_owned)
 }
