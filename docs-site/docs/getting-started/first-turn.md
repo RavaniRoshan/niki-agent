@@ -187,6 +187,8 @@ startup palette.
 ```bash
 NIKI_ASCII=1 niki          # draw the app with ASCII characters only
 NIKI_REDUCED_MOTION=1 niki # stop the spinner without changing the layout
+NO_COLOR=1 niki            # no colour; highlights in reverse video
+NIKI_COLOR=256 niki        # 256 colours where 24-bit colour is not shown
 ```
 
 `/settings` opens the same values as a searchable list: type to filter, `Enter`

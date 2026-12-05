@@ -107,6 +107,37 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             frame.set_cursor_position(position);
         }
     }
+    adapt_colors(frame.buffer_mut(), app.color_depth, app.palette);
+}
+
+/// Repaint a finished frame for the terminal's colour depth.
+///
+/// Widgets paint in the palette's 24-bit colours; this is the one place that
+/// knows the terminal may show fewer. With no colour, a cell whose background
+/// was neither the window nor a panel was a highlight, so it keeps its meaning
+/// in reverse video.
+pub(crate) fn adapt_colors(
+    buffer: &mut ratatui::buffer::Buffer,
+    depth: niki_tui_themes::ColorDepth,
+    palette: &niki_tui_themes::Palette,
+) {
+    use niki_tui_themes::ColorDepth;
+    if depth == ColorDepth::TrueColor {
+        return;
+    }
+    let plain = [
+        Color::Reset,
+        palette.background.color(),
+        palette.panel.color(),
+    ];
+    for cell in &mut buffer.content {
+        if depth == ColorDepth::None && !plain.contains(&cell.bg) {
+            cell.modifier.insert(Modifier::REVERSED);
+        }
+        cell.fg = depth.adapt(cell.fg);
+        cell.bg = depth.adapt(cell.bg);
+        cell.underline_color = depth.adapt(cell.underline_color);
+    }
 }
 
 /// The live turn row: an animated bullet, the heading, the clock and the way
@@ -1792,6 +1823,53 @@ mod tests {
             }
         }
         app
+    }
+
+    #[test]
+    fn a_256_colour_frame_holds_no_24_bit_colour() {
+        use ratatui::style::Color;
+        let mut app = perf_app(4);
+        app.color_depth = niki_tui_themes::ColorDepth::Ansi256;
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).expect("terminal");
+        terminal
+            .draw(|frame| super::draw(frame, &mut app))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        assert!(
+            buffer.content.iter().all(
+                |cell| !matches!(cell.fg, Color::Rgb(..)) && !matches!(cell.bg, Color::Rgb(..))
+            ),
+            "every colour was mapped"
+        );
+        assert!(
+            buffer
+                .content
+                .iter()
+                .any(|cell| matches!(cell.fg, Color::Indexed(_))),
+            "the palette still shows"
+        );
+    }
+
+    #[test]
+    fn a_no_colour_frame_resets_every_colour() {
+        use ratatui::style::Color;
+        let mut app = perf_app(4);
+        app.color_depth = niki_tui_themes::ColorDepth::None;
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).expect("terminal");
+        terminal
+            .draw(|frame| super::draw(frame, &mut app))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        assert!(
+            buffer
+                .content
+                .iter()
+                .all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset)
+        );
+        let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("history row 0"), "the text is still drawn");
     }
 
     /// P13 measurement, not a gate: run with

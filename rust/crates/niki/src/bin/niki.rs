@@ -1343,6 +1343,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
     app.set_approver(true);
     app.set_skills(skills);
     app.set_palette(palette_or_default(config.theme.as_deref()));
+    app.color_depth = niki_tui_themes::ColorDepth::from_env();
     app.set_models(ModelPicker::from_config(&config));
     app.set_config(config.clone(), config_path.clone());
     app.set_keymap(niki_tui::Keymap::with_overrides(&config.keys)?);

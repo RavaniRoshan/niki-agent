@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 238d9b50a449ea48dea11818229f99463c9a05b473c085e8a8476a0210741418
+  source-sha256: 408d73436d49e9ac3f2aa410449b985a3d87d3da88f2283ceea2456ad8b648c6
 -->
 # Changelog
 
@@ -166,6 +166,9 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Fixed
 
+- The app no longer assumes 24-bit colour. A terminal that does not report it
+  gets the nearest of 256 colours, `NO_COLOR` or `TERM=dumb` turns colour off
+  with highlights in reverse video, and `NIKI_COLOR` overrides the guess.
 - `niki` with no config and no model now opens the app; it asks for a model only
   when a prompt needs inference. `/connect` and `[models].default` work without a
   restart, and headless runs keep their no-model error.

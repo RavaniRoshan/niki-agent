@@ -353,3 +353,9 @@ the same palettes. `[ui].theme` sets the startup palette.
 
 `NIKI_ASCII=1` draws the app with ASCII characters only.
 `NIKI_REDUCED_MOTION=1` stops the spinner without changing the layout.
+
+Colour follows the terminal. `COLORTERM=truecolor` and terminals known to show
+24-bit colour get the palette as written; any other terminal gets the nearest
+of 256 colours. `NO_COLOR` (any value) or `TERM=dumb` turns colour off and
+draws highlights in reverse video. `NIKI_COLOR=truecolor`, `256` or `none`
+overrides the guess.
