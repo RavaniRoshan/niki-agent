@@ -3,7 +3,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1386,7 +1386,7 @@ fn a_take_runs_the_real_binary_in_a_worktree_and_keep_applies_it() {
     let config = home.path().join("config.toml");
     write_config(&config, &base_url);
     let runner = TakeRunner {
-        program: PathBuf::from(env!("CARGO_BIN_EXE_niki")),
+        program: std::path::PathBuf::from(env!("CARGO_BIN_EXE_niki")),
         config: Some(config),
         allow: None,
         sandbox: None,
