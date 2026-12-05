@@ -607,6 +607,7 @@ fn plural(count: usize, noun: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn run(dir: &Path, args: &[&str]) {
         let status = Command::new("git")
             .arg("-C")
@@ -622,6 +623,7 @@ mod tests {
 
     /// A repository with one commit, an uncommitted edit and an untracked
     /// file, and a stand-in for the binary that edits the worktree it is given.
+    #[cfg(unix)]
     fn fixture() -> (tempfile::TempDir, PathBuf, TakeRunner) {
         let temp = tempfile::tempdir().expect("temp");
         let repo = temp.path().join("repo");
@@ -664,6 +666,7 @@ mod tests {
         (temp, repo, runner)
     }
 
+    #[cfg(unix)]
     fn wait(set: &mut TakeSet) {
         for _ in 0..200 {
             set.poll();

@@ -86,10 +86,11 @@ impl CommandUsage {
         let Some(path) = &self.path else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() && fs::create_dir_all(parent).is_err() {
-                return;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && fs::create_dir_all(parent).is_err()
+        {
+            return;
         }
         let Ok(text) = serde_json::to_string(&self.counts) else {
             return;

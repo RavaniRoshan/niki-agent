@@ -580,10 +580,10 @@ async fn a_foreground_timeout_ends_its_children() {
 /// Read a pid a test command wrote, waiting for the file to appear.
 async fn wait_pid(path: &std::path::Path) -> u32 {
     for _ in 0..60 {
-        if let Ok(text) = fs::read_to_string(path) {
-            if let Ok(pid) = text.trim().parse::<u32>() {
-                return pid;
-            }
+        if let Ok(text) = fs::read_to_string(path)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            return pid;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -626,13 +626,12 @@ async fn wait_logged(
     stderr_bytes: u64,
 ) -> niki_tools::ProcessInfo {
     for _ in 0..60 {
-        if let Some(info) = processes.list().into_iter().find(|info| info.id == id) {
-            if info.state != ProcessState::Running
-                && info.stdout.total_bytes == stdout_bytes
-                && info.stderr.total_bytes == stderr_bytes
-            {
-                return info;
-            }
+        if let Some(info) = processes.list().into_iter().find(|info| info.id == id)
+            && info.state != ProcessState::Running
+            && info.stdout.total_bytes == stdout_bytes
+            && info.stderr.total_bytes == stderr_bytes
+        {
+            return info;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -642,10 +641,10 @@ async fn wait_logged(
 /// Poll the list until process `id` leaves `Running`, then return its state.
 async fn wait_finished(processes: &Processes, id: u64) -> ProcessState {
     for _ in 0..60 {
-        if let Some(info) = processes.list().into_iter().find(|info| info.id == id) {
-            if info.state != ProcessState::Running {
-                return info.state;
-            }
+        if let Some(info) = processes.list().into_iter().find(|info| info.id == id)
+            && info.state != ProcessState::Running
+        {
+            return info.state;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

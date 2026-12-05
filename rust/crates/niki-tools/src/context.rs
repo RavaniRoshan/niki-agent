@@ -130,16 +130,16 @@ impl ToolContext {
             return Err(self.outside(&root, raw));
         }
 
-        if let Ok(metadata) = std::fs::symlink_metadata(&resolved) {
-            if metadata.file_type().is_symlink() {
-                let target = resolved
-                    .canonicalize()
-                    .map_err(|_| self.outside(&root, raw))?;
-                if !target.starts_with(&root) {
-                    return Err(self.outside(&root, raw));
-                }
-                resolved = target;
+        if let Ok(metadata) = std::fs::symlink_metadata(&resolved)
+            && metadata.file_type().is_symlink()
+        {
+            let target = resolved
+                .canonicalize()
+                .map_err(|_| self.outside(&root, raw))?;
+            if !target.starts_with(&root) {
+                return Err(self.outside(&root, raw));
             }
+            resolved = target;
         }
 
         Ok(resolved)

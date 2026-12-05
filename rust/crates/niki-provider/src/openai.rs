@@ -293,10 +293,10 @@ fn parse_frame(provider: &str, event: SseEvent) -> Result<Vec<StreamEvent>, Prov
         return Ok(events);
     };
     if let Some(delta) = choice.get("delta") {
-        if let Some(text) = delta.get("content").and_then(Value::as_str) {
-            if !text.is_empty() {
-                events.push(StreamEvent::TextDelta(text.to_owned()));
-            }
+        if let Some(text) = delta.get("content").and_then(Value::as_str)
+            && !text.is_empty()
+        {
+            events.push(StreamEvent::TextDelta(text.to_owned()));
         }
         if let Some(call) = delta
             .get("tool_calls")

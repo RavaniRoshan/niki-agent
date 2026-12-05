@@ -299,10 +299,10 @@ fn interpret(event: Event, status: ExitStatus, stdout: &str, stderr: &str) -> Ve
         .get("suppressOutput")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if let Some(message) = object.get("systemMessage").and_then(Value::as_str) {
-        if !suppress_output {
-            effects.push(Effect::Notice(message.to_owned()));
-        }
+    if let Some(message) = object.get("systemMessage").and_then(Value::as_str)
+        && !suppress_output
+    {
+        effects.push(Effect::Notice(message.to_owned()));
     }
 
     if let Some(decision) = object.get("decision").and_then(Value::as_str) {
@@ -361,10 +361,10 @@ fn interpret_specific(event: Event, specific: &Map<String, Value>, effects: &mut
         None => return,
     }
 
-    if let Some(context) = specific.get("additionalContext").and_then(Value::as_str) {
-        if !context.trim().is_empty() {
-            effects.push(Effect::Context(context.to_owned()));
-        }
+    if let Some(context) = specific.get("additionalContext").and_then(Value::as_str)
+        && !context.trim().is_empty()
+    {
+        effects.push(Effect::Context(context.to_owned()));
     }
 
     match event {

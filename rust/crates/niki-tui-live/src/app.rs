@@ -393,12 +393,11 @@ fn config_has_ui_key(bytes: &[u8], key: &str) -> bool {
             in_ui = line == "[ui]";
             continue;
         }
-        if in_ui {
-            if let Some((name, _)) = line.split_once('=') {
-                if name.trim() == key {
-                    return true;
-                }
-            }
+        if in_ui
+            && let Some((name, _)) = line.split_once('=')
+            && name.trim() == key
+        {
+            return true;
         }
     }
     false
@@ -1089,10 +1088,10 @@ impl App {
                 {
                     return title.to_owned();
                 }
-                if let Some(first) = summary.first_prompt.as_deref() {
-                    if let Some(line) = first.lines().map(str::trim).find(|line| !line.is_empty()) {
-                        return line.chars().take(80).collect();
-                    }
+                if let Some(first) = summary.first_prompt.as_deref()
+                    && let Some(line) = first.lines().map(str::trim).find(|line| !line.is_empty())
+                {
+                    return line.chars().take(80).collect();
                 }
             }
             return format!(
@@ -1458,10 +1457,10 @@ impl App {
         if !self.status.turn.is_busy() || !self.effects.progress {
             return None;
         }
-        if let Some(started) = self.turn_clock {
-            if now.saturating_duration_since(started) < SPINNER_DELAY {
-                return None;
-            }
+        if let Some(started) = self.turn_clock
+            && now.saturating_duration_since(started) < SPINNER_DELAY
+        {
+            return None;
         }
         if !self.motion.allows_spinner() {
             return Some(if self.glyphs.is_ascii() {
@@ -1528,7 +1527,7 @@ impl App {
                 } else {
                     ('●', '○')
                 };
-                let lit = !self.motion.allows_spinner() || (self.spinner / 5) % 2 == 0;
+                let lit = !self.motion.allows_spinner() || (self.spinner / 5).is_multiple_of(2);
                 ("needs you", Some(if lit { on } else { off }))
             }
             TurnState::Cancelled => ("cancelled", None),
@@ -2643,13 +2642,12 @@ impl App {
                     mutation.after_sha.as_deref(),
                     mutation.before_text.as_deref(),
                     mutation.restorable,
-                ) {
-                    if !self.journal_warned {
-                        self.journal_warned = true;
-                        self.transcript.push_notice(format!(
-                            "warning: the edit journal is not being written: {error}"
-                        ));
-                    }
+                ) && !self.journal_warned
+                {
+                    self.journal_warned = true;
+                    self.transcript.push_notice(format!(
+                        "warning: the edit journal is not being written: {error}"
+                    ));
                 }
             }
             AgentEvent::Usage(usage) => add_usage(&mut self.status.tokens, usage),
@@ -2785,10 +2783,10 @@ impl App {
             self.finish_journal(&result);
         }
         self.persist_turn();
-        if self.status.turn == TurnState::Idle {
-            if let Some(prompt) = self.queued.pop_front() {
-                return Some(self.begin_turn(prompt, Vec::new()));
-            }
+        if self.status.turn == TurnState::Idle
+            && let Some(prompt) = self.queued.pop_front()
+        {
+            return Some(self.begin_turn(prompt, Vec::new()));
         }
         None
     }
@@ -3174,13 +3172,12 @@ impl App {
         let text = payload.to_string();
         if let Err(error) =
             store.append_event(session, self.journal_turn, kind, call_id, name, &text)
+            && !self.journal_warned
         {
-            if !self.journal_warned {
-                self.journal_warned = true;
-                self.transcript.push_notice(format!(
-                    "warning: the turn journal is not being written: {error}"
-                ));
-            }
+            self.journal_warned = true;
+            self.transcript.push_notice(format!(
+                "warning: the turn journal is not being written: {error}"
+            ));
         }
     }
 
@@ -3285,12 +3282,12 @@ impl App {
         }
         // A draft over the composer is never replaced: what is waiting behind
         // the turn is only taken back into an empty one.
-        if self.composer.is_empty() {
-            if let Some(prompt) = self.queued.pop_back() {
-                self.set_draft(&prompt);
-                self.history.reset();
-                return;
-            }
+        if self.composer.is_empty()
+            && let Some(prompt) = self.queued.pop_back()
+        {
+            self.set_draft(&prompt);
+            self.history.reset();
+            return;
         }
         let browsing = self.history.is_browsing();
         let single_line = self.composer.line_count() == 1;
@@ -3350,10 +3347,11 @@ impl App {
             self.drafts.remove(&key);
             return;
         }
-        if self.drafts.len() >= DRAFT_SESSIONS && !self.drafts.contains_key(&key) {
-            if let Some(oldest) = self.drafts.keys().next().cloned() {
-                self.drafts.remove(&oldest);
-            }
+        if self.drafts.len() >= DRAFT_SESSIONS
+            && !self.drafts.contains_key(&key)
+            && let Some(oldest) = self.drafts.keys().next().cloned()
+        {
+            self.drafts.remove(&oldest);
         }
         self.drafts.insert(key, text);
     }

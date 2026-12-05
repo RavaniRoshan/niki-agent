@@ -7,6 +7,7 @@ use futures_util::stream::BoxStream;
 use niki_agent::{
     Agent, AgentConfig, AgentEvent, AllowList, ApprovalAction, CancelHandle, Mode, WriteAccess,
 };
+#[cfg(unix)]
 use niki_hooks::Notify;
 use niki_provider::{ChatRequest, Provider, ProviderError, Role, StopReason, StreamEvent, Usage};
 use niki_tools::{AskAnswer, Registry, ScriptedAsker, Tool, ToolContext, ToolError, ToolOutput};
@@ -1233,8 +1234,10 @@ async fn compaction_alone_does_not_notify() {
 }
 
 /// A provider whose first request fails, for the failed-turn path.
+#[cfg(unix)]
 struct Failing;
 
+#[cfg(unix)]
 impl Provider for Failing {
     fn name(&self) -> &str {
         "failing"

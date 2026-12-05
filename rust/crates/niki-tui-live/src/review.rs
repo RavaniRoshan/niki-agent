@@ -270,10 +270,11 @@ fn short_revision(revision: &str) -> &str {
 #[must_use]
 pub fn redact(text: &str, home: Option<&str>) -> String {
     let mut out = text.to_owned();
-    if let Some(home) = home {
-        if !home.is_empty() && out.contains(home) {
-            out = out.replace(home, "~");
-        }
+    if let Some(home) = home
+        && !home.is_empty()
+        && out.contains(home)
+    {
+        out = out.replace(home, "~");
     }
     let out = redact_bearer(&out);
     let out = redact_prefixed(&out);

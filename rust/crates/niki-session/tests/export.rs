@@ -146,6 +146,53 @@ fn an_explicit_path_resolves_inside_the_workspace() {
     assert_eq!(absolute, root.canonicalize().unwrap().join("absolute.md"));
 }
 
+#[cfg(unix)]
+#[test]
+fn an_explicit_path_through_a_symlinked_workspace_resolves_inside_the_workspace() {
+    let temp = TempDir::new().unwrap();
+    let real = temp.path().join("real");
+    let link = temp.path().join("link");
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    let store = store(&temp);
+    let session = store.create(&link).unwrap();
+    store.append(&session, "user", "hello").unwrap();
+
+    let written = export::write(
+        &store,
+        &session,
+        &link,
+        Some(&link.join("absolute.md").display().to_string()),
+    )
+    .unwrap();
+    assert_eq!(written, real.canonicalize().unwrap().join("absolute.md"));
+
+    let missing_outside = export::write(
+        &store,
+        &session,
+        &link,
+        Some(&temp.path().join("missing/outside.md").display().to_string()),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(missing_outside, ExportError::OutsideRoot { .. }),
+        "{missing_outside}"
+    );
+
+    let missing_inside = export::write(
+        &store,
+        &session,
+        &link,
+        Some(&link.join("missing/inside.md").display().to_string()),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(missing_inside, ExportError::Io { .. }),
+        "{missing_inside}"
+    );
+}
+
 #[test]
 fn a_path_outside_the_workspace_is_refused() {
     let temp = TempDir::new().unwrap();

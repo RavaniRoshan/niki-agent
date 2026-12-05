@@ -117,7 +117,7 @@ the Linux and macOS arm64 binaries; Windows and macOS Intel are started
 [beta page](https://niki-docs.vercel.app/beta) tracks platform support.
 
 Requires a 64-bit Linux, macOS (Apple silicon or Intel), or Windows machine.
-Building from source needs Rust 1.85 or newer:
+Building from source needs Rust 1.89 or newer:
 
 ```bash
 git clone https://github.com/RavaniRoshan/niki-agent.git

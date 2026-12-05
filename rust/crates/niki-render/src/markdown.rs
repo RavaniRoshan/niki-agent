@@ -865,11 +865,11 @@ fn push_run(runs: &mut Vec<InlineRun>, text: String, style: SpanStyle) {
     if text.is_empty() {
         return;
     }
-    if let Some(last) = runs.last_mut() {
-        if last.style == style {
-            last.text.push_str(&text);
-            return;
-        }
+    if let Some(last) = runs.last_mut()
+        && last.style == style
+    {
+        last.text.push_str(&text);
+        return;
     }
     runs.push(InlineRun { text, style });
 }
@@ -934,17 +934,17 @@ fn parse_inline(text: &str, base: SpanStyle, theme: &MarkdownTheme) -> Vec<Inlin
             .filter(|marker| *marker == "**" || *marker == "__")
         {
             let underscore = marker.starts_with("__");
-            if !underscore || boundary_before(text, index) {
-                if let Some(offset) = find_close(rest, marker) {
-                    let close_at = index + offset + 2;
-                    if !underscore || boundary_after(text, close_at) {
-                        flush_plain(&mut plain, base, &mut runs);
-                        let styled = base.overlay(theme.strong);
-                        let inner = &rest[2..offset];
-                        append_runs(&mut runs, parse_inline(inner, styled, theme));
-                        index = close_at;
-                        continue;
-                    }
+            if (!underscore || boundary_before(text, index))
+                && let Some(offset) = find_close(rest, marker)
+            {
+                let close_at = index + offset + 2;
+                if !underscore || boundary_after(text, close_at) {
+                    flush_plain(&mut plain, base, &mut runs);
+                    let styled = base.overlay(theme.strong);
+                    let inner = &rest[2..offset];
+                    append_runs(&mut runs, parse_inline(inner, styled, theme));
+                    index = close_at;
+                    continue;
                 }
             }
             plain.push_str(marker);
@@ -954,17 +954,17 @@ fn parse_inline(text: &str, base: SpanStyle, theme: &MarkdownTheme) -> Vec<Inlin
 
         if ch == '*' || ch == '_' {
             let underscore = ch == '_';
-            if !underscore || boundary_before(text, index) {
-                if let Some(offset) = find_single_close(&rest[ch.len_utf8()..], ch) {
-                    let close_at = index + 1 + offset;
-                    if !underscore || boundary_after(text, close_at + 1) {
-                        flush_plain(&mut plain, base, &mut runs);
-                        let styled = base.overlay(theme.emphasis);
-                        let inner = &rest[1..1 + offset];
-                        append_runs(&mut runs, parse_inline(inner, styled, theme));
-                        index = close_at + 1;
-                        continue;
-                    }
+            if (!underscore || boundary_before(text, index))
+                && let Some(offset) = find_single_close(&rest[ch.len_utf8()..], ch)
+            {
+                let close_at = index + 1 + offset;
+                if !underscore || boundary_after(text, close_at + 1) {
+                    flush_plain(&mut plain, base, &mut runs);
+                    let styled = base.overlay(theme.emphasis);
+                    let inner = &rest[1..1 + offset];
+                    append_runs(&mut runs, parse_inline(inner, styled, theme));
+                    index = close_at + 1;
+                    continue;
                 }
             }
             plain.push(ch);
@@ -1067,11 +1067,11 @@ fn flush_piece(piece: &mut String, style: SpanStyle, pieces: &mut Vec<(String, S
         return;
     }
     let text = std::mem::take(piece);
-    if let Some(last) = pieces.last_mut() {
-        if last.1 == style {
-            last.0.push_str(&text);
-            return;
-        }
+    if let Some(last) = pieces.last_mut()
+        && last.1 == style
+    {
+        last.0.push_str(&text);
+        return;
     }
     pieces.push((text, style));
 }
@@ -1112,11 +1112,11 @@ fn push_span(spans: &mut Vec<Span>, text: &str, style: SpanStyle) {
     if text.is_empty() {
         return;
     }
-    if let Some(last) = spans.last_mut() {
-        if last.style == style {
-            last.text.push_str(text);
-            return;
-        }
+    if let Some(last) = spans.last_mut()
+        && last.style == style
+    {
+        last.text.push_str(text);
+        return;
     }
     spans.push(Span {
         text: text.to_owned(),

@@ -75,10 +75,10 @@ impl App {
                         Err(_) => RailState::Saved,
                     }
                 };
-                if let Some(key) = state.attention_key() {
-                    if self.dismissed_attention.contains(&format!("{id}:{key}")) {
-                        state = RailState::Hidden;
-                    }
+                if let Some(key) = state.attention_key()
+                    && self.dismissed_attention.contains(&format!("{id}:{key}"))
+                {
+                    state = RailState::Hidden;
                 }
                 RailEntry {
                     id,
@@ -148,10 +148,10 @@ impl App {
             tree,
         };
         let mut failure = None;
-        if let (Some(store), Some(session)) = (&self.sessions, self.session.as_ref()) {
-            if let Err(error) = store.save_view(session, &view.to_json().to_string()) {
-                failure = Some(error.to_string());
-            }
+        if let (Some(store), Some(session)) = (&self.sessions, self.session.as_ref())
+            && let Err(error) = store.save_view(session, &view.to_json().to_string())
+        {
+            failure = Some(error.to_string());
         }
         if let Some(error) = failure
             && !self.view_warned
@@ -163,10 +163,9 @@ impl App {
         }
         if self.workspace_memory.len() >= WORKSPACE_MEMORY
             && !self.workspace_memory.contains_key(&id)
+            && let Some(oldest) = self.workspace_memory.keys().next().cloned()
         {
-            if let Some(oldest) = self.workspace_memory.keys().next().cloned() {
-                self.workspace_memory.remove(&oldest);
-            }
+            self.workspace_memory.remove(&oldest);
         }
         self.workspace_memory.insert(id, snapshot);
     }
@@ -401,12 +400,11 @@ impl App {
             return;
         }
         if self.workspace.inspector == Inspector::Changes {
-            if self.workspace.scope == Scope::AllFiles {
-                if let Some(changes) = self.changes.as_ref() {
-                    if let Some(entry) = changes.entries.get(self.workspace.file) {
-                        self.workspace.expanded = Some(entry.path.clone());
-                    }
-                }
+            if self.workspace.scope == Scope::AllFiles
+                && let Some(changes) = self.changes.as_ref()
+                && let Some(entry) = changes.entries.get(self.workspace.file)
+            {
+                self.workspace.expanded = Some(entry.path.clone());
             }
             self.inspect(self.workspace.scope);
             return;

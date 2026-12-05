@@ -214,12 +214,12 @@ impl Tool for WebFetch {
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default()
             .to_owned();
-        if let Some(length) = response.content_length() {
-            if length > MAX_BODY as u64 {
-                return Err(ToolError::InvalidArguments(format!(
-                    "{url} is {length} bytes; web_fetch reads at most {MAX_BODY}"
-                )));
-            }
+        if let Some(length) = response.content_length()
+            && length > MAX_BODY as u64
+        {
+            return Err(ToolError::InvalidArguments(format!(
+                "{url} is {length} bytes; web_fetch reads at most {MAX_BODY}"
+            )));
         }
         let body = response.text().await.map_err(network)?;
         let body = if body.len() > MAX_BODY {

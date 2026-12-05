@@ -271,10 +271,10 @@ pub fn find_browser() -> Option<PathBuf> {
         "chrome",
         "chrome-headless-shell",
     ] {
-        if let Some(path) = on_path(name) {
-            if version_of(&path).is_some() {
-                return Some(path);
-            }
+        if let Some(path) = on_path(name)
+            && version_of(&path).is_some()
+        {
+            return Some(path);
         }
     }
     playwright_browsers()
@@ -922,10 +922,10 @@ impl Page {
             }
             "Log.entryAdded" => {
                 let entry = params.get("entry").cloned().unwrap_or(Value::Null);
-                if entry.get("level").and_then(Value::as_str) == Some("error") {
-                    if let Some(text) = entry.get("text").and_then(Value::as_str) {
-                        self.console.push(text.to_owned());
-                    }
+                if entry.get("level").and_then(Value::as_str) == Some("error")
+                    && let Some(text) = entry.get("text").and_then(Value::as_str)
+                {
+                    self.console.push(text.to_owned());
                 }
             }
             "Runtime.exceptionThrown" => {
@@ -1146,6 +1146,16 @@ mod tests {
         find_browser()
     }
 
+    fn browser_options(url: String, browser: PathBuf) -> Options {
+        let mut options = Options::new(url);
+        options.browser = Some(browser);
+        // Shared runners are much slower than a laptop; the product default
+        // stays at 20 s and this only gives CI room to finish starting a
+        // software-rendered browser.
+        options.timeout = Duration::from_secs(60);
+        options
+    }
+
     /// Serve one HTML document on an ephemeral port until the test ends.
     fn serve(html: &'static str) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -1206,17 +1216,8 @@ mod tests {
              <a href=\"/docs\">Read the docs</a>\
              <input placeholder=\"Search\"></body></html>",
         );
-        let mut options = Options::new(url.clone());
-        options.browser = Some(browser);
-        // Shared runners are much slower than a laptop; the product default
-        // stays at 20 s and this only gives CI room to finish starting a
-        // software-rendered browser.
-        options.timeout = Duration::from_secs(60);
+        let mut options = browser_options(url.clone(), browser);
         options.settle = Duration::from_millis(100);
-        // Shared runners are much slower than a laptop; the product default
-        // stays at 20 s and this only gives CI room to finish starting a
-        // software-rendered browser.
-        options.timeout = Duration::from_secs(60);
         let capture = capture(&options).expect("capture");
         assert_eq!(capture.protocol, PROTOCOL_VERSION);
         assert_eq!(capture.title, "Rig");
@@ -1298,8 +1299,7 @@ mod tests {
              <div id=\"box\" style=\"width:100px;height:40px;background:#c00\"></div>\
              <p style=\"margin:0\">Below</p></body></html>",
         );
-        let mut options = Options::new(url);
-        options.browser = Some(browser);
+        let mut options = browser_options(url, browser);
         options.settle = Duration::from_millis(100);
         options.viewport = Viewport {
             width: 320,
@@ -1356,13 +1356,8 @@ mod tests {
                b.textContent = 'Rendered late'; document.getElementById('app').appendChild(b); }, 150);\
              </script></body></html>",
         );
-        let mut options = Options::new(url);
-        options.browser = Some(browser);
+        let mut options = browser_options(url, browser);
         options.settle = Duration::from_millis(500);
-        // Shared runners are much slower than a laptop; the product default
-        // stays at 20 s and this only gives CI room to finish starting a
-        // software-rendered browser.
-        options.timeout = Duration::from_secs(60);
         let capture = capture(&options).expect("capture");
         assert_eq!(capture.title, "Late");
         let names: Vec<&str> = capture.controls.iter().map(|c| c.name.as_str()).collect();

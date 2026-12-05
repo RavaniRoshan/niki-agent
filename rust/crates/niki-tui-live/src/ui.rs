@@ -102,10 +102,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // because the composer is not on screen.
     if let Some(modal) = &app.modal {
         modal.draw(frame, area, app.palette, app.glyphs);
-    } else if app.transcript_overlay.is_none() {
-        if let Some(position) = cursor {
-            frame.set_cursor_position(position);
-        }
+    } else if app.transcript_overlay.is_none()
+        && let Some(position) = cursor
+    {
+        frame.set_cursor_position(position);
     }
     adapt_colors(frame.buffer_mut(), app.color_depth, app.palette);
 }
@@ -1343,15 +1343,14 @@ impl TranscriptCache {
         let lines = render_row(&rows[index], width, glyphs, palette, activity);
         self.visible_tick = self.visible_tick.wrapping_add(1);
         let used = self.visible_tick;
-        if self.visible.len() >= VISIBLE_ROWS {
-            if let Some((position, _)) = self
+        if self.visible.len() >= VISIBLE_ROWS
+            && let Some((position, _)) = self
                 .visible
                 .iter()
                 .enumerate()
                 .min_by_key(|(_, row)| row.used)
-            {
-                self.visible.swap_remove(position);
-            }
+        {
+            self.visible.swap_remove(position);
         }
         self.visible.push(VisibleRow {
             index,
@@ -1811,12 +1810,11 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) -> Option<Positio
             })
             .collect()
     };
-    if app.composer.line_count() == 1 {
-        if let Some(suffix) = app.inline_suggestion() {
-            if let Some(line) = lines.first_mut() {
-                line.spans.push(Span::styled(suffix, palette.muted_style()));
-            }
-        }
+    if app.composer.line_count() == 1
+        && let Some(suffix) = app.inline_suggestion()
+        && let Some(line) = lines.first_mut()
+    {
+        line.spans.push(Span::styled(suffix, palette.muted_style()));
     }
     frame.render_widget(Paragraph::new(lines), inner);
 

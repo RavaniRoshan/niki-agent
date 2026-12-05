@@ -273,13 +273,13 @@ impl Server {
                 "a prompt is running for this session; load cannot replay it",
             ));
         }
-        if let Some(session) = &existing {
-            if !same_dir(&session.cwd, &cwd) {
-                return Err(RpcError::invalid_params_field(
-                    "cwd",
-                    "must match the working directory used to create the session",
-                ));
-            }
+        if let Some(session) = &existing
+            && !same_dir(&session.cwd, &cwd)
+        {
+            return Err(RpcError::invalid_params_field(
+                "cwd",
+                "must match the working directory used to create the session",
+            ));
         }
 
         // Read the whole transcript before replaying it, so a session write
@@ -515,10 +515,10 @@ impl Server {
                         session,
                         protocol::tool_call_start(&id, &presentation, protocol::raw_input(&args)),
                     );
-                    if protocol::TODO_TOOLS.contains(&name) {
-                        if let Some(update) = protocol::plan_update(&args) {
-                            self.notify(session, update);
-                        }
+                    if protocol::TODO_TOOLS.contains(&name)
+                        && let Some(update) = protocol::plan_update(&args)
+                    {
+                        self.notify(session, update);
                     }
                     pending.push_back(Call {
                         id,
@@ -529,19 +529,19 @@ impl Server {
                 "tool_result" | "tool_error" => {
                     let (name, output) = row.content.split_once('\n').unwrap_or((&row.content, ""));
                     let index = pending.iter().position(|call| call.name == name);
-                    if let Some(index) = index {
-                        if let Some(call) = pending.remove(index) {
-                            let status = if row.role == "tool_error" {
-                                "failed"
-                            } else {
-                                "completed"
-                            };
-                            let content = (name != "edit_file").then_some(output);
-                            self.notify(
-                                session,
-                                protocol::tool_call_update(&call.id, status, content),
-                            );
-                        }
+                    if let Some(index) = index
+                        && let Some(call) = pending.remove(index)
+                    {
+                        let status = if row.role == "tool_error" {
+                            "failed"
+                        } else {
+                            "completed"
+                        };
+                        let content = (name != "edit_file").then_some(output);
+                        self.notify(
+                            session,
+                            protocol::tool_call_update(&call.id, status, content),
+                        );
                     }
                 }
                 // A provider failure row has no protocol update of its own; the

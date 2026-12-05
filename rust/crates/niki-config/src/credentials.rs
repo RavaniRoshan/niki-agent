@@ -63,10 +63,10 @@ pub fn set(path: &Path, provider: &str, key: &str) -> io::Result<()> {
 ///
 /// Returns the write error when the file or its directory cannot be written.
 pub fn save(path: &Path, keys: &BTreeMap<String, String>) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
     }
     let raw = RawCredentials { keys: keys.clone() };
     let text = toml::to_string(&raw).map_err(io::Error::other)?;

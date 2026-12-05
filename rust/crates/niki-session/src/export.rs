@@ -192,10 +192,11 @@ fn clip(text: &str) -> Cow<'_, str> {
 /// directory must exist, and its canonical form must stay inside the root, so
 /// a symlinked directory cannot carry the write elsewhere.
 fn resolve(root: &Path, raw: &str) -> Result<PathBuf, ExportError> {
-    let joined = if Path::new(raw).is_absolute() {
-        PathBuf::from(raw)
+    let raw_path = Path::new(raw);
+    let joined = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
     } else {
-        root.join(raw)
+        root.join(raw_path)
     };
     let mut normalised = PathBuf::new();
     for component in joined.components() {
@@ -213,19 +214,36 @@ fn resolve(root: &Path, raw: &str) -> Result<PathBuf, ExportError> {
         root: root.display().to_string(),
         path: raw.to_owned(),
     };
-    if !normalised.starts_with(root) {
+    if !raw_path.is_absolute() && !normalised.starts_with(root) {
         return Err(outside());
     }
     let name = normalised.file_name().ok_or_else(outside)?.to_os_string();
     let parent = normalised.parent().ok_or_else(outside)?;
-    let parent = parent.canonicalize().map_err(|source| ExportError::Io {
-        path: parent.to_path_buf(),
-        source,
-    })?;
+    let parent = match parent.canonicalize() {
+        Ok(parent) => parent,
+        Err(source) => {
+            if !nearest_existing_inside(parent, root) {
+                return Err(outside());
+            }
+            return Err(ExportError::Io {
+                path: parent.to_path_buf(),
+                source,
+            });
+        }
+    };
     if !parent.starts_with(root) {
         return Err(outside());
     }
     Ok(parent.join(name))
+}
+
+fn nearest_existing_inside(path: &Path, root: &Path) -> bool {
+    for ancestor in path.ancestors() {
+        if let Ok(canonical) = ancestor.canonicalize() {
+            return canonical.starts_with(root);
+        }
+    }
+    false
 }
 
 /// Create `path`, or the first free `-2`, `-3`, … beside it.

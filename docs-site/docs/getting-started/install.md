@@ -83,7 +83,7 @@ cargo build --release -p niki --bin niki
 install -m 755 target/release/niki "$HOME/.local/bin/niki"
 ```
 
-The source build needs Rust 1.85 or newer. `target/release/niki` is the whole
+The source build needs Rust 1.89 or newer. `target/release/niki` is the whole
 product; nothing else has to be installed beside it.
 
 ### Confirm the binary
@@ -124,7 +124,7 @@ rm -rf "${NIKI_HOME:-$HOME/.niki}"           # configuration, skills, hooks, ses
 
 ## From source for development
 
-Requires Rust 1.85 or newer. All commands run from `rust/`:
+Requires Rust 1.89 or newer. All commands run from `rust/`:
 
 ```bash
 git clone https://github.com/RavaniRoshan/niki-agent.git

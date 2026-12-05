@@ -409,10 +409,10 @@ impl WorkspaceState {
     /// An expanded all-files entry wins over the old index: its path is what
     /// the person chose, and the list order may have changed under it.
     pub fn refresh_changes(&mut self, changes: &ChangeSet) {
-        if let Some(path) = &self.expanded {
-            if let Some(index) = changes.entries.iter().position(|entry| &entry.path == path) {
-                self.file = index;
-            }
+        if let Some(path) = &self.expanded
+            && let Some(index) = changes.entries.iter().position(|entry| &entry.path == path)
+        {
+            self.file = index;
         }
         if changes.entries.is_empty() {
             self.file = 0;

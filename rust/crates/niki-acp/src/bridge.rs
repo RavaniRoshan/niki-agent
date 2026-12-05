@@ -146,10 +146,10 @@ impl Emitter {
                     protocol::raw_input(&args),
                 ));
                 self.persist("tool_call", &format!("{name}\n{arguments}"));
-                if protocol::TODO_TOOLS.contains(&name.as_str()) {
-                    if let Some(update) = protocol::plan_update(&args) {
-                        self.notify(update);
-                    }
+                if protocol::TODO_TOOLS.contains(&name.as_str())
+                    && let Some(update) = protocol::plan_update(&args)
+                {
+                    self.notify(update);
                 }
             }
             AgentEvent::ToolEnd {
@@ -268,12 +268,12 @@ impl Emitter {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .append(session, role, content);
-        if let Err(error) = result {
-            if !self.warned {
-                self.warned = true;
-                // stderr, never stdout: the protocol owns stdout.
-                eprintln!("niki: warning: the session was not saved: {error}");
-            }
+        if let Err(error) = result
+            && !self.warned
+        {
+            self.warned = true;
+            // stderr, never stdout: the protocol owns stdout.
+            eprintln!("niki: warning: the session was not saved: {error}");
         }
     }
 }

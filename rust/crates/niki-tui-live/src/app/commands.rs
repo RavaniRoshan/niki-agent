@@ -483,14 +483,13 @@ impl App {
         let spec = format!("{name}:{}", request.model);
         text = niki_config::edit::set_default_model(&text, &spec);
 
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                if let Err(error) = std::fs::create_dir_all(parent) {
-                    self.transcript
-                        .push_error(format!("could not create {}: {error}", parent.display()));
-                    return None;
-                }
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            self.transcript
+                .push_error(format!("could not create {}: {error}", parent.display()));
+            return None;
         }
         if let Err(error) = std::fs::write(path, &text) {
             self.transcript
@@ -562,13 +561,13 @@ impl App {
         if messages.is_empty() {
             return;
         }
-        if let Err(error) = niki_agent::history::save(store, session, messages) {
-            if !self.journal_warned {
-                self.journal_warned = true;
-                self.transcript.push_notice(format!(
-                    "warning: the conversation was not saved for resume: {error}"
-                ));
-            }
+        if let Err(error) = niki_agent::history::save(store, session, messages)
+            && !self.journal_warned
+        {
+            self.journal_warned = true;
+            self.transcript.push_notice(format!(
+                "warning: the conversation was not saved for resume: {error}"
+            ));
         }
     }
 

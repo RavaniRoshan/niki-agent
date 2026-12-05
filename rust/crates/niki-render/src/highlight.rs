@@ -327,11 +327,11 @@ impl Highlighter {
             if text.is_empty() {
                 return;
             }
-            if let Some(last) = spans.last_mut() {
-                if last.style == style {
-                    last.text.push_str(text);
-                    return;
-                }
+            if let Some(last) = spans.last_mut()
+                && last.style == style
+            {
+                last.text.push_str(text);
+                return;
             }
             spans.push(Span {
                 text: text.to_owned(),
@@ -367,13 +367,13 @@ impl Highlighter {
                 push(&mut spans, rest, theme.code_comment);
                 break;
             }
-            if let Some((open, _)) = language.block_comment {
-                if rest.starts_with(open) {
-                    self.in_block_comment = true;
-                    push(&mut spans, open, theme.code_comment);
-                    rest = &rest[open.len()..];
-                    continue;
-                }
+            if let Some((open, _)) = language.block_comment
+                && rest.starts_with(open)
+            {
+                self.in_block_comment = true;
+                push(&mut spans, open, theme.code_comment);
+                rest = &rest[open.len()..];
+                continue;
             }
             let first = rest.chars().next().unwrap_or(' ');
             if language.quotes.contains(&first) {

@@ -106,11 +106,11 @@ pub async fn serve_stdio(factory: AgentFactory, options: ServerOptions) -> Resul
 
 /// Open the session store, treating a failure as "sessions are not saved".
 fn open_store(path: &Path) -> Option<Arc<Mutex<SessionStore>>> {
-    if let Some(parent) = path.parent() {
-        if let Err(error) = std::fs::create_dir_all(parent) {
-            eprintln!("niki: warning: sessions are not saved: {error}");
-            return None;
-        }
+    if let Some(parent) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        eprintln!("niki: warning: sessions are not saved: {error}");
+        return None;
     }
     match SessionStore::open(path) {
         Ok(store) => Some(Arc::new(Mutex::new(store))),

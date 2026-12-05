@@ -942,15 +942,14 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
                                 mutation.after_sha.as_deref(),
                                 mutation.before_text.as_deref(),
                                 mutation.restorable,
-                            ) {
-                                if !journal_warned {
+                            )
+                                && !journal_warned {
                                     journal_warned = true;
                                     eprintln!(
                                         "niki: warning: the edit journal is not being written: {}",
                                         sanitize_terminal(&error.to_string())
                                     );
                                 }
-                            }
                         }
                     }
                     AgentEvent::ToolEnd {
@@ -960,8 +959,8 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
                         execution,
                         ..
                     } => {
-                        if let Some(call_id) = journal_pending.pop() {
-                            if let (Some(store), Some(session)) = (&store, &session) {
+                        if let Some(call_id) = journal_pending.pop()
+                            && let (Some(store), Some(session)) = (&store, &session) {
                                 let execution = execution.as_ref().map(|outcome| {
                                     json!({
                                         "exit_code": outcome.exit_code,
@@ -987,7 +986,6 @@ fn headless(options: Options, config: &Config, config_path: &Path, prompt: Strin
                                     &mut journal_warned,
                                 );
                             }
-                        }
                         rows.push(("tool_result".to_owned(), output.clone()));
                     }
                     _ => {}
@@ -1254,14 +1252,13 @@ fn journal(
     warned: &mut bool,
 ) {
     if let Err(error) = store.append_event(session, turn, kind, call_id, name, &payload.to_string())
+        && !*warned
     {
-        if !*warned {
-            *warned = true;
-            eprintln!(
-                "niki: warning: the turn journal is not being written: {}",
-                sanitize_terminal(&error.to_string())
-            );
-        }
+        *warned = true;
+        eprintln!(
+            "niki: warning: the turn journal is not being written: {}",
+            sanitize_terminal(&error.to_string())
+        );
     }
 }
 

@@ -1270,24 +1270,18 @@ impl Agent {
     /// A file mutator names the absolute target and whether it resolves inside
     /// the workspace; any other tool names itself and summarises its arguments.
     fn approval_request(&self, name: &str, args: &Value) -> ApprovalRequest {
-        if self.is_write_tool(name) {
-            if let Some(raw) = ["file_path", "path"]
+        if self.is_write_tool(name)
+            && let Some(raw) = ["file_path", "path"]
                 .iter()
                 .find_map(|key| args.get(key).and_then(Value::as_str))
-            {
-                let candidate = Path::new(raw);
-                let path = if candidate.is_absolute() {
-                    candidate.to_path_buf()
-                } else {
-                    self.ctx.root.join(candidate)
-                };
-                return ApprovalRequest::write(
-                    name,
-                    path,
-                    self.ctx.resolve(raw).is_ok(),
-                    self.mode,
-                );
-            }
+        {
+            let candidate = Path::new(raw);
+            let path = if candidate.is_absolute() {
+                candidate.to_path_buf()
+            } else {
+                self.ctx.root.join(candidate)
+            };
+            return ApprovalRequest::write(name, path, self.ctx.resolve(raw).is_ok(), self.mode);
         }
         ApprovalRequest::tool(name, describe_arguments(args), self.mode)
     }

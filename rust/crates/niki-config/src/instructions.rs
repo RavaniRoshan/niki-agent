@@ -287,10 +287,10 @@ fn read(path: &Path, boundary: Option<&Path>) -> Option<(String, PathBuf)> {
     } else {
         path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
     };
-    if let Some(boundary) = boundary {
-        if !canonical.starts_with(boundary) {
-            return None;
-        }
+    if let Some(boundary) = boundary
+        && !canonical.starts_with(boundary)
+    {
+        return None;
     }
     if !canonical.is_file() {
         return None;

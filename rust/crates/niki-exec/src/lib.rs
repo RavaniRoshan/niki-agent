@@ -405,8 +405,8 @@ mod tests {
         let cargo = home.path().join(".cargo");
         assert!(joined.contains(&format!("--setenv CARGO_HOME {}", cargo.display())));
 
-        let ssh = home.path().join(".ssh");
-        let netrc = home.path().join(".netrc");
+        let ssh = std::fs::canonicalize(home.path().join(".ssh")).expect("canonical ssh");
+        let netrc = std::fs::canonicalize(home.path().join(".netrc")).expect("canonical netrc");
         assert!(joined.contains(&format!("--tmpfs {}", ssh.display())));
         assert!(joined.contains(&format!("--ro-bind /dev/null {}", netrc.display())));
         // Masks come before the workspace bind, so the workspace wins.
@@ -416,6 +416,31 @@ mod tests {
             .expect("mask");
         let bind = text.iter().position(|arg| arg == "--bind").expect("bind");
         assert!(mask < bind);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_sandbox_masks_resolved_secret_paths_under_a_symlinked_home() {
+        let temp = tempfile::tempdir().expect("temp");
+        let real = temp.path().join("real");
+        let link = temp.path().join("link");
+        std::fs::create_dir_all(real.join(".ssh")).expect("ssh");
+        std::fs::write(real.join(".netrc"), "machine x").expect("netrc");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+
+        let args = bwrap_args_with(Path::new("/work"), Path::new("/work"), Some(&link), []);
+        let text: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let joined = text.join(" ");
+        let canonical = real.canonicalize().expect("canonical");
+
+        assert!(joined.contains(&format!("--tmpfs {}", canonical.join(".ssh").display())));
+        assert!(joined.contains(&format!(
+            "--ro-bind /dev/null {}",
+            canonical.join(".netrc").display()
+        )));
     }
 
     #[cfg(target_os = "linux")]
