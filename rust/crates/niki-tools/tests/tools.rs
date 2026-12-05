@@ -578,6 +578,7 @@ async fn a_foreground_timeout_ends_its_children() {
 }
 
 /// Read a pid a test command wrote, waiting for the file to appear.
+#[cfg(unix)]
 async fn wait_pid(path: &std::path::Path) -> u32 {
     for _ in 0..60 {
         if let Ok(text) = fs::read_to_string(path)
