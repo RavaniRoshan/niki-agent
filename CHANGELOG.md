@@ -10,6 +10,10 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- `/undo` puts back every file the newest turn with edits changed, and removes
+  a file that turn created. A file that changed after the turn wrote it is
+  left alone and named, so an undo never overwrites later work. The next
+  prompt tells the model which files went back.
 - Saved exercises. `/recipe` from the palette keeps the draft, under its first
   line, with the newest check's command as a per-workspace exercise; with an
   empty composer it lists them. A named recall fills an empty composer and

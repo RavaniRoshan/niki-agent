@@ -109,6 +109,7 @@ Type these in the composer. This is a short list; `/help` and the
 | `/theme` | Choose a palette, or cycle to the next one. |
 | `/tools` | List the registered tools. |
 | `/tour` | A five-step tour of the workspace layout and the review keys. |
+| `/undo` | Put back the files the newest turn with edits changed. A file changed since that turn is left alone and named; a file the turn created is removed. The next prompt tells the model. |
 | `/version` | Show the version. |
 | `/whats-new` | Show what this release added, in one screen. |
 

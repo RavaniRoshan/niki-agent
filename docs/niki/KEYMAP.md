@@ -322,6 +322,7 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/threads` | Browse saved sessions and resume the one you choose. |
 | `/tools` | List the registered tools. |
 | `/tour` | Walk through the workspace layout and the review keys in five steps. |
+| `/undo` | Put back the files the newest turn with edits changed. A file changed since that turn is left alone and named; a file the turn created is removed. The next prompt tells the model. |
 | `/update` | Install the newest release over this binary. |
 | `/version` | Show the version. |
 | `/whats-new` | Show what this release added, in one screen. |

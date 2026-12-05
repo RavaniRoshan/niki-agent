@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/KEYMAP.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 0c920378abe0d37cf715ac80cd8c12a4da858606eece4e9bd49bc01f96fd0107
+  source-sha256: 87f0cac62d601773c3a5898b069bf1871f4fa85c31d98947815117cd89b4430c
 -->
 # Niki Agent -- Keymap
 
@@ -327,6 +327,7 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/threads` | Browse saved sessions and resume the one you choose. |
 | `/tools` | List the registered tools. |
 | `/tour` | Walk through the workspace layout and the review keys in five steps. |
+| `/undo` | Put back the files the newest turn with edits changed. A file changed since that turn is left alone and named; a file the turn created is removed. The next prompt tells the model. |
 | `/update` | Install the newest release over this binary. |
 | `/version` | Show the version. |
 | `/whats-new` | Show what this release added, in one screen. |
