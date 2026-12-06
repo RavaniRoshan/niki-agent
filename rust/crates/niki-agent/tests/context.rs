@@ -136,6 +136,7 @@ async fn compaction_replaces_the_older_turns_exactly_once() {
     }
     assert_eq!(agent.messages().len(), 6);
 
+    let tools_before = agent.context_audit().tool_count;
     let compaction = agent.compact(&provider, 1).await.expect("compact");
 
     let messages = agent.messages();
@@ -155,12 +156,35 @@ async fn compaction_replaces_the_older_turns_exactly_once() {
     assert_eq!(requests.len(), 4);
     let request = requests.last().expect("summary request");
     assert_eq!(request.messages.len(), 5);
-    assert_eq!(
-        request.messages[4].content,
-        "Summarize the conversation so far for another assistant to continue. \
-         Keep decisions, file paths and open tasks. Do not add commentary."
+    let instruction = &request.messages[4].content;
+    assert!(
+        instruction.starts_with("Write handoff notes"),
+        "{instruction}"
     );
+    for heading in ["Goal", "Done", "Decisions", "Files", "Open", "Next"] {
+        assert!(instruction.contains(heading), "{heading} is asked for");
+    }
+    assert!(instruction.contains("carry them forward"));
     assert!(request.tools.is_empty());
+
+    // The folded turns are archived, the summary says so, and `recall`
+    // joins the registry the next request is built from.
+    assert_eq!(agent.archive().len(), 4);
+    assert!(
+        messages[0]
+            .content
+            .contains("The 4 messages this replaces are archived; call `recall`"),
+        "{}",
+        messages[0].content
+    );
+    let hits = agent.archive().search("second", 5);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].label, "user");
+    assert_eq!(
+        agent.context_audit().tool_count,
+        tools_before + 1,
+        "recall is offered once something is archived"
+    );
 
     assert_eq!(agent.session_usage().input_tokens, 23);
     assert_eq!(agent.session_usage().output_tokens, 12);

@@ -39,11 +39,15 @@
 //! second one. [`Agent::compact`] folds the
 //! turns older than the last `keep_last` into one summary through a provider,
 //! and [`Agent::compact_without_model`] drops them behind a deterministic
-//! header when no provider is available.
+//! header when no provider is available. Whatever either one, or the automatic
+//! shrink before a request, takes out of the conversation goes to the agent's
+//! [`Archive`], and the `recall` tool ([`RecallTool`]) lets the model read it
+//! again.
 
 #![forbid(unsafe_code)]
 
 mod approval;
+pub mod archive;
 mod cancel;
 mod context;
 pub mod environment;
@@ -54,6 +58,7 @@ mod steering;
 mod turn;
 
 pub use approval::{Approval, ApprovalAction, ApprovalRequest, Approver};
+pub use archive::{Archive, RECALL_TOOL, RecallTool};
 pub use cancel::CancelHandle;
 pub use context::{
     Compaction, ContextAudit, ContextReport, SessionUsage, audit_context, estimate_tokens,

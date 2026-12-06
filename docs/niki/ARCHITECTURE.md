@@ -97,10 +97,25 @@ child says so in its row rather than reporting a finished answer.
 the message count, an estimated token figure for the conversation, and the last
 reported input and output tokens; `context_audit()` splits the bill into the
 system prompt, the tool schemas and the messages; `compact(provider, keep_last)`
-folds the turns older than the last `keep_last` into one summary written by the
-model, and leaves the history untouched if the provider fails or answers
-nothing. The session store keeps every message either way, so `/resume`
-restores the transcript as it was written, not as it was compacted.
+folds the turns older than the last `keep_last` into handoff notes written by
+the model, and leaves the history untouched if the provider fails or answers
+nothing. The notes follow fixed headings (Goal, Done, Decisions, Files, Open,
+Next) and keep exact paths, commands and error messages; a later compaction
+carries earlier notes forward instead of summarising a summary. The session
+store keeps every message either way, so `/resume` restores the transcript as it
+was written, not as it was compacted.
+
+Every message a compaction folds and every tool result the shrink below clears
+goes to the agent's `Archive` first, under a stable id. Once anything is
+archived the agent registers `recall`, a read-only tool that runs without
+approval: `query` searches the archive by words and lists the best five matches
+with an excerpt (at most 8 KiB), and `id` reopens one entry in full (at most
+16 KiB). The notes end with a sentence pointing at `recall`, and a cleared tool
+result names the id that brings it back. The archive is held in memory and
+capped at 8 MiB, oldest entries first out; the full-screen app keeps it across a
+model switch and starts a new one with `/clear`, `/new`, `/resume` and `/fork`.
+It is not written to the session store, so after a restart `recall` answers that
+nothing is archived.
 
 ### Keeping a turn inside the model's limits
 

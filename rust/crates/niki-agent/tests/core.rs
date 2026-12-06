@@ -709,3 +709,91 @@ async fn a_larger_window_never_replaces_a_learned_one() {
 
     assert_eq!(agent.learned_window(), Some(6_000));
 }
+
+#[tokio::test]
+async fn shrinking_archives_what_it_clears_and_recall_brings_it_back() {
+    let dir = tempfile::tempdir().expect("dir");
+    let script = Script::new(vec![text("notes"), text("ok")]);
+    let config = AgentConfig {
+        context_window: Some(4_000),
+        max_tokens: 500,
+        ..config()
+    };
+    let mut history = big_history();
+    history[2] = Message::tool_result(
+        &history[1].tool_calls[0],
+        format!("needle-in-output {}", "x".repeat(8_000)),
+    );
+    let mut agent = agent(&script, &dir, config).with_history(history);
+    agent.run("next", &mut |_| {}).await.expect("run");
+
+    let archive = agent.archive();
+    assert!(!archive.is_empty());
+    let hits = archive.search("needle-in-output", 5);
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].label, "tool look");
+
+    let request = script.requests().pop().expect("the turn");
+    assert!(
+        request.tools.iter().any(|tool| tool.name == "recall"),
+        "the turn after a shrink offers recall"
+    );
+
+    let ctx = ToolContext::new(dir.path()).expect("ctx");
+    let tool = niki_agent::RecallTool::new(archive);
+    let opened = tool
+        .run(json!({"id": hits[0].id}), &ctx)
+        .await
+        .expect("open");
+    assert!(opened.text.contains("needle-in-output"));
+    assert!(opened.text.len() > 8_000, "the whole output came back");
+}
+
+#[tokio::test]
+async fn an_agent_without_an_archive_offers_no_recall() {
+    let dir = tempfile::tempdir().expect("dir");
+    let script = Script::new(vec![text("hello")]);
+    let mut agent = agent(&script, &dir, config());
+    agent.run("hi", &mut |_| {}).await.expect("run");
+    let request = script.requests().pop().expect("request");
+    assert!(request.tools.iter().all(|tool| tool.name != "recall"));
+}
+
+#[tokio::test]
+async fn a_shared_archive_survives_a_rebuilt_agent() {
+    let dir = tempfile::tempdir().expect("dir");
+    let script = Script::new(vec![text("hello")]);
+    let archive = niki_agent::Archive::new();
+    archive.push("user", "an earlier question");
+    let mut agent = agent(&script, &dir, config()).with_archive(archive.clone());
+    agent.run("hi", &mut |_| {}).await.expect("run");
+    let request = script.requests().pop().expect("request");
+    assert!(request.tools.iter().any(|tool| tool.name == "recall"));
+    assert_eq!(agent.archive().len(), archive.len());
+}
+
+#[tokio::test]
+async fn notes_restored_after_a_restart_still_get_an_answer_from_recall() {
+    let dir = tempfile::tempdir().expect("dir");
+    let script = Script::new(vec![text("ok")]);
+    let notes = Message::assistant(
+        "Summary of the earlier conversation:\n\nGoal: x\n\nThe 4 messages this replaces are \
+         archived; call `recall` with words from them to read them again.",
+    );
+    let mut agent = agent(&script, &dir, config()).with_history(vec![notes]);
+    agent.run("go on", &mut |_| {}).await.expect("run");
+    let request = script.requests().pop().expect("request");
+    assert!(request.tools.iter().any(|tool| tool.name == "recall"));
+
+    let ctx = ToolContext::new(dir.path()).expect("ctx");
+    let tool = niki_agent::RecallTool::new(agent.archive());
+    let answer = tool
+        .run(json!({"query": "anything"}), &ctx)
+        .await
+        .expect("answer");
+    assert!(
+        answer.text.contains("gone after a restart"),
+        "{}",
+        answer.text
+    );
+}

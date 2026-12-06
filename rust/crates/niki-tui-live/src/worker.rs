@@ -14,8 +14,8 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use niki_agent::{
-    Agent, AgentEvent, Approval, ApprovalRequest, Approver, CancelHandle, Compaction, ContextAudit,
-    ContextReport, Message, Provider, RunOutcome, SessionUsage, Steering,
+    Agent, AgentEvent, Approval, ApprovalRequest, Approver, Archive, CancelHandle, Compaction,
+    ContextAudit, ContextReport, Message, Provider, RunOutcome, SessionUsage, Steering,
 };
 use niki_policy::Mode;
 use niki_provider::Image;
@@ -355,6 +355,9 @@ impl WorkerHandle {
             // switch, is replaced by `/resume` and `/fork`, and is cleared by
             // `/clear`; the agent itself may be rebuilt at any of those points.
             let mut history: Vec<Message> = Vec::new();
+            // What compaction took out of `history`. It follows the history:
+            // kept across a model switch, replaced with it otherwise.
+            let mut archive = Archive::new();
             let mut providers = providers;
             let mut mode = mode;
             while let Ok(request) = request_rx.recv() {
@@ -374,11 +377,13 @@ impl WorkerHandle {
                     }
                     Request::LoadHistory(messages) => {
                         history = messages;
+                        archive = Archive::new();
                         // Rebuilt on the next prompt, with the restored turns.
                         agent = None;
                     }
                     Request::ResetHistory => {
                         history.clear();
+                        archive = Archive::new();
                         agent = None;
                     }
                     Request::Shell { command, cwd } => {
@@ -421,6 +426,7 @@ impl WorkerHandle {
                                     agent = Some(
                                         built
                                             .with_history(history.clone())
+                                            .with_archive(archive.clone())
                                             .with_asker(Arc::clone(&asker))
                                             .with_processes(Arc::clone(&thread_processes))
                                             .with_steering(thread_steering.clone()),

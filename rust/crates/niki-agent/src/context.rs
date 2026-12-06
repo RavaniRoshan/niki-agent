@@ -169,7 +169,13 @@ const ELIDE_MIN_CHARS: usize = 1_024;
 /// The results stay in place, so every tool call keeps its answer and the
 /// conversation stays well-formed; only the bulk the model has already read
 /// goes. Short results and results already elided are left alone.
-pub(crate) fn elide_tool_results(messages: &mut [Message], keep_recent: usize) -> usize {
+///
+/// Each original goes to `archive` first, and the note names its id.
+pub(crate) fn elide_tool_results(
+    messages: &mut [Message],
+    keep_recent: usize,
+    archive: Option<&crate::Archive>,
+) -> usize {
     let tool_indexes: Vec<usize> = messages
         .iter()
         .enumerate()
@@ -179,16 +185,23 @@ pub(crate) fn elide_tool_results(messages: &mut [Message], keep_recent: usize) -
     let older = tool_indexes.len().saturating_sub(keep_recent);
     let mut elided = 0;
     for &index in &tool_indexes[..older] {
+        let chars = messages[index].content.chars().count();
+        if chars < ELIDE_MIN_CHARS && messages[index].images.is_empty() {
+            continue;
+        }
+        if messages[index].content.starts_with(ELIDED_PREFIX) {
+            continue;
+        }
+        let back = match archive {
+            Some(archive) => {
+                let id = archive.push_message(&messages[index], &messages[..index]);
+                format!("call `recall` with id {id} to read it again, or run the tool again")
+            }
+            None => "run the tool again if you need it".to_owned(),
+        };
         let message = &mut messages[index];
-        let chars = message.content.chars().count();
-        if chars < ELIDE_MIN_CHARS && message.images.is_empty() {
-            continue;
-        }
-        if message.content.starts_with(ELIDED_PREFIX) {
-            continue;
-        }
         message.content = format!(
-            "{ELIDED_PREFIX} {chars} characters{}; run the tool again if you need it]",
+            "{ELIDED_PREFIX} {chars} characters{}; {back}]",
             if message.images.is_empty() {
                 String::new()
             } else {
@@ -314,7 +327,7 @@ mod tests {
             Message::tool_result(&call("b"), "short"),
             Message::tool_result(&call("c"), big.clone()),
         ];
-        assert_eq!(elide_tool_results(&mut messages, 1), 1);
+        assert_eq!(elide_tool_results(&mut messages, 1, None), 1);
         assert!(messages[2].content.starts_with(ELIDED_PREFIX));
         assert!(
             messages[2]
@@ -324,7 +337,7 @@ mod tests {
         assert_eq!(messages[3].content, "short", "a short result costs little");
         assert_eq!(messages[4].content, big, "the newest result is kept");
         assert_eq!(
-            elide_tool_results(&mut messages, 1),
+            elide_tool_results(&mut messages, 1, None),
             0,
             "an elided result is not elided twice"
         );
