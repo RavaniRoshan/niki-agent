@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: a840986c016302f9cf498e380113bb4c2dce303608336e08bc3f9988972d6676
+  source-sha256: 856a0a79aea30635fbc0fbdf7b5a1d5c0fe6e62075ea6eafe1cea84a2e54ca32
 -->
 # Niki Agent — the interface
 
@@ -50,7 +50,11 @@ only when they have something to say:
   what was typed; a multi-line draft, a prompt recalled with `Up`, or a cursor
   before the end of the line shows no suggestion.
 - **Command list.** When the draft starts with `/`, the matching commands and
-  the highlighted one's description sit under the composer.
+  the highlighted one's description sit under the composer. After `/model `,
+  `/theme `, `/takes ` or `/stop ` the list offers that command's values
+  instead: configured models, palettes, the `/takes` verbs and running
+  background processes. `Tab` takes the highlighted entry; `Enter` sends what
+  was typed unless the highlight was moved.
 - **Footer.** Two lines: the state contract, then hints and counts.
 
 On the first screen — before any prompt has been sent — the transcript region
@@ -220,6 +224,28 @@ comment is never silently retargeted. `F9` writes the hunk into the draft as
 `[path:start-end  owner]` followed by its `-`/`+` lines, so a correction typed
 after it reaches the model with the exact evidence it names. `Enter` queues the
 draft for the next turn; `Alt+Enter` steers the turn that is already running.
+
+## File inspector
+
+Clicking a path in the transcript (in an answer, a tool call or a tool
+result) opens that file in the inspector at the line the reference names, and
+`/open <path[:line]>` does the same from the keyboard. The workspace layout
+opens if it was closed. The pane is titled `File · <path>:<line>`, draws a line
+number gutter, and marks the referenced line with `›` (`>` in ASCII mode),
+placed a third of the way down.
+
+On a body 100 columns wide or more the file takes half the body, beside the
+conversation, so code is readable while the answer that cited it stays in view.
+Below 100 columns it replaces the conversation, and `Esc` gives the
+conversation back. `Up`/`Down` scroll it by a line, `PageUp`/`PageDown` by a
+page, and the wheel scrolls it while the pointer is over it. `F9` (or `Enter`
+and the action sheet) puts `path:line` in the draft.
+
+The file is read once, when the pane opens, and never during a draw. Only files
+inside the workspace open. A missing file, a directory, a binary file or a path
+outside the workspace shows its reason instead of contents, and a file larger
+than 2 MiB shows its beginning and says so. A resumed session starts from the
+row view rather than a file that may have changed since.
 
 ## Checks and processes
 
