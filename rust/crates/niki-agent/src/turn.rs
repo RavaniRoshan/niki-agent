@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use futures_util::StreamExt;
 use niki_hooks::{
-    HookRunner, Notify, Outcome, PostToolUse, PreToolUse, ToolCall as HookToolCall, TurnEnd,
-    UserPrompt,
+    AgentOrigin, HookRunner, Notify, Outcome, PostToolUse, PreToolUse, ToolCall as HookToolCall,
+    TurnEnd, UserPrompt,
 };
 use niki_policy::{AllowList, Decision, Mode, ProgramAllow, WriteAccess, decide};
 use niki_provider::openai::ToolCallAssembler;
@@ -14,7 +14,7 @@ use niki_provider::{
     ChatRequest, Image, Message, Provider, ProviderError, Role, StopReason, StreamEvent, ToolCall,
     ToolSpec, Usage,
 };
-use niki_tools::{Asker, CommandOutcome, Registry, ToolContext, ToolOutput};
+use niki_tools::{Asker, CallOrigin, CommandOutcome, Registry, ToolContext, ToolOutput};
 use serde_json::{Map, Value};
 
 use crate::context::{
@@ -124,6 +124,9 @@ pub struct Agent {
     hooks: Option<Arc<dyn HookRunner>>,
     notify: Option<NotifyTarget>,
     session_id: Option<String>,
+    /// `(agent_id, parent_tool_use_id)` for a delegated child; `None` for the
+    /// session's own agent.
+    parent: Option<(String, String)>,
     cancel: CancelHandle,
     steering: Steering,
     messages: Vec<Message>,
@@ -158,6 +161,7 @@ impl Agent {
             hooks: None,
             notify: None,
             session_id: None,
+            parent: None,
             cancel: CancelHandle::new(),
             steering: Steering::new(),
             messages: Vec::new(),
@@ -262,6 +266,28 @@ impl Agent {
     pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
         self.session_id = Some(session_id.into());
         self
+    }
+
+    /// Mark this agent as a delegated child: hooks then name it as
+    /// `agent_id` and name the call that started it as `parent_tool_use_id`.
+    #[must_use]
+    pub fn with_parent(
+        mut self,
+        agent_id: impl Into<String>,
+        parent_tool_use_id: impl Into<String>,
+    ) -> Self {
+        self.parent = Some((agent_id.into(), parent_tool_use_id.into()));
+        self
+    }
+
+    /// The child identity hooks receive, when this agent is a child.
+    fn agent_origin(&self) -> Option<AgentOrigin<'_>> {
+        self.parent
+            .as_ref()
+            .map(|(agent_id, parent_tool_use_id)| AgentOrigin {
+                agent_id,
+                parent_tool_use_id,
+            })
     }
 
     /// Run `notify` once when this agent's turn ends.
@@ -1062,6 +1088,7 @@ impl Agent {
             prompt,
             cwd: &self.ctx.root,
             session_id: self.session_id.as_deref(),
+            agent: self.agent_origin(),
         });
         announce(&outcome, on_event);
         outcome
@@ -1113,6 +1140,7 @@ impl Agent {
                 },
                 cwd: &self.ctx.root,
                 session_id: self.session_id.as_deref(),
+                agent: self.agent_origin(),
             });
             notices.extend(notice_lines(&outcome));
             if let Some(message) = outcome.blocked {
@@ -1158,7 +1186,11 @@ impl Agent {
                         notices,
                     );
                 };
-                match handle.run(args.clone(), &self.ctx).await {
+                let ctx = self.ctx.for_call(CallOrigin {
+                    id: call.id.clone(),
+                    session_id: self.session_id.clone(),
+                });
+                match handle.run(args.clone(), &ctx).await {
                     Ok(output) => {
                         let ToolOutput {
                             text,
@@ -1188,6 +1220,7 @@ impl Agent {
                 },
                 cwd: &self.ctx.root,
                 session_id: self.session_id.as_deref(),
+                agent: self.agent_origin(),
                 response: &response,
                 duration_ms,
             });

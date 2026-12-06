@@ -18,6 +18,20 @@ pub struct ToolContext {
     /// Which boundary a shell command runs inside. `restricted` is enforced by
     /// [`niki_exec::shell_command_for`]; this crate never falls back to the host.
     pub sandbox: niki_exec::Profile,
+    /// The call this context is serving, when an agent is running one.
+    ///
+    /// The agent fills it on a per-call copy, so a tool that starts work of its
+    /// own (a delegated child agent) can say which call and session it serves.
+    pub call: Option<CallOrigin>,
+}
+
+/// Which tool call, in which session, a [`ToolContext`] serves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallOrigin {
+    /// The model's id for the call.
+    pub id: String,
+    /// The session the calling agent reports to hooks, when it has one.
+    pub session_id: Option<String>,
 }
 
 impl fmt::Debug for ToolContext {
@@ -28,6 +42,7 @@ impl fmt::Debug for ToolContext {
             .field("asker", &self.asker.is_some())
             .field("processes", &self.processes.is_some())
             .field("sandbox", &self.sandbox)
+            .field("call", &self.call)
             .finish()
     }
 }
@@ -44,7 +59,16 @@ impl ToolContext {
             asker: None,
             processes: None,
             sandbox: niki_exec::Profile::Host,
+            call: None,
         })
+    }
+
+    /// A copy of this context serving `call`.
+    #[must_use]
+    pub fn for_call(&self, call: CallOrigin) -> Self {
+        let mut copy = self.clone();
+        copy.call = Some(call);
+        copy
     }
 
     /// Run shell commands inside `profile` instead of the host.

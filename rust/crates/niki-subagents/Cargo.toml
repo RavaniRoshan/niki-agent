@@ -14,6 +14,7 @@ niki-tools = { path = "../niki-tools" }
 serde_json.workspace = true
 
 [dev-dependencies]
+niki-hooks = { path = "../niki-hooks" }
 niki-provider = { path = "../niki-provider" }
 tempfile.workspace = true
 tokio.workspace = true

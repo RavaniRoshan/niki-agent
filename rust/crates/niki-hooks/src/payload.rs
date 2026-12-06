@@ -1,7 +1,9 @@
 //! The JSON payload each hook receives on stdin.
 //!
 //! The shape is a compatible envelope: common `cwd`, `session_id` where the
-//! caller has one, `hook_event_name`, and the event's own fields. Tool names
+//! caller has one, `hook_event_name`, and the event's own fields. A call a
+//! delegated child agent makes also carries `agent_id` and
+//! `parent_tool_use_id`; the session's own agent sends neither. Tool names
 //! are wire names (`shell` is `Bash`, `write_file` is `Write`, …), so a
 //! `hooks.json` keeps selecting the same tool.
 
@@ -22,6 +24,15 @@ pub struct ToolCall<'a> {
     pub id: &'a str,
 }
 
+/// Which delegated child agent made a call, and which parent call started it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentOrigin<'a> {
+    /// The child's id, unique within the session.
+    pub agent_id: &'a str,
+    /// The id of the `task` or `tasks` call that started the child.
+    pub parent_tool_use_id: &'a str,
+}
+
 /// A `PreToolUse` invocation.
 #[derive(Debug, Clone, Copy)]
 pub struct PreToolUse<'a> {
@@ -31,6 +42,8 @@ pub struct PreToolUse<'a> {
     pub cwd: &'a Path,
     /// Session identity, when the host has one.
     pub session_id: Option<&'a str>,
+    /// The child agent that made the call; `None` for the session's own agent.
+    pub agent: Option<AgentOrigin<'a>>,
 }
 
 /// A `PostToolUse` invocation.
@@ -42,6 +55,8 @@ pub struct PostToolUse<'a> {
     pub cwd: &'a Path,
     /// Session identity, when the host has one.
     pub session_id: Option<&'a str>,
+    /// The child agent that made the call; `None` for the session's own agent.
+    pub agent: Option<AgentOrigin<'a>>,
     /// What the tool returned, as text.
     pub response: &'a Value,
     /// Wall-clock time the call took.
@@ -57,16 +72,28 @@ pub struct UserPrompt<'a> {
     pub cwd: &'a Path,
     /// Session identity, when the host has one.
     pub session_id: Option<&'a str>,
+    /// The child agent that made the call; `None` for the session's own agent.
+    pub agent: Option<AgentOrigin<'a>>,
 }
 
 pub(crate) fn pre_tool_use_payload(request: &PreToolUse<'_>) -> Value {
-    let mut payload = base(Event::PreToolUse, request.cwd, request.session_id);
+    let mut payload = base(
+        Event::PreToolUse,
+        request.cwd,
+        request.session_id,
+        request.agent,
+    );
     add_tool(&mut payload, request.tool);
     Value::Object(payload)
 }
 
 pub(crate) fn post_tool_use_payload(request: &PostToolUse<'_>) -> Value {
-    let mut payload = base(Event::PostToolUse, request.cwd, request.session_id);
+    let mut payload = base(
+        Event::PostToolUse,
+        request.cwd,
+        request.session_id,
+        request.agent,
+    );
     add_tool(&mut payload, request.tool);
     payload.insert("tool_response".to_owned(), request.response.clone());
     payload.insert("duration_ms".to_owned(), json!(request.duration_ms));
@@ -74,17 +101,34 @@ pub(crate) fn post_tool_use_payload(request: &PostToolUse<'_>) -> Value {
 }
 
 pub(crate) fn user_prompt_payload(request: &UserPrompt<'_>) -> Value {
-    let mut payload = base(Event::UserPromptSubmit, request.cwd, request.session_id);
+    let mut payload = base(
+        Event::UserPromptSubmit,
+        request.cwd,
+        request.session_id,
+        request.agent,
+    );
     payload.insert("prompt".to_owned(), json!(request.prompt));
     Value::Object(payload)
 }
 
-fn base(event: Event, cwd: &Path, session_id: Option<&str>) -> Map<String, Value> {
+fn base(
+    event: Event,
+    cwd: &Path,
+    session_id: Option<&str>,
+    agent: Option<AgentOrigin<'_>>,
+) -> Map<String, Value> {
     let mut payload = Map::new();
     payload.insert("hook_event_name".to_owned(), json!(event.name()));
     payload.insert("cwd".to_owned(), json!(cwd.display().to_string()));
     if let Some(session_id) = session_id {
         payload.insert("session_id".to_owned(), json!(session_id));
+    }
+    if let Some(agent) = agent {
+        payload.insert("agent_id".to_owned(), json!(agent.agent_id));
+        payload.insert(
+            "parent_tool_use_id".to_owned(),
+            json!(agent.parent_tool_use_id),
+        );
     }
     payload
 }

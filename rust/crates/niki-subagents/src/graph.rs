@@ -289,16 +289,23 @@ impl Tool for GraphTool {
         })
     }
 
-    async fn run(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         let nodes = parse_nodes(&args)?;
         let waves = waves(&nodes)?;
         let cancel = self.child.cancel_handle();
         let child = self.child.clone();
+        let call = ctx.call.clone();
         let statuses = schedule(&nodes, &waves, MAX_CONCURRENT, &cancel, |index| {
             let child = child.clone();
             let prompt = nodes[index].prompt.clone();
+            let call = call.clone();
             async move {
-                let mut agent = child.child_without(&[GRAPH_TOOL_NAME, TOOL_NAME])?;
+                let agent_id = call
+                    .as_ref()
+                    .map(|call| crate::graph_agent_id(&call.id, index + 1))
+                    .unwrap_or_default();
+                let mut agent =
+                    child.child_for(&[GRAPH_TOOL_NAME, TOOL_NAME], call.as_ref(), &agent_id)?;
                 let mut outcome = agent
                     .run(&prompt, &mut |_| {})
                     .await
