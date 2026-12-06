@@ -43,11 +43,12 @@ These apply when no dialog is open.
 | `Ctrl+Shift+Z` / `Alt+Z` | Redo the last undone run. `Alt+Z` is there for terminals that do not report the shift bit with `Ctrl`. |
 | `Shift+Tab` | Cycle Manual, Auto and YOLO. |
 | `?` | Open the key list, when the composer is empty. |
-| `PageUp` / `PageDown` | Scroll the transcript one page, or the selected check or process detail when its pane has focus. |
+| `PageUp` / `PageDown` | Scroll the transcript one page, or the selected check or process detail, or the open file, when its pane has focus. |
 | `Up` / `Down` | Move the command-list highlight while it is open; with the workspace open and an empty composer, move the selected row or rail entry; take a queued prompt back into an empty composer while a turn runs; recall older prompts in an empty composer; otherwise move the cursor between lines. |
 | `Home` / `End` | Move the cursor to the start or end of its line. |
 | `Backspace` / `Delete` | Delete the character before or after the cursor. |
-| Mouse wheel | Scroll the transcript. |
+| Mouse wheel | Scroll the transcript, or the open file while the pointer is over the file inspector. |
+| Click a path | Open the file a transcript line names (`src/a.rs`, `src/a.rs:42`, `src/a.rs:42:7`, `src/a.rs#L42`) in the file inspector beside the chat, at that line. Only a file inside the workspace opens; a click anywhere else does nothing. Hold `Shift` to select text instead, as with any mouse-aware terminal app. |
 
 Each review key has an `Alt` chord beside its function key, for keyboards that
 send `F3`–`F12` only with `Fn` held and terminals that keep them. On macOS,
@@ -310,6 +311,7 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/mcp` | List the configured MCP servers and their state. |
 | `/model` | Choose a model, or name one with `/model provider:model`. |
 | `/new` | Start a fresh session; the same reset `/clear` performs, under the name people reach for. |
+| `/open` | Show a workspace file in the file inspector: `/open src/lib.rs:42`. The same pane a click on a path opens. |
 | `/park` | Keep the composer on the draft shelf under a name, or the first line when no name is given. Run it from `Ctrl+P` so the composer text is what gets parked. Nothing is sent. |
 | `/drafts` | List the drafts parked for this workspace; `Enter` recalls one with its caret and images, `Ctrl+R` renames it, `Delete` removes it. |
 | `/preview` | Read a local page's structure — title, headings, controls and console errors — in a headless browser. `/preview shot <url> [--selector <css>]` takes a PNG; `/preview attach` puts the outline in the draft, `/preview attach-image` adds the PNG, and `/preview compare` reads the newest two shots as identical, differ or unmatched. With no argument, report the last result. Nothing starts until this command runs. |

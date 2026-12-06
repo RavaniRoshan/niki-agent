@@ -21,6 +21,7 @@ mod composer;
 mod diagnostics;
 pub mod diff_source;
 mod editor;
+mod file_view;
 mod history;
 mod motion;
 pub mod review;

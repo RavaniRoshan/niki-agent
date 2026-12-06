@@ -219,6 +219,9 @@ impl SavedView {
                 Inspector::Changes => "changes",
                 Inspector::Checks => "checks",
                 Inspector::Processes => "processes",
+                // A file view is read from disk when it opens; a resume starts
+                // from the row view rather than a file that may have changed.
+                Inspector::File => "row",
             },
             "scope": match snapshot.scope {
                 Scope::ThisTurn => "this-turn",
@@ -436,6 +439,8 @@ pub struct App {
     /// Wrapped transcript rows, reused across frames until their text, the
     /// width, the markers or the palette changes.
     pub(crate) transcript_cache: crate::ui::TranscriptCache,
+    /// What the last draw put where, for clicks and the wheel.
+    pub(crate) hit: HitAreas,
     /// The chord table the window dispatches through; `[keys]` overrides it.
     keymap: Keymap,
     /// The models the configuration offers, for `/model`.
@@ -702,6 +707,7 @@ impl App {
             previous_screenshot: None,
             shot_serial: 0,
             transcript_cache: crate::ui::TranscriptCache::default(),
+            hit: HitAreas::default(),
         }
     }
 
@@ -1690,6 +1696,10 @@ impl App {
                         && self.workspace.inspector == Inspector::Changes
                     {
                         self.scroll_inspector(step);
+                    } else if self.workspace.focus == Pane::Inspector
+                        && self.workspace.inspector == Inspector::File
+                    {
+                        self.scroll_file(step);
                     } else {
                         self.scroll.up(self.page.saturating_sub(1).max(1));
                     }
@@ -1709,6 +1719,10 @@ impl App {
                         && self.workspace.inspector == Inspector::Changes
                     {
                         self.scroll_inspector(step);
+                    } else if self.workspace.focus == Pane::Inspector
+                        && self.workspace.inspector == Inspector::File
+                    {
+                        self.scroll_file(step);
                     } else {
                         self.scroll.down(self.page.saturating_sub(1).max(1));
                     }
@@ -1907,6 +1921,27 @@ impl App {
     /// Move the transcript one wheel notch, away from the newest line or back
     /// towards it. While the whole transcript is open, the wheel moves it.
     pub fn wheel(&mut self, up: bool) {
+        self.wheel_at(up, None);
+    }
+
+    /// Scroll for the wheel with the pointer at `at` (column, row).
+    ///
+    /// Over the file inspector the wheel scrolls the file; anywhere else it
+    /// scrolls the transcript, as [`App::wheel`] always has.
+    pub fn wheel_at(&mut self, up: bool, at: Option<(u16, u16)>) {
+        let over_file = self.transcript_overlay.is_none()
+            && self.workspace.open
+            && self.workspace.inspector == Inspector::File
+            && at.is_some_and(|(column, row)| {
+                self.hit
+                    .inspector
+                    .is_some_and(|area| contains(area, column, row))
+            });
+        if over_file {
+            let step = WHEEL_LINES as isize;
+            self.scroll_file(if up { -step } else { step });
+            return;
+        }
         if let Some(overlay) = self.transcript_overlay.as_mut() {
             if up {
                 overlay.scroll_up(WHEEL_LINES);
@@ -3790,7 +3825,8 @@ fn context_label(inspector: Inspector, action: Action) -> &'static str {
         (Inspector::Row, Action::Pin) => "pin this row",
         (Inspector::Changes, Action::Pin) => "pin this hunk",
         (Inspector::Row, Action::Back) => "back to the conversation",
-        (Inspector::Checks, Action::Back) | (Inspector::Processes, Action::Back) => {
+        (Inspector::File, Action::AttachEvidence) => "put path:line in the draft",
+        (Inspector::Checks | Inspector::Processes | Inspector::File, Action::Back) => {
             "back to the conversation"
         }
         _ => action.as_str(),
@@ -3804,6 +3840,25 @@ fn same_root(left: &str, right: &str) -> bool {
             .unwrap_or_else(|_| PathBuf::from(path))
     };
     canon(left) == canon(right)
+}
+
+/// Where the last draw put the parts a click or the wheel can hit.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HitAreas {
+    /// The transcript's area on screen.
+    pub transcript: Option<ratatui::layout::Rect>,
+    /// The text of each transcript line on screen, top to bottom.
+    pub lines: Vec<String>,
+    /// The inspector pane, border included.
+    pub inspector: Option<ratatui::layout::Rect>,
+}
+
+/// Whether the cell at `column`, `row` lies inside `area`.
+fn contains(area: ratatui::layout::Rect, column: u16, row: u16) -> bool {
+    column >= area.x
+        && column < area.x.saturating_add(area.width)
+        && row >= area.y
+        && row < area.y.saturating_add(area.height)
 }
 
 #[cfg(test)]

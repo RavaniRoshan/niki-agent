@@ -83,6 +83,7 @@ impl App {
             ],
             Inspector::Checks => &[Action::AttachEvidence, Action::Processes, Action::Back],
             Inspector::Processes => &[Action::StopProcess, Action::Checks, Action::Back],
+            Inspector::File => &[Action::AttachEvidence, Action::Maximize, Action::Back],
         };
         let entries = actions
             .iter()

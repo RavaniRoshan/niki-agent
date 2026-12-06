@@ -94,6 +94,8 @@ pub enum Inspector {
     Checks,
     /// The background processes a turn started.
     Processes,
+    /// A file the transcript names, around the line it names.
+    File,
 }
 
 /// How a pinned hunk relates to the change view on screen.
@@ -237,6 +239,8 @@ pub struct WorkspaceState {
     pub rail: Vec<RailEntry>,
     /// The rail row under its cursor.
     pub rail_selected: usize,
+    /// The file the file inspector shows, read when it opened.
+    pub file_view: Option<crate::file_view::FileView>,
 }
 
 impl Default for WorkspaceState {
@@ -263,6 +267,7 @@ impl Default for WorkspaceState {
             pinned: None,
             rail: Vec::new(),
             rail_selected: 0,
+            file_view: None,
         }
     }
 }
@@ -372,6 +377,14 @@ impl WorkspaceState {
         self.inspector_open = true;
         self.focus = Pane::Inspector;
         self.checks_scroll = 0;
+    }
+
+    /// Show `view` in the file inspector.
+    pub fn show_file(&mut self, view: crate::file_view::FileView) {
+        self.file_view = Some(view);
+        self.inspector = Inspector::File;
+        self.inspector_open = true;
+        self.focus = Pane::Inspector;
     }
 
     /// Show the background-processes pane.

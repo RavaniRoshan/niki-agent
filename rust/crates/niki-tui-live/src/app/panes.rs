@@ -360,6 +360,9 @@ impl App {
                 let listed = self.process_list().len();
                 self.workspace.move_process(delta, listed);
             }
+            Pane::Inspector if self.workspace.inspector == Inspector::File => {
+                self.scroll_file(delta);
+            }
             Pane::Conversation | Pane::Inspector => {
                 let rows = self.transcript.rows().len();
                 self.workspace.move_selection(delta, rows);
@@ -419,6 +422,11 @@ impl App {
                 .push_notice("ctrl+x stops the selected process; f9 does not attach it");
             return;
         }
+        if self.workspace.inspector == Inspector::File {
+            self.transcript
+                .push_notice("the file is already open; f9 puts its path and line in the draft");
+            return;
+        }
         if self.workspace.selected.is_none() {
             self.transcript
                 .push_notice("select a transcript row with up or down first");
@@ -439,6 +447,11 @@ impl App {
         ) {
             self.transcript
                 .push_notice("checks and processes are already pinned evidence");
+            return;
+        }
+        if self.workspace.inspector == Inspector::File {
+            self.transcript
+                .push_notice("a file view stays where it is; new output does not move it");
             return;
         }
         if self.workspace.inspector == Inspector::Changes {
@@ -493,6 +506,17 @@ impl App {
         if self.workspace.inspector == Inspector::Processes {
             self.transcript
                 .push_notice("the processes pane has no attachment; ctrl+x stops the selection");
+            return;
+        }
+        if self.workspace.inspector == Inspector::File {
+            let Some(view) = self.workspace.file_view.as_ref() else {
+                return;
+            };
+            let reference = match view.line {
+                Some(line) => format!("{}:{line} ", view.path),
+                None => format!("{} ", view.path),
+            };
+            self.attach_text(reference);
             return;
         }
         let Some(index) = self.workspace.inspected() else {
@@ -715,6 +739,58 @@ impl App {
         }
         self.workspace.show_checks();
         self.workspace.move_check(0, self.checks.len());
+    }
+
+    /// Read `raw` and show it in the file inspector, opening the workspace
+    /// when it is closed. `line` is 1-based.
+    ///
+    /// The file is read here, once; a path outside the workspace, a missing or
+    /// binary file, or a directory opens the pane with the reason instead.
+    pub fn open_file(&mut self, raw: &str, line: Option<usize>) {
+        let view = crate::file_view::load(Path::new(&self.status.cwd), raw, line);
+        if !self.workspace.open {
+            let rows = self.transcript.rows().len();
+            self.workspace.open(rows);
+            self.workspace.rail = self.rail_entries();
+        }
+        self.workspace.maximized = false;
+        self.workspace.show_file(view);
+    }
+
+    /// Scroll the file inspector by `delta` lines.
+    pub(super) fn scroll_file(&mut self, delta: isize) {
+        if let Some(view) = self.workspace.file_view.as_mut() {
+            view.scroll_by(delta);
+        }
+    }
+
+    /// Open the file a transcript click landed on.
+    ///
+    /// `column` and `row` are terminal cells. Only a click on the transcript
+    /// as it was last drawn counts, and only on a token that names a file in
+    /// the workspace; anything else does nothing and returns `false`.
+    pub fn click(&mut self, column: u16, row: u16) -> bool {
+        if self.modal.is_some() || self.transcript_overlay.is_some() {
+            return false;
+        }
+        let Some(area) = self.hit.transcript else {
+            return false;
+        };
+        if !contains(area, column, row) {
+            return false;
+        }
+        let Some(text) = self.hit.lines.get(usize::from(row - area.y)) else {
+            return false;
+        };
+        let Some((raw, line)) = crate::file_view::reference_at(text, usize::from(column - area.x))
+        else {
+            return false;
+        };
+        if crate::file_view::resolve(Path::new(&self.status.cwd), &raw).is_none() {
+            return false;
+        }
+        self.open_file(&raw, line);
+        true
     }
 
     /// Show the background-processes pane, opening the workspace when closed.

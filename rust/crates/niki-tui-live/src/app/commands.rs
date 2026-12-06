@@ -175,6 +175,17 @@ impl App {
             }
             SlashCommand::Ps => self.list_processes(),
             SlashCommand::Stop(id) => self.stop_process(id.as_deref()),
+            SlashCommand::Open(None) => {
+                self.transcript
+                    .push_notice("/open takes a workspace path, optionally with :line");
+                None
+            }
+            SlashCommand::Open(Some(raw)) => {
+                let (path, line) =
+                    crate::file_view::parse_reference(&raw).unwrap_or_else(|| (raw.clone(), None));
+                self.open_file(&path, line);
+                None
+            }
             SlashCommand::Compact => {
                 if self.refuse_while_busy("/compact") {
                     return None;
