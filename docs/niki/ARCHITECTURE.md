@@ -176,8 +176,9 @@ Three surfaces extend a session without changing the binary:
   registry under `mcp__<server>__<tool>`.
 - **Hooks** from `.niki/hooks.json` and `~/.niki/hooks.json`. They run shell
   commands around a prompt and a tool call, and may block either.
-- **Skills** from `.niki/skills/<name>/SKILL.md`, `~/.niki/skills/<name>/SKILL.md`
-  and two built-ins. Their names and descriptions are injected into the system
+- **Skills** from `.niki/skills/<name>/SKILL.md`, `.agents/skills/<name>/SKILL.md`,
+  `~/.niki/skills/<name>/SKILL.md`, `~/.agents/skills/<name>/SKILL.md` (when
+  `NIKI_HOME` is unset) and two built-ins, first match per name. Their names and descriptions are injected into the system
   prompt; the model reads the body only when a skill applies. A project skill is
   read only while it resolves inside the workspace; the user skills directory is
   the user's own and is read as given.
@@ -201,5 +202,5 @@ Everything Niki writes lives under `NIKI_HOME` when set, otherwise `~/.niki`:
   history.jsonl          # prompts accepted in the full-screen app
 ```
 
-A project may also carry `.niki/hooks.json` and `.niki/skills/`. The workspace
+A project may also carry `.niki/hooks.json`, `.niki/skills/` and `.agents/skills/`. The workspace
 root is the current directory unless `--root` names another one.

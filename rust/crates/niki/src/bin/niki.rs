@@ -2062,9 +2062,32 @@ fn git_branch(root: &Path) -> Option<String> {
 /// Discover the project skills, the user's skills and the built-ins.
 ///
 /// The user directory follows `NIKI_HOME`, so a profile selected for this run is
-/// the profile whose skills are used.
+/// the profile whose skills are used. Without `NIKI_HOME`, the shared
+/// `~/.agents/skills` is read after `~/.niki/skills`; a profile chosen with
+/// `NIKI_HOME` reads only its own.
 fn skill_catalog(root: &Path) -> SkillCatalog {
-    SkillCatalog::discover_with(root, &config_home().join("skills"), workspace_trust(root))
+    let own = config_home().join("skills");
+    let shared = shared_user_skills(
+        std::env::var_os("NIKI_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    );
+    let mut user_dirs: Vec<&Path> = vec![own.as_path()];
+    if let Some(shared) = &shared {
+        user_dirs.push(shared.as_path());
+    }
+    SkillCatalog::discover_in(root, &user_dirs, workspace_trust(root))
+}
+
+/// `~/.agents/skills`, unless `NIKI_HOME` selects a profile of its own.
+fn shared_user_skills(
+    niki_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    if niki_home.is_some_and(|value| !value.is_empty()) {
+        return None;
+    }
+    let home = home.filter(|value| !value.is_empty())?;
+    Some(PathBuf::from(home).join(niki_skills::AGENTS_USER_DIR))
 }
 
 fn agent_config(
@@ -2520,6 +2543,24 @@ fn one_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_shared_skills_directory_is_read_only_without_a_profile() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            super::shared_user_skills(None, Some(OsStr::new("/home/me"))),
+            Some(std::path::PathBuf::from("/home/me/.agents/skills"))
+        );
+        assert_eq!(
+            super::shared_user_skills(Some(OsStr::new("/tmp/p")), Some(OsStr::new("/home/me"))),
+            None
+        );
+        assert_eq!(
+            super::shared_user_skills(Some(OsStr::new("")), Some(OsStr::new("/home/me"))),
+            Some(std::path::PathBuf::from("/home/me/.agents/skills"))
+        );
+        assert_eq!(super::shared_user_skills(None, None), None);
+    }
+
     use super::*;
 
     #[test]

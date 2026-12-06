@@ -322,6 +322,21 @@ fn bwrap_path() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn skill_directories_stay_readable_in_the_restricted_profile() {
+        // The host filesystem is bound read-only, so a skill's files and
+        // scripts stay visible; masking a skills directory would break every
+        // skill that ships a helper.
+        for skills in [".niki/skills", ".agents/skills"] {
+            assert!(
+                !super::SECRET_HOME_PATHS
+                    .iter()
+                    .any(|masked| skills.starts_with(masked) || masked.starts_with(skills)),
+                "{skills} must not be masked"
+            );
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -20,8 +20,10 @@ a `description`, then instructions for a recurring job. Discovery takes the firs
 match for a name in this order:
 
 1. `<workspace>/.niki/skills/<name>/SKILL.md`
-2. `~/.niki/skills/<name>/SKILL.md` (or `$NIKI_HOME/skills`)
-3. the built-in `commit` and `review` skills, compiled into the binary
+2. `<workspace>/.agents/skills/<name>/SKILL.md`
+3. `~/.niki/skills/<name>/SKILL.md` (or `$NIKI_HOME/skills`)
+4. `~/.agents/skills/<name>/SKILL.md`, when `NIKI_HOME` is unset
+5. the built-in `commit` and `review` skills, compiled into the binary
 
 The model sees each skill's name, description and, for a project skill, the path
 to read. It reads the body only when the skill applies, so a long skill costs

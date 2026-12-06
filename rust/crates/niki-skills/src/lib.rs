@@ -9,8 +9,11 @@
 //! Discovery takes the first match for a name, in this order:
 //!
 //! 1. `<workspace>/.niki/skills/<name>/SKILL.md`
-//! 2. `<user skills>/<name>/SKILL.md` — the host passes `~/.niki/skills`
-//! 3. the built-in skills compiled into this crate with [`include_str!`]
+//! 2. `<workspace>/.agents/skills/<name>/SKILL.md`, the vendor-neutral
+//!    location other tools also read
+//! 3. each user skills directory the host passes, in order — `~/.niki/skills`,
+//!    then `~/.agents/skills`
+//! 4. the built-in skills compiled into this crate with [`include_str!`]
 //!
 //! A project skill therefore hides a user skill of the same name, and both hide
 //! the built-in. A skill with no description, or front matter that does not
@@ -44,6 +47,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::skill::Source;
+
+/// The project skill directories, under the workspace root, highest
+/// precedence first.
+pub const PROJECT_DIRS: [&str; 2] = [".niki/skills", ".agents/skills"];
+
+/// The shared user skills directory, under the home directory. The host
+/// passes it after its own (`~/.niki/skills`) to [`SkillCatalog::discover_in`].
+pub const AGENTS_USER_DIR: &str = ".agents/skills";
 
 /// The file every skill directory holds.
 const SKILL_FILE: &str = "SKILL.md";
@@ -133,8 +144,18 @@ impl SkillCatalog {
     /// suppresses nothing.
     #[must_use]
     pub fn discover_with(workspace_root: &Path, user_skills: &Path, trust: ProjectTrust) -> Self {
+        Self::discover_in(workspace_root, &[user_skills], trust)
+    }
+
+    /// Discover the skills under `trust`, reading every user directory in
+    /// `user_dirs` in order.
+    ///
+    /// Both project directories ([`PROJECT_DIRS`]) are gated by `trust` and
+    /// bounded by the workspace; a user directory is neither. The first skill
+    /// found for a name wins.
+    #[must_use]
+    pub fn discover_in(workspace_root: &Path, user_dirs: &[&Path], trust: ProjectTrust) -> Self {
         let mut catalog = Self::default();
-        let project_skills = workspace_root.join(".niki").join("skills");
         if trust.is_trusted() {
             // A project skill comes from the repository, so it must not follow a
             // symlink out of the workspace: a hostile checkout could otherwise
@@ -142,14 +163,22 @@ impl SkillCatalog {
             // never ends. The user's own skills directory may be a link into a
             // shared profile, so it is deliberately not bounded.
             let boundary = workspace_root.canonicalize().ok();
-            catalog.load_dir(&project_skills, Origin::Project, boundary.as_deref());
+            for relative in PROJECT_DIRS {
+                let project_skills = workspace_root.join(relative);
+                catalog.load_dir(&project_skills, Origin::Project, boundary.as_deref());
+            }
         } else {
             catalog.project_suppressed = true;
-            if project_skills.try_exists().unwrap_or(false) {
-                catalog.warn(&project_skills, PROJECT_SUPPRESSED);
+            for relative in PROJECT_DIRS {
+                let project_skills = workspace_root.join(relative);
+                if project_skills.try_exists().unwrap_or(false) {
+                    catalog.warn(&project_skills, PROJECT_SUPPRESSED);
+                }
             }
         }
-        catalog.load_dir(user_skills, Origin::User, None);
+        for user_skills in user_dirs {
+            catalog.load_dir(user_skills, Origin::User, None);
+        }
         catalog.load_built_ins();
         catalog
     }
@@ -758,6 +787,78 @@ mod tests {
         assert!(catalog.is_empty());
         assert_eq!(catalog.inject_into("base prompt"), "base prompt");
         assert_eq!(catalog.inject_into(""), "");
+    }
+
+    #[test]
+    fn the_shared_agents_directories_follow_the_niki_ones() {
+        let project = tempfile::tempdir().expect("project");
+        let niki_user = tempfile::tempdir().expect("user");
+        let agents_user = tempfile::tempdir().expect("agents user");
+        let niki_project = project.path().join(".niki/skills");
+        let agents_project = project.path().join(".agents/skills");
+        write_skill(&niki_project, "shared", &described("shared", "from .niki"));
+        write_skill(
+            &agents_project,
+            "shared",
+            &described("shared", "from .agents"),
+        );
+        write_skill(&agents_project, "lint", &described("lint", "project lint"));
+        write_skill(niki_user.path(), "lint", &described("lint", "user lint"));
+        write_skill(niki_user.path(), "notes", &described("notes", "niki notes"));
+        write_skill(
+            agents_user.path(),
+            "notes",
+            &described("notes", "agents notes"),
+        );
+        write_skill(
+            agents_user.path(),
+            "release",
+            &described("release", "release"),
+        );
+
+        let catalog = SkillCatalog::discover_in(
+            project.path(),
+            &[niki_user.path(), agents_user.path()],
+            ProjectTrust::Trusted,
+        );
+        let found: Vec<(&str, &str)> = catalog
+            .list()
+            .iter()
+            .map(|skill| (skill.name(), skill.description()))
+            .collect();
+        assert_eq!(
+            &found[..4],
+            &[
+                ("shared", "from .niki"),
+                ("lint", "project lint"),
+                ("notes", "niki notes"),
+                ("release", "release"),
+            ],
+            "{found:?}"
+        );
+        assert_eq!(catalog.list()[1].origin(), Origin::Project);
+        assert!(catalog.warnings().is_empty(), "{:?}", catalog.warnings());
+    }
+
+    #[test]
+    fn an_untrusted_workspace_skips_the_agents_directory_too() {
+        let project = tempfile::tempdir().expect("project");
+        let user = tempfile::tempdir().expect("user");
+        let agents_project = project.path().join(".agents/skills");
+        write_skill(&agents_project, "deploy", &described("deploy", "project"));
+
+        let catalog =
+            SkillCatalog::discover_in(project.path(), &[user.path()], ProjectTrust::Untrusted);
+        assert!(catalog.list().iter().all(|skill| skill.name() != "deploy"));
+        assert!(catalog.project_suppressed());
+        assert!(
+            catalog
+                .warnings()
+                .iter()
+                .any(|warning| warning.path.ends_with(".agents/skills")),
+            "{:?}",
+            catalog.warnings()
+        );
     }
 
     #[test]
