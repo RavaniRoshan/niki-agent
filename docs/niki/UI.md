@@ -45,7 +45,11 @@ only when they have something to say:
   what was typed; a multi-line draft, a prompt recalled with `Up`, or a cursor
   before the end of the line shows no suggestion.
 - **Command list.** When the draft starts with `/`, the matching commands and
-  the highlighted one's description sit under the composer.
+  the highlighted one's description sit under the composer. After `/model `,
+  `/theme `, `/takes ` or `/stop ` the list offers that command's values
+  instead: configured models, palettes, the `/takes` verbs and running
+  background processes. `Tab` takes the highlighted entry; `Enter` sends what
+  was typed unless the highlight was moved.
 - **Footer.** Two lines: the state contract, then hints and counts.
 
 On the first screen — before any prompt has been sent — the transcript region

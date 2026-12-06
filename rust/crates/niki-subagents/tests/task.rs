@@ -323,10 +323,13 @@ fn tasks_without_edges_still_report_every_answer() {
     assert!(output.text.contains("tasks: 2 passed"), "{}", output.text);
 }
 
+/// `(session_id, agent_id, parent_tool_use_id)` as one hook saw them.
+type Identity = (Option<String>, Option<String>, Option<String>);
+
 /// A hook runner that records the identity every `PreToolUse` carried.
 #[derive(Default)]
 struct Recorder {
-    seen: Mutex<Vec<(Option<String>, Option<String>, Option<String>)>>,
+    seen: Mutex<Vec<Identity>>,
 }
 
 impl HookRunner for Recorder {

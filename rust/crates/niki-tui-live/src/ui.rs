@@ -1834,14 +1834,46 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) -> Option<Positio
 }
 
 fn draw_completion(frame: &mut Frame, app: &App, area: Rect) {
-    let Some(completion) = app.completion() else {
-        return;
-    };
     if area.is_empty() {
         return;
     }
     let palette = app.palette;
     let marks = app.marks();
+    let Some(completion) = app.completion() else {
+        let Some(arguments) = app.arguments() else {
+            return;
+        };
+        let mut lines = Vec::with_capacity(arguments.choices().len() + 1);
+        for (index, choice) in arguments.choices().iter().enumerate() {
+            let chosen = index == arguments.selected_index();
+            let lead = if chosen {
+                format!("{} ", marks.user)
+            } else {
+                "  ".to_owned()
+            };
+            let style = if chosen {
+                palette.accent_style()
+            } else {
+                palette.muted_style()
+            };
+            lines.push(Line::from(vec![
+                Span::styled(lead, style),
+                Span::styled(format!("{} ", arguments.command()), palette.muted_style()),
+                Span::styled(choice.value.clone(), style),
+            ]));
+        }
+        let note = &arguments.selected().note;
+        lines.push(Line::from(Span::styled(
+            if note.is_empty() {
+                "  tab completes · enter sends what you typed".to_owned()
+            } else {
+                format!("  {note}")
+            },
+            palette.muted_style(),
+        )));
+        frame.render_widget(Paragraph::new(lines), area);
+        return;
+    };
     let mut lines = Vec::with_capacity(completion.commands().len() + 1);
     for (index, command) in completion.commands().iter().enumerate() {
         let chosen = index == completion.selected_index();

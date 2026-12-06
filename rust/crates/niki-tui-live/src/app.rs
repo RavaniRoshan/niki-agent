@@ -32,6 +32,7 @@ use niki_tui_modals::{
 };
 use niki_tui_themes::{Effects, GlyphMode, Motion, NIKI, PALETTES, Palette, next_palette, palette};
 
+use crate::arguments::{ArgumentCompletion, ArgumentSources, Choice};
 use crate::attach;
 use crate::change::{self, Anchor, ChangeSet, EditRecord, Scope};
 use crate::checks::{self, CheckRecord};
@@ -503,6 +504,11 @@ pub struct App {
     last_escape: Option<Instant>,
     /// The command list under the composer, when the draft matches one.
     completion: Option<Completion>,
+    /// The argument list under the composer, for `/model `, `/theme `, …
+    arguments: Option<ArgumentCompletion>,
+    /// The draft the open lists were built from. A key that leaves the draft
+    /// as it was keeps the lists, and with them a highlight the person moved.
+    completion_draft: Option<String>,
     /// The draft whose command list Esc closed, until the draft changes.
     completion_closed: Option<String>,
     /// Unsent drafts, by session, so switching away and back keeps them.
@@ -656,6 +662,8 @@ impl App {
             local_shell: None,
             last_escape: None,
             completion: None,
+            arguments: None,
+            completion_draft: None,
             completion_closed: None,
             drafts: std::collections::BTreeMap::new(),
             tools_expanded: false,
@@ -1170,6 +1178,12 @@ impl App {
         self.completion.as_ref()
     }
 
+    /// The argument list under the composer, when one is open.
+    #[must_use]
+    pub fn arguments(&self) -> Option<&ArgumentCompletion> {
+        self.arguments.as_ref()
+    }
+
     /// Insert pasted text literally.
     ///
     /// A bracketed paste is text, not keys: newlines and colons stay in the
@@ -1554,13 +1568,12 @@ impl App {
     /// for the highlighted command's description.
     #[must_use]
     pub fn completion_height(&self) -> u16 {
-        match &self.completion {
-            Some(completion) => {
-                let rows = completion.commands().len() + 1;
-                u16::try_from(rows).unwrap_or(u16::MAX)
-            }
-            None => 0,
-        }
+        let rows = match (&self.completion, &self.arguments) {
+            (Some(completion), _) => completion.commands().len() + 1,
+            (None, Some(arguments)) => arguments.choices().len() + 1,
+            (None, None) => return 0,
+        };
+        u16::try_from(rows).unwrap_or(u16::MAX)
     }
 
     /// Handle one key press.
@@ -2853,9 +2866,10 @@ impl App {
     /// Esc, Esc: the first keeps its meaning, the second restores the prompt
     /// the composer sent last.
     fn escape(&mut self) -> Option<Command> {
-        if self.completion.is_some() {
+        if self.completion.is_some() || self.arguments.is_some() {
             self.completion_closed = Some(self.composer.text().to_owned());
             self.completion = None;
+            self.arguments = None;
             return None;
         }
         if !self.composer.is_empty() {
@@ -2903,25 +2917,40 @@ impl App {
         Some(Command::Rewind)
     }
 
-    /// Run the command the open list highlights when the draft is still a
-    /// fragment of it.
+    /// The line Enter runs when a list is open under the composer.
     ///
-    /// Typing `/con` and pressing Enter runs `/connect`: the list already says
-    /// which command the fragment means, so asking for a second keystroke would
-    /// be bookkeeping. A draft with an argument is sent as typed, and an exact
-    /// name is left alone.
+    /// What was typed wins unless the person moved the highlight:
+    ///
+    /// - a highlight moved with Up or Down runs the highlighted row, command or
+    ///   argument;
+    /// - a typed command name or alias (`/q`, `/model`) runs as typed, whatever
+    ///   the list ranks first;
+    /// - a fragment that names no command (`/con`) runs the top row when that
+    ///   row matched by name or alias, because sending the fragment could only
+    ///   fail; a row found through its description is not adopted;
+    /// - a draft with an argument is sent as typed.
     fn adopt_completion(&mut self, text: &str) -> String {
+        if let Some(arguments) = self.arguments.as_ref() {
+            if !arguments.moved() {
+                return text.to_owned();
+            }
+            let completed = arguments.completed();
+            self.set_draft(&completed);
+            self.arguments = None;
+            return completed;
+        }
         if text.chars().any(char::is_whitespace) {
             return text.to_owned();
         }
         let Some(completion) = self.completion.as_ref() else {
             return text.to_owned();
         };
-        if completion.selected_by_description() {
-            return text.to_owned();
-        }
         let selected = completion.selected().name;
-        if selected == text {
+        if !completion.moved() {
+            if niki_commands::canonical(text).is_some() || completion.selected_by_description() {
+                return text.to_owned();
+            }
+        } else if selected == text {
             return text.to_owned();
         }
         self.set_draft(selected);
@@ -3257,6 +3286,14 @@ impl App {
         if self.completion.is_some() {
             return self.complete();
         }
+        if let Some(arguments) = self.arguments.as_ref() {
+            let completed = arguments.completed();
+            self.composer.clear();
+            self.composer.insert_str(&completed);
+            self.history.reset();
+            self.refresh_completion();
+            return None;
+        }
         if let Some(suffix) = self.inline_suggestion() {
             self.composer.insert_str(&suffix);
             self.history.reset();
@@ -3278,6 +3315,10 @@ impl App {
     fn up(&mut self) {
         if let Some(completion) = self.completion.as_mut() {
             completion.up();
+            return;
+        }
+        if let Some(arguments) = self.arguments.as_mut() {
+            arguments.up();
             return;
         }
         // A draft over the composer is never replaced: what is waiting behind
@@ -3306,6 +3347,10 @@ impl App {
     fn down(&mut self) {
         if let Some(completion) = self.completion.as_mut() {
             completion.down();
+            return;
+        }
+        if let Some(arguments) = self.arguments.as_mut() {
+            arguments.down();
             return;
         }
         let single_line = self.composer.line_count() == 1;
@@ -3398,9 +3443,18 @@ impl App {
         let draft = self.composer.text();
         if self.completion_closed.as_deref() == Some(draft) {
             self.completion = None;
+            self.arguments = None;
             return;
         }
         self.completion_closed = None;
+        if self.completion_draft.as_deref() == Some(draft)
+            && (self.completion.is_some() || self.arguments.is_some())
+        {
+            return;
+        }
+        self.completion_draft = Some(draft.to_owned());
+        // Typing keeps the highlight where it was but clears `moved`: after a
+        // keystroke the draft is what the person means again.
         let selected = self
             .completion
             .as_ref()
@@ -3410,6 +3464,63 @@ impl App {
         if let (Some(completion), Some(name)) = (self.completion.as_mut(), selected) {
             completion.reselect(name);
         }
+
+        let draft = draft.to_owned();
+        let previous = self
+            .arguments
+            .as_ref()
+            .filter(|arguments| arguments.selected_index() > 0)
+            .map(|arguments| arguments.selected().value.clone());
+        self.arguments = if self.completion.is_none() {
+            ArgumentCompletion::of(&draft, &self.argument_sources(&draft))
+        } else {
+            None
+        };
+        if let (Some(arguments), Some(value)) = (self.arguments.as_mut(), previous) {
+            arguments.reselect(&value);
+        }
+    }
+
+    /// The values the argument list may offer for `draft`. Only the source the
+    /// typed command needs is gathered.
+    fn argument_sources(&self, draft: &str) -> ArgumentSources {
+        let mut sources = ArgumentSources::default();
+        let command = draft.split_whitespace().next().unwrap_or_default();
+        match command {
+            "/model" => {
+                sources.models = self
+                    .models
+                    .choices()
+                    .iter()
+                    .map(|choice| Choice {
+                        value: choice.spec.clone(),
+                        note: choice.provider.clone(),
+                    })
+                    .collect();
+            }
+            "/theme" => {
+                sources.themes = PALETTES
+                    .iter()
+                    .map(|palette| Choice {
+                        value: palette.name.to_owned(),
+                        note: palette.title.to_owned(),
+                    })
+                    .collect();
+            }
+            "/stop" => {
+                sources.processes = self
+                    .process_list()
+                    .into_iter()
+                    .filter(|process| process.state == niki_tools::ProcessState::Running)
+                    .map(|process| Choice {
+                        value: process.id.to_string(),
+                        note: process.command,
+                    })
+                    .collect();
+            }
+            _ => {}
+        }
+        sources
     }
 
     /// Copy the newest answer to the terminal clipboard, or say why not.

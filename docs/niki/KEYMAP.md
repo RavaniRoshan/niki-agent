@@ -11,11 +11,11 @@ These apply when no dialog is open.
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Send the prompt. While a turn runs, queue it for when that turn ends. With the workspace inspector focused and an empty composer, open the actions for the selected row, hunk or check. |
+| `Enter` | Send the prompt. While a turn runs, queue it for when that turn ends. With the workspace inspector focused and an empty composer, open the actions for the selected row, hunk or check. With a command or argument list open, Enter sends what you typed: a full command name or alias runs as typed even when the list ranks another row first. It runs the highlighted row only after you move the highlight with `Up`/`Down`, or when the typed word is a fragment such as `/con` that names no command. |
 | `Alt+Enter` | Insert a newline. While a turn runs, steer that turn with the draft instead. |
 | `Ctrl+Enter` | Steer the running turn, when the terminal reports the chord. |
 | `Shift+Enter` | Insert a newline instead of sending. |
-| `Tab` | Put the highlighted slash command in the draft, when the command list is open. |
+| `Tab` | Put the highlighted slash command in the draft, when the command list is open. On an argument list (`/model `, `/theme `, `/takes `, `/stop `), put the highlighted value in the draft. |
 | `Esc` | With the workspace open, close its top layer: a maximized inspector first, then the inspector, then a focused pane. Otherwise close the command list first, then clear a non-empty draft; with an empty draft, stop the running turn. A second `Esc` within two seconds of the first restores the last prompt. |
 | `Ctrl+C` | Close an open dialog and stop the running turn. It does not leave the app. |
 | `Ctrl+D` | Leave the app. |

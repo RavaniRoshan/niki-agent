@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod arguments;
 pub mod attach;
 pub mod change;
 pub mod checks;
