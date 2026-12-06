@@ -8,6 +8,8 @@
 
 #[path = "../doctor.rs"]
 mod doctor;
+#[path = "../mcp.rs"]
+mod mcp;
 #[path = "../sessions.rs"]
 mod sessions;
 
@@ -57,6 +59,7 @@ USAGE:
     niki trust [options]          allow this workspace's hooks, skills and files
     niki untrust [options]        withdraw that permission
     niki update [--check]         install the newest release over this binary
+    niki mcp list|add|remove      manage the MCP servers in config.toml
     niki [options]                open the full-screen app
 
 COMMANDS:
@@ -74,6 +77,7 @@ COMMANDS:
     trust                 Allow this workspace's hooks, skills and instruction files
     untrust               Withdraw the grant this workspace holds
     update                Download, verify and install the newest release
+    mcp                   List, add and remove MCP servers; `niki mcp --help`
 
 OPTIONS:
     -n, --prompt <TEXT>   Prompt to run headlessly; without it the app opens
@@ -142,6 +146,9 @@ fn main() {
 }
 
 fn run(args: Vec<String>) -> Result<i32> {
+    if args.first().map(String::as_str) == Some("mcp") {
+        return run_mcp(&args[1..]);
+    }
     let options = match parse_options(args)? {
         Parsed::Help => {
             print!("{USAGE}");
@@ -211,6 +218,36 @@ fn run(args: Vec<String>) -> Result<i32> {
     } else {
         screen(options, config, config_path)
     }
+}
+
+/// `niki mcp …`: edit the MCP servers in `config.toml`.
+///
+/// It has its own argument grammar (a stdio command follows `--`), so it is
+/// dispatched before the general parser. `--config <PATH>` before `--` picks
+/// the file, as it does for every other command.
+fn run_mcp(args: &[String]) -> Result<i32> {
+    let mut rest = Vec::with_capacity(args.len());
+    let mut config = None;
+    let mut iter = args.iter();
+    while let Some(argument) = iter.next() {
+        match argument.as_str() {
+            "--" => {
+                rest.push(argument.clone());
+                rest.extend(iter.by_ref().cloned());
+                break;
+            }
+            "--config" => {
+                let Some(path) = iter.next() else {
+                    eprintln!("niki: --config needs a value");
+                    return Ok(2);
+                };
+                config = Some(PathBuf::from(path));
+            }
+            _ => rest.push(argument.clone()),
+        }
+    }
+    let config_path = config.unwrap_or_else(|| config_home().join("config.toml"));
+    mcp::run(&rest, &config_path)
 }
 
 /// `niki doctor`: print the install's state without opening a terminal or a

@@ -78,6 +78,22 @@ headers = { Authorization = "Bearer ${DOCS_TOKEN}" }
 timeout = 30
 ```
 
+`niki mcp` writes the same entries from the command line, keeping the file's
+comments and order and refusing to write a result that would not parse:
+
+```bash
+niki mcp add docs --url https://example.com/mcp \
+  --header 'Authorization: Bearer ${DOCS_TOKEN}' --timeout 30
+niki mcp add fs --env LOG_LEVEL=debug -- npx -y @modelcontextprotocol/server-filesystem /tmp
+niki mcp list            # --json prints an array; header values are never shown
+niki mcp remove docs
+```
+
+Quote a `${VAR}` header so the shell leaves it alone; the file then holds the
+reference, not the secret. A literal header value is written with a warning.
+`add` refuses a name that already exists unless `--force` is given, and
+`--config <PATH>` picks another file. A change applies to the next session.
+
 An entry without `type` infers the transport: `url` selects HTTP, `command`
 selects stdio. `type = "stdio"` and `type = "http"` (or `streamable_http`) can
 state it explicitly. A legacy `type = "sse"` long-lived GET stream is rejected at

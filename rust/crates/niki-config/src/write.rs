@@ -84,6 +84,38 @@ pub fn update_ui(
     Ok(Update::Written)
 }
 
+/// Replace the file's text with `next` when it still holds `expected`.
+///
+/// The same conflict rule as [`update_ui`]: `None` means the caller read no
+/// file, and a file that appeared, disappeared or changed since is left alone
+/// as [`Update::Conflict`]. The write is atomic.
+///
+/// # Errors
+///
+/// Returns [`WriteError::Read`] when the file cannot be read and
+/// [`WriteError::Write`] when the new text cannot be committed.
+pub fn replace_text(
+    path: &Path,
+    expected: Option<&[u8]>,
+    next: &str,
+) -> Result<Update, WriteError> {
+    let current = match fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(WriteError::Read(error)),
+    };
+    let unchanged = match (expected, current.as_deref()) {
+        (None, None) => true,
+        (Some(wanted), Some(actual)) => wanted == actual,
+        _ => false,
+    };
+    if !unchanged {
+        return Ok(Update::Conflict);
+    }
+    write_atomic(path, next.as_bytes()).map_err(WriteError::Write)?;
+    Ok(Update::Written)
+}
+
 /// Write `bytes` to a temporary file beside `path`, then rename it into place.
 fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
