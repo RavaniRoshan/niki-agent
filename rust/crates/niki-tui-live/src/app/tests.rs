@@ -5311,3 +5311,104 @@ fn the_preview_shot_command_parses_a_url_and_selector() {
     );
     assert_eq!(app.slash("/preview shot"), None);
 }
+
+#[test]
+fn enter_runs_a_typed_alias_even_when_the_list_ranks_another_row_first() {
+    let mut app = app();
+    type_text(&mut app, "/q");
+    assert!(app.completion.is_some(), "the list is open");
+    assert_eq!(app.adopt_completion("/q"), "/q");
+    assert_eq!(press(&mut app, KeyCode::Enter), Some(Command::Quit));
+}
+
+#[test]
+fn enter_runs_a_typed_command_name_as_typed() {
+    let mut app = app();
+    type_text(&mut app, "/co");
+    let first = app.completion.as_ref().expect("a list").selected().name;
+    app.composer.clear();
+    type_text(&mut app, "/copy");
+    assert_eq!(app.adopt_completion("/copy"), "/copy");
+    assert_ne!(first, "", "the list ranked something");
+}
+
+#[test]
+fn enter_runs_the_row_the_person_arrowed_to() {
+    let mut app = app();
+    type_text(&mut app, "/context");
+    stroke(&mut app, KeyCode::Down);
+    let chosen = app.completion.as_ref().expect("a list").selected().name;
+    assert_ne!(chosen, "/context", "the highlight moved off the typed name");
+    assert_eq!(app.adopt_completion("/context"), chosen);
+}
+
+#[test]
+fn typing_after_arrowing_gives_the_draft_back_its_say() {
+    let mut app = app();
+    type_text(&mut app, "/con");
+    stroke(&mut app, KeyCode::Down);
+    type_text(&mut app, "nect");
+    assert!(!app.completion.as_ref().expect("a list").moved());
+    assert_eq!(app.adopt_completion("/connect"), "/connect");
+}
+
+#[test]
+fn a_fragment_still_runs_the_command_it_names() {
+    let mut app = app();
+    type_text(&mut app, "/con");
+    assert_eq!(app.adopt_completion("/con"), "/connect");
+}
+
+fn app_with_models() -> App {
+    let mut app = app();
+    let config = niki_config::Config::from_str(
+        "[models]\ndefault = \"groq:llama\"\n\n[providers.groq]\nmodels = [\"llama\", \"qwen\"]\n",
+    )
+    .expect("config");
+    app.set_models(ModelPicker::from_config(&config));
+    app
+}
+
+#[test]
+fn a_model_argument_completes_with_tab() {
+    let mut app = app_with_models();
+    type_text(&mut app, "/model qw");
+    let arguments = app.arguments().expect("an argument list");
+    assert_eq!(arguments.selected().value, "groq:qwen");
+    assert!(app.completion_height() >= 2);
+    stroke(&mut app, KeyCode::Tab);
+    assert_eq!(app.composer.text(), "/model groq:qwen");
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Some(Command::SelectModel("groq:qwen".to_owned()))
+    );
+}
+
+#[test]
+fn enter_on_an_argument_list_sends_what_was_typed_unless_arrowed() {
+    let mut app = app_with_models();
+    type_text(&mut app, "/model groq:llama");
+    assert!(app.arguments().is_some());
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Some(Command::SelectModel("groq:llama".to_owned()))
+    );
+
+    type_text(&mut app, "/model ");
+    stroke(&mut app, KeyCode::Down);
+    let chosen = app.arguments().expect("a list").selected().value.clone();
+    assert_eq!(
+        press(&mut app, KeyCode::Enter),
+        Some(Command::SelectModel(chosen))
+    );
+}
+
+#[test]
+fn escape_closes_the_argument_list_and_keeps_the_draft() {
+    let mut app = app();
+    type_text(&mut app, "/theme ");
+    assert!(app.arguments().is_some());
+    stroke(&mut app, KeyCode::Esc);
+    assert!(app.arguments().is_none());
+    assert_eq!(app.composer.text(), "/theme ");
+}

@@ -5,7 +5,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use niki_hooks::{
-    Event, HookRunner, Hooks, Outcome, PostToolUse, PreToolUse, ProjectTrust, ToolCall, UserPrompt,
+    AgentOrigin, Event, HookRunner, Hooks, Outcome, PostToolUse, PreToolUse, ProjectTrust,
+    ToolCall, UserPrompt,
 };
 use serde_json::{Value, json};
 
@@ -56,6 +57,7 @@ impl Workspace {
             },
             cwd: self.path(),
             session_id: Some("session-1"),
+            agent: None,
         })
     }
 }
@@ -251,6 +253,7 @@ fn a_post_tool_block_is_feedback_not_a_refusal() {
         },
         cwd: workspace.path(),
         session_id: None,
+        agent: None,
         response: &response,
         duration_ms: 12,
     });
@@ -276,6 +279,7 @@ fn post_tool_payload_carries_the_response_and_duration() {
         },
         cwd: workspace.path(),
         session_id: None,
+        agent: None,
         response: &response,
         duration_ms: 12,
     });
@@ -285,6 +289,50 @@ fn post_tool_payload_carries_the_response_and_duration() {
     assert_eq!(payload["tool_response"], "12 bytes");
     assert_eq!(payload["duration_ms"], 12);
     assert!(payload.get("session_id").is_none());
+}
+
+#[test]
+fn a_child_agents_call_names_the_child_and_the_parent_call() {
+    let workspace = Workspace::new();
+    let (hooks, _) = workspace.load(&format!(
+        r#"{{"hooks": {{"PreToolUse": [{{"hooks": [{}]}}]}}}}"#,
+        handler("cat > pre.json")
+    ));
+
+    hooks.pre_tool_use(&PreToolUse {
+        tool: ToolCall {
+            name: "read_file",
+            input: &json!({"file_path": "a.txt"}),
+            id: "call-9",
+        },
+        cwd: workspace.path(),
+        session_id: Some("session-1"),
+        agent: Some(AgentOrigin {
+            agent_id: "task-call-3",
+            parent_tool_use_id: "call-3",
+        }),
+    });
+
+    let payload: Value = serde_json::from_str(&workspace.read("pre.json")).expect("JSON");
+    assert_eq!(payload["session_id"], "session-1");
+    assert_eq!(payload["tool_use_id"], "call-9");
+    assert_eq!(payload["agent_id"], "task-call-3");
+    assert_eq!(payload["parent_tool_use_id"], "call-3");
+}
+
+#[test]
+fn the_sessions_own_agent_sends_no_agent_keys() {
+    let workspace = Workspace::new();
+    let (hooks, _) = workspace.load(&format!(
+        r#"{{"hooks": {{"PreToolUse": [{{"hooks": [{}]}}]}}}}"#,
+        handler("cat > pre.json")
+    ));
+
+    workspace.pre(&hooks, "shell", json!({"command": "ls"}));
+
+    let payload: Value = serde_json::from_str(&workspace.read("pre.json")).expect("JSON");
+    assert!(payload.get("agent_id").is_none());
+    assert!(payload.get("parent_tool_use_id").is_none());
 }
 
 #[test]
@@ -392,6 +440,7 @@ fn the_project_file_wins_per_event_and_the_user_file_fills_the_rest() {
         },
         cwd: workspace.path(),
         session_id: None,
+        agent: None,
         response: &response,
         duration_ms: 1,
     });
@@ -414,6 +463,7 @@ fn load_reads_the_project_and_user_locations() {
         prompt: "hello",
         cwd: workspace.path(),
         session_id: None,
+        agent: None,
     });
 
     assert!(!outcome.is_blocked());
@@ -524,6 +574,7 @@ fn load_with_gates_the_standard_project_location() {
         prompt: "hello",
         cwd: workspace.path(),
         session_id: None,
+        agent: None,
     });
     assert_eq!(workspace.read("log"), "user");
 }
@@ -540,6 +591,7 @@ fn a_blocked_prompt_reports_the_stop_reason() {
         prompt: "hello",
         cwd: workspace.path(),
         session_id: None,
+        agent: None,
     });
 
     assert_eq!(outcome.blocked.as_deref(), Some("not now"));
@@ -557,6 +609,7 @@ fn plain_prompt_stdout_becomes_context() {
         prompt: "hello",
         cwd: workspace.path(),
         session_id: None,
+        agent: None,
     });
 
     assert_eq!(outcome.context, vec!["working tree is clean"]);

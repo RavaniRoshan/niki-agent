@@ -107,6 +107,159 @@ pub fn set_provider(
     finish(body)
 }
 
+/// One MCP server entry as `niki mcp add` writes it.
+///
+/// Values are written exactly as given, so a `${VAR}` reference stays a
+/// reference in the file and is expanded when the configuration is read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpEntry {
+    /// How the server is reached.
+    pub transport: McpEntryTransport,
+    /// Seconds allowed for the handshake and every request.
+    pub timeout: Option<u64>,
+}
+
+/// The transport an [`McpEntry`] declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpEntryTransport {
+    /// A child process on stdin/stdout.
+    Stdio {
+        /// Executable to run.
+        command: String,
+        /// Arguments passed to it.
+        args: Vec<String>,
+        /// Extra environment variables.
+        env: std::collections::BTreeMap<String, String>,
+        /// Working directory.
+        cwd: Option<String>,
+    },
+    /// A streamable HTTP endpoint.
+    Http {
+        /// Endpoint URL.
+        url: String,
+        /// Headers sent with every request.
+        headers: std::collections::BTreeMap<String, String>,
+    },
+}
+
+/// Whether `name` can be written as a bare `[mcp_servers.<name>]` key.
+///
+/// Letters, digits, `-` and `_` only: the name also becomes part of every tool
+/// name (`mcp__<name>__<tool>`), where anything else would be a surprise.
+#[must_use]
+pub fn is_mcp_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+}
+
+/// Add or replace `[mcp_servers.<name>]`, dropping any sub-table of the old
+/// entry. The rest of the file keeps its comments and order.
+#[must_use]
+pub fn set_mcp_server(text: &str, name: &str, entry: &McpEntry) -> String {
+    let mut block = vec![format!("[mcp_servers.{name}]")];
+    match &entry.transport {
+        McpEntryTransport::Stdio {
+            command,
+            args,
+            env,
+            cwd,
+        } => {
+            block.push("type = \"stdio\"".to_owned());
+            block.push(format!("command = {}", quote(command)));
+            if !args.is_empty() {
+                let args: Vec<String> = args.iter().map(|arg| quote(arg)).collect();
+                block.push(format!("args = [{}]", args.join(", ")));
+            }
+            if !env.is_empty() {
+                block.push(format!("env = {}", inline_table(env)));
+            }
+            if let Some(cwd) = cwd {
+                block.push(format!("cwd = {}", quote(cwd)));
+            }
+        }
+        McpEntryTransport::Http { url, headers } => {
+            block.push("type = \"http\"".to_owned());
+            block.push(format!("url = {}", quote(url)));
+            if !headers.is_empty() {
+                block.push(format!("headers = {}", inline_table(headers)));
+            }
+        }
+    }
+    if let Some(timeout) = entry.timeout {
+        block.push(format!("timeout = {timeout}"));
+    }
+
+    let (without, _) = remove_mcp_server(text, name);
+    let mut out: Vec<String> = without.lines().map(str::to_owned).collect();
+    if out.last().is_some_and(|line| !line.trim().is_empty()) {
+        out.push(String::new());
+    }
+    out.extend(block);
+    finish(out)
+}
+
+/// Remove `[mcp_servers.<name>]` and every `[mcp_servers.<name>.…]` sub-table.
+///
+/// Returns the new text and whether anything was removed. Comment lines right
+/// above a removed header stay, because they may describe what follows.
+#[must_use]
+pub fn remove_mcp_server(text: &str, name: &str) -> (String, bool) {
+    let header = format!("[mcp_servers.{name}]");
+    let nested = format!("[mcp_servers.{name}.");
+    let mut out = Vec::new();
+    let mut skipping = false;
+    let mut removed = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let is_header = trimmed.starts_with('[') && trimmed.ends_with(']');
+        if is_header {
+            skipping = trimmed == header || trimmed.starts_with(&nested);
+            removed |= skipping;
+        }
+        if !skipping {
+            out.push(line.to_owned());
+        }
+    }
+    if !removed {
+        return (text.to_owned(), false);
+    }
+    while out
+        .last()
+        .is_some_and(|line: &String| line.trim().is_empty())
+    {
+        out.pop();
+    }
+    if out.is_empty() {
+        return (String::new(), true);
+    }
+    (finish(out), true)
+}
+
+/// Whether `text` is valid TOML, with the parser's message when it is not.
+///
+/// An edit is checked with this before it is written, so a line-based change
+/// that collided with a hand-written table never reaches the file.
+///
+/// # Errors
+///
+/// Returns the parser's message.
+pub fn check_toml(text: &str) -> Result<(), String> {
+    toml::from_str::<toml::Table>(text)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+/// A TOML inline table of string values with quoted keys.
+fn inline_table(map: &std::collections::BTreeMap<String, String>) -> String {
+    let pairs: Vec<String> = map
+        .iter()
+        .map(|(key, value)| format!("{} = {}", quote(key), quote(value)))
+        .collect();
+    format!("{{ {} }}", pairs.join(", "))
+}
+
 /// The environment variable a custom provider's key would come from.
 #[must_use]
 pub fn env_name(provider: &str) -> String {
@@ -268,6 +421,99 @@ mod tests {
         let out = set_provider("", "local", "http://localhost:8080/v1", "openai", true);
         assert!(out.contains("keyless = true"));
         assert!(!out.contains("api_key_env"));
+    }
+
+    fn http_entry(url: &str) -> McpEntry {
+        let mut headers = std::collections::BTreeMap::new();
+        headers.insert("Authorization".to_owned(), "Bearer ${TOKEN}".to_owned());
+        McpEntry {
+            transport: McpEntryTransport::Http {
+                url: url.to_owned(),
+                headers,
+            },
+            timeout: Some(30),
+        }
+    }
+
+    #[test]
+    fn an_http_server_is_appended_and_reads_back() {
+        let text = "# my config\n[models]\ndefault = \"a:b\"\n";
+        let out = set_mcp_server(text, "docs", &http_entry("https://mcp.example.test/mcp"));
+        assert!(out.starts_with("# my config\n[models]"), "{out}");
+        assert!(
+            out.contains("[mcp_servers.docs]\ntype = \"http\"\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("headers = { \"Authorization\" = \"Bearer ${TOKEN}\" }"),
+            "{out}"
+        );
+        check_toml(&out).expect("valid TOML");
+        let parsed: toml::Table = toml::from_str(&out).expect("parse");
+        let docs = &parsed["mcp_servers"]["docs"];
+        assert_eq!(docs["url"].as_str(), Some("https://mcp.example.test/mcp"));
+        assert_eq!(docs["timeout"].as_integer(), Some(30));
+    }
+
+    #[test]
+    fn a_stdio_server_writes_its_command_arguments_and_environment() {
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("ROOT".to_owned(), "/srv/a b".to_owned());
+        let entry = McpEntry {
+            transport: McpEntryTransport::Stdio {
+                command: "npx".to_owned(),
+                args: vec!["-y".to_owned(), "server \"quoted\"".to_owned()],
+                env,
+                cwd: Some("/tmp".to_owned()),
+            },
+            timeout: None,
+        };
+        let out = set_mcp_server("", "files", &entry);
+        let parsed: toml::Table = toml::from_str(&out).expect("parse");
+        let files = &parsed["mcp_servers"]["files"];
+        assert_eq!(files["command"].as_str(), Some("npx"));
+        assert_eq!(files["args"][1].as_str(), Some("server \"quoted\""));
+        assert_eq!(files["env"]["ROOT"].as_str(), Some("/srv/a b"));
+        assert_eq!(files["cwd"].as_str(), Some("/tmp"));
+        assert!(files.get("timeout").is_none());
+    }
+
+    #[test]
+    fn replacing_a_server_drops_its_old_sub_tables() {
+        let text = "[mcp_servers.docs]\nurl = \"https://old.test\"\n\n\
+                    [mcp_servers.docs.headers]\nX = \"1\"\n\n[ui]\ntheme = \"mono\"\n";
+        let out = set_mcp_server(text, "docs", &http_entry("https://new.test"));
+        assert_eq!(out.matches("[mcp_servers.docs]").count(), 1);
+        assert!(!out.contains("[mcp_servers.docs.headers]"), "{out}");
+        assert!(!out.contains("old.test"));
+        assert!(out.contains("[ui]\ntheme = \"mono\""), "{out}");
+        check_toml(&out).expect("valid TOML");
+    }
+
+    #[test]
+    fn removing_a_server_keeps_its_neighbours() {
+        let text = "[mcp_servers.a]\ncommand = \"x\"\n\n[mcp_servers.b]\ncommand = \"y\"\n\n\
+                    [mcp_servers.b.env]\nK = \"v\"\n\n[mcp_servers.bb]\ncommand = \"z\"\n";
+        let (out, removed) = remove_mcp_server(text, "b");
+        assert!(removed);
+        assert!(out.contains("[mcp_servers.a]"));
+        assert!(
+            out.contains("[mcp_servers.bb]"),
+            "a name with the same prefix stays"
+        );
+        assert!(!out.contains("[mcp_servers.b]"));
+        assert!(!out.contains("[mcp_servers.b.env]"));
+        let (same, removed) = remove_mcp_server(&out, "missing");
+        assert!(!removed);
+        assert_eq!(same, out);
+    }
+
+    #[test]
+    fn server_names_are_plain_words() {
+        assert!(is_mcp_name("docs-2_x"));
+        assert!(!is_mcp_name(""));
+        assert!(!is_mcp_name("a.b"));
+        assert!(!is_mcp_name("a b"));
     }
 
     #[test]

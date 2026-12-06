@@ -1670,3 +1670,94 @@ fn a_model_switch_keeps_the_conversation_for_the_next_request() {
     );
     assert_eq!(seen[1].model, "two");
 }
+
+/// A scripted provider that also records the tool names each request offered.
+struct ToolRecording {
+    turns: Arc<Mutex<VecDeque<Vec<StreamEvent>>>>,
+    tools: Arc<Mutex<Vec<Vec<String>>>>,
+}
+
+impl Provider for ToolRecording {
+    fn name(&self) -> &str {
+        "recording"
+    }
+
+    fn stream(
+        &self,
+        request: ChatRequest,
+    ) -> BoxStream<'static, Result<StreamEvent, ProviderError>> {
+        self.tools
+            .lock()
+            .expect("lock")
+            .push(request.tools.iter().map(|tool| tool.name.clone()).collect());
+        let events = self
+            .turns
+            .lock()
+            .expect("lock")
+            .pop_front()
+            .unwrap_or_default();
+        futures_util::stream::iter(events.into_iter().map(Ok)).boxed()
+    }
+}
+
+#[test]
+fn what_compaction_archived_is_still_recallable_after_a_model_switch() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let turns = Arc::new(Mutex::new(VecDeque::from(vec![
+        text_turn("first answer"),
+        text_turn("second answer"),
+        text_turn("third answer"),
+    ])));
+    let tools = Arc::new(Mutex::new(Vec::new()));
+    let (build_turns, build_tools) = (Arc::clone(&turns), Arc::clone(&tools));
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+
+    let mut worker = WorkerHandle::spawn("mock:mock-model", move |parts| {
+        Ok(Agent::new(
+            Box::new(ToolRecording {
+                turns: Arc::clone(&build_turns),
+                tools: Arc::clone(&build_tools),
+            }),
+            ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel))
+    });
+    let mut app = app(workspace.path());
+
+    send(&mut app, &mut worker, "first");
+    pump(&mut app, &mut worker);
+    send(&mut app, &mut worker, "second");
+    pump(&mut app, &mut worker);
+
+    assert!(worker.compact(1));
+    loop {
+        let event = worker
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a compaction result");
+        if let WorkerEvent::Compacted { result, .. } = event {
+            assert_eq!(result.expect("compaction").replaced, 2);
+            break;
+        }
+    }
+
+    assert!(worker.select_model("mock:other-model"));
+    send(&mut app, &mut worker, "third");
+    pump(&mut app, &mut worker);
+
+    let offered = tools.lock().expect("lock").clone();
+    assert!(
+        !offered[0].iter().any(|name| name == "recall"),
+        "nothing was archived before the compaction: {:?}",
+        offered[0]
+    );
+    let last = offered.last().expect("the third request");
+    assert!(
+        last.iter().any(|name| name == "recall"),
+        "the rebuilt agent kept the archive: {last:?}"
+    );
+}

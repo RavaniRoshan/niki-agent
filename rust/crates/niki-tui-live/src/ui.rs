@@ -58,6 +58,7 @@ fn display_dir_in(cwd: &str, home: Option<&str>) -> String {
 
 /// Paint the whole screen.
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    app.hit = crate::app::HitAreas::default();
     let area = frame.area();
     frame.render_widget(Block::default().style(app.palette.canvas()), area);
     app.sync_turn_clock();
@@ -217,7 +218,11 @@ fn draw_workspace(frame: &mut Frame, app: &mut App, area: Rect) {
             } else {
                 RAIL_WIDTH.min(area.width / 3)
             };
-            let inspector_width = INSPECTOR_WIDTH.min(area.width / 3).max(20);
+            let inspector_width = if showing_file(app) {
+                area.width / 2
+            } else {
+                INSPECTOR_WIDTH.min(area.width / 3).max(20)
+            };
             let parts = Layout::horizontal([
                 Constraint::Length(rail_width),
                 Constraint::Min(1),
@@ -233,6 +238,8 @@ fn draw_workspace(frame: &mut Frame, app: &mut App, area: Rect) {
         Band::Medium => {
             let right = if app.workspace.focus == Pane::Rail {
                 RAIL_WIDTH
+            } else if showing_file(app) {
+                area.width / 2
             } else {
                 INSPECTOR_WIDTH
             }
@@ -349,7 +356,21 @@ fn draw_rail(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn draw_inspector(frame: &mut Frame, app: &App, area: Rect) {
+/// Whether the inspector is showing a file, which gets half the body so code
+/// is readable beside the conversation.
+fn showing_file(app: &App) -> bool {
+    app.workspace.inspector == Inspector::File && app.workspace.inspector_open
+}
+
+fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
+    app.hit.inspector = Some(area);
+    if app.workspace.inspector == Inspector::File {
+        let height = usize::from(area.height.saturating_sub(3));
+        if let Some(view) = app.workspace.file_view.as_mut() {
+            view.settle(height);
+        }
+    }
+    let app: &App = app;
     let focused = app.workspace.focus == Pane::Inspector;
     let pinned = app.workspace.pinned;
     let title = if app.workspace.inspector == Inspector::Changes {
@@ -369,6 +390,14 @@ fn draw_inspector(frame: &mut Frame, app: &App, area: Rect) {
         format!("Checks{}{}", app.separator(), app.checks().len())
     } else if app.workspace.inspector == Inspector::Processes {
         format!("Processes{}{}", app.separator(), app.process_list().len())
+    } else if app.workspace.inspector == Inspector::File {
+        match app.workspace.file_view.as_ref() {
+            Some(view) => match view.line {
+                Some(line) => format!("File{}{}:{line}", app.separator(), view.path),
+                None => format!("File{}{}", app.separator(), view.path),
+            },
+            None => "File".to_owned(),
+        }
     } else if pinned.is_some() {
         if app.glyphs.is_ascii() {
             "Inspector | pinned".to_owned()
@@ -392,6 +421,10 @@ fn draw_inspector(frame: &mut Frame, app: &App, area: Rect) {
     }
     if app.workspace.inspector == Inspector::Processes {
         draw_processes(frame, app, inner, focused);
+        return;
+    }
+    if app.workspace.inspector == Inspector::File {
+        draw_file(frame, app, inner);
         return;
     }
     let Some(index) = app.workspace.inspected() else {
@@ -440,6 +473,77 @@ fn draw_inspector(frame: &mut Frame, app: &App, area: Rect) {
             .wrap(Wrap { trim: false }),
         inner,
     );
+}
+
+/// The file inspector: a gutter of line numbers, the file's lines, and the
+/// referenced line marked. A file that could not be shown is its reason.
+fn draw_file(frame: &mut Frame, app: &App, inner: Rect) {
+    let palette = app.palette;
+    let Some(view) = app.workspace.file_view.as_ref() else {
+        return;
+    };
+    let mut lines = Vec::new();
+    if let Some(problem) = &view.problem {
+        let style = if view.lines.is_empty() {
+            palette.error_style()
+        } else {
+            palette.muted_style()
+        };
+        lines.push(Line::from(Span::styled(problem.clone(), style)));
+    }
+    if view.lines.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "esc goes back to the conversation",
+            palette.muted_style(),
+        )));
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(palette.canvas())
+                .wrap(Wrap { trim: false }),
+            inner,
+        );
+        return;
+    }
+    let gutter = view.lines.len().to_string().len();
+    let width = usize::from(inner.width);
+    let room = usize::from(inner.height).saturating_sub(lines.len());
+    for (index, text) in view.lines.iter().enumerate().skip(view.scroll).take(room) {
+        let number = index + 1;
+        let marked = view.line == Some(number);
+        let mark = if marked {
+            if app.glyphs.is_ascii() { ">" } else { "›" }
+        } else {
+            " "
+        };
+        let gutter_text = format!("{mark}{number:>gutter$} ");
+        let rest = width.saturating_sub(gutter + 2);
+        let body: String = clip_to_width(text, rest);
+        let (gutter_style, body_style) = if marked {
+            (palette.accent_style(), palette.accent_style())
+        } else {
+            (palette.muted_style(), palette.body_style())
+        };
+        lines.push(Line::from(vec![
+            Span::styled(gutter_text, gutter_style),
+            Span::styled(body, body_style),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines).style(palette.canvas()), inner);
+}
+
+/// The longest prefix of `text` that fits in `width` cells.
+fn clip_to_width(text: &str, width: usize) -> String {
+    let mut used = 0;
+    let mut out = String::new();
+    for character in text.chars() {
+        let cell = niki_render::display_width(character.encode_utf8(&mut [0; 4]));
+        if used + cell > width {
+            break;
+        }
+        used += cell;
+        out.push(character);
+    }
+    out
 }
 
 /// The checks pane: one line per shell call, then the selected result.
@@ -981,6 +1085,16 @@ fn draw_transcript(frame: &mut Frame, app: &mut App, area: Rect) {
     app.scroll.clamp(total, height);
     let start = app.scroll.start(total, height);
     let visible = layout.window(start, height);
+    app.hit.transcript = Some(area);
+    app.hit.lines = visible
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        })
+        .collect();
     let paragraph = Paragraph::new(visible).style(palette.canvas());
     frame.render_widget(paragraph, area);
 }
@@ -1834,14 +1948,46 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) -> Option<Positio
 }
 
 fn draw_completion(frame: &mut Frame, app: &App, area: Rect) {
-    let Some(completion) = app.completion() else {
-        return;
-    };
     if area.is_empty() {
         return;
     }
     let palette = app.palette;
     let marks = app.marks();
+    let Some(completion) = app.completion() else {
+        let Some(arguments) = app.arguments() else {
+            return;
+        };
+        let mut lines = Vec::with_capacity(arguments.choices().len() + 1);
+        for (index, choice) in arguments.choices().iter().enumerate() {
+            let chosen = index == arguments.selected_index();
+            let lead = if chosen {
+                format!("{} ", marks.user)
+            } else {
+                "  ".to_owned()
+            };
+            let style = if chosen {
+                palette.accent_style()
+            } else {
+                palette.muted_style()
+            };
+            lines.push(Line::from(vec![
+                Span::styled(lead, style),
+                Span::styled(format!("{} ", arguments.command()), palette.muted_style()),
+                Span::styled(choice.value.clone(), style),
+            ]));
+        }
+        let note = &arguments.selected().note;
+        lines.push(Line::from(Span::styled(
+            if note.is_empty() {
+                "  tab completes · enter sends what you typed".to_owned()
+            } else {
+                format!("  {note}")
+            },
+            palette.muted_style(),
+        )));
+        frame.render_widget(Paragraph::new(lines), area);
+        return;
+    };
     let mut lines = Vec::with_capacity(completion.commands().len() + 1);
     for (index, command) in completion.commands().iter().enumerate() {
         let chosen = index == completion.selected_index();

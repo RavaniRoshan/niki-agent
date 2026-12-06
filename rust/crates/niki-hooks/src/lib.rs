@@ -90,7 +90,7 @@ use serde_json::Value;
 pub use config::{Event, Hooks, Loaded};
 pub use niki_config::trust::{ProjectTrust, TrustStore};
 pub use notify::{ANSWER_LIMIT, Notify, TurnEnd};
-pub use payload::{PostToolUse, PreToolUse, ToolCall, UserPrompt, wire_tool_name};
+pub use payload::{AgentOrigin, PostToolUse, PreToolUse, ToolCall, UserPrompt, wire_tool_name};
 pub use runner::Outcome;
 
 /// The seam the agent loop calls.

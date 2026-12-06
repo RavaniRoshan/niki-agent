@@ -97,10 +97,25 @@ child says so in its row rather than reporting a finished answer.
 the message count, an estimated token figure for the conversation, and the last
 reported input and output tokens; `context_audit()` splits the bill into the
 system prompt, the tool schemas and the messages; `compact(provider, keep_last)`
-folds the turns older than the last `keep_last` into one summary written by the
-model, and leaves the history untouched if the provider fails or answers
-nothing. The session store keeps every message either way, so `/resume`
-restores the transcript as it was written, not as it was compacted.
+folds the turns older than the last `keep_last` into handoff notes written by
+the model, and leaves the history untouched if the provider fails or answers
+nothing. The notes follow fixed headings (Goal, Done, Decisions, Files, Open,
+Next) and keep exact paths, commands and error messages; a later compaction
+carries earlier notes forward instead of summarising a summary. The session
+store keeps every message either way, so `/resume` restores the transcript as it
+was written, not as it was compacted.
+
+Every message a compaction folds and every tool result the shrink below clears
+goes to the agent's `Archive` first, under a stable id. Once anything is
+archived the agent registers `recall`, a read-only tool that runs without
+approval: `query` searches the archive by words and lists the best five matches
+with an excerpt (at most 8 KiB), and `id` reopens one entry in full (at most
+16 KiB). The notes end with a sentence pointing at `recall`, and a cleared tool
+result names the id that brings it back. The archive is held in memory and
+capped at 8 MiB, oldest entries first out; the full-screen app keeps it across a
+model switch and starts a new one with `/clear`, `/new`, `/resume` and `/fork`.
+It is not written to the session store, so after a restart `recall` answers that
+nothing is archived.
 
 ### Keeping a turn inside the model's limits
 
@@ -118,7 +133,14 @@ conversation, cheapest step first:
 3. it clears every tool result but the newest.
 
 A request the provider refuses as too long runs every step and is sent once
-more. A notice names what was cleared or summarised. A history with a tool call
+more. The refusal also teaches the agent the window the provider really
+enforces: the number the message states (`maximum context length is 128000
+tokens`, `… > 200000 maximum`, `context window of 272000 tokens`), or, when it
+states none, the size of the refused prompt as an upper bound. A window learned
+this way only ever goes down, lasts as long as the agent, and is named in a
+`context:` notice; later requests are shrunk against it before they are sent,
+so a server-side cap below the published figure costs one refusal, not one per
+turn. A notice names what was cleared or summarised. A history with a tool call
 and no result, left by a cancel or rebuilt from the store, gets a result saying
 the call did not finish, so every provider accepts it.
 
@@ -169,8 +191,9 @@ Three surfaces extend a session without changing the binary:
   registry under `mcp__<server>__<tool>`.
 - **Hooks** from `.niki/hooks.json` and `~/.niki/hooks.json`. They run shell
   commands around a prompt and a tool call, and may block either.
-- **Skills** from `.niki/skills/<name>/SKILL.md`, `~/.niki/skills/<name>/SKILL.md`
-  and two built-ins. Their names and descriptions are injected into the system
+- **Skills** from `.niki/skills/<name>/SKILL.md`, `.agents/skills/<name>/SKILL.md`,
+  `~/.niki/skills/<name>/SKILL.md`, `~/.agents/skills/<name>/SKILL.md` (when
+  `NIKI_HOME` is unset) and two built-ins, first match per name. Their names and descriptions are injected into the system
   prompt; the model reads the body only when a skill applies. A project skill is
   read only while it resolves inside the workspace; the user skills directory is
   the user's own and is read as given.
@@ -194,5 +217,5 @@ Everything Niki writes lives under `NIKI_HOME` when set, otherwise `~/.niki`:
   history.jsonl          # prompts accepted in the full-screen app
 ```
 
-A project may also carry `.niki/hooks.json` and `.niki/skills/`. The workspace
+A project may also carry `.niki/hooks.json`, `.niki/skills/` and `.agents/skills/`. The workspace
 root is the current directory unless `--root` names another one.

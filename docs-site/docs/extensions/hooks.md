@@ -101,6 +101,13 @@ Every handler receives one JSON object:
 | `tool_name`, `tool_input`, `tool_use_id` | `PreToolUse`, `PostToolUse` |
 | `tool_response`, `duration_ms` | `PostToolUse` |
 | `prompt` | `UserPromptSubmit` |
+| `agent_id`, `parent_tool_use_id` | events a `task` or `tasks` child raises |
+
+A child agent started by `task` or `tasks` reports under the session's own
+`session_id`. Its events add `agent_id` (`task-<call id>`, or
+`tasks-<call id>-<n>` for the n-th job of a graph) and `parent_tool_use_id`, the
+`tool_use_id` of the call that started it. Events from the session's own agent
+carry neither key, so a hook can tell the two apart by checking for `agent_id`.
 
 ## Verdicts
 

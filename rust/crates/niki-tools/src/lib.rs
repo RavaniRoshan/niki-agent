@@ -22,7 +22,7 @@ mod tools;
 mod walk;
 
 pub use ask::{AskAnswer, AskError, AskOption, AskRequest, Asker, ScriptedAsker};
-pub use context::ToolContext;
+pub use context::{CallOrigin, ToolContext};
 pub use error::ToolError;
 pub use output::{
     CommandOutcome, FileMutation, MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, MAX_RESTORE_TEXT, ToolOutput,

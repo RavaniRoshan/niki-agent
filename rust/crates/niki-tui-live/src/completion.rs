@@ -15,6 +15,7 @@ pub struct Completion {
     positions: Vec<Vec<usize>>,
     tiers: Vec<u8>,
     selected: usize,
+    moved: bool,
 }
 
 impl Completion {
@@ -48,6 +49,7 @@ impl Completion {
             positions,
             tiers,
             selected: 0,
+            moved: false,
         })
     }
 
@@ -89,15 +91,26 @@ impl Completion {
         self.matches[self.selected.min(last)]
     }
 
+    /// Whether the person moved the highlight with Up or Down.
+    ///
+    /// Enter runs a moved highlight; an unmoved one never replaces a command
+    /// the person typed in full.
+    #[must_use]
+    pub fn moved(&self) -> bool {
+        self.moved
+    }
+
     /// Move the highlight up one row, stopping at the first.
     pub fn up(&mut self) {
         self.selected = self.selected.saturating_sub(1);
+        self.moved = true;
     }
 
     /// Move the highlight down one row, stopping at the last.
     pub fn down(&mut self) {
         let last = self.matches.len().saturating_sub(1);
         self.selected = (self.selected + 1).min(last);
+        self.moved = true;
     }
 
     /// Put the highlight back on `name` when it is still listed.

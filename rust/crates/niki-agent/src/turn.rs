@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use futures_util::StreamExt;
 use niki_hooks::{
-    HookRunner, Notify, Outcome, PostToolUse, PreToolUse, ToolCall as HookToolCall, TurnEnd,
-    UserPrompt,
+    AgentOrigin, HookRunner, Notify, Outcome, PostToolUse, PreToolUse, ToolCall as HookToolCall,
+    TurnEnd, UserPrompt,
 };
 use niki_policy::{AllowList, Decision, Mode, ProgramAllow, WriteAccess, decide};
 use niki_provider::openai::ToolCallAssembler;
@@ -14,15 +14,17 @@ use niki_provider::{
     ChatRequest, Image, Message, Provider, ProviderError, Role, StopReason, StreamEvent, ToolCall,
     ToolSpec, Usage,
 };
-use niki_tools::{Asker, CommandOutcome, Registry, ToolContext, ToolOutput};
+use niki_tools::{Asker, CallOrigin, CommandOutcome, Registry, ToolContext, ToolOutput};
 use serde_json::{Map, Value};
 
+use crate::archive::{RECALL_TOOL, RecallTool};
 use crate::context::{
     Compaction, ContextAudit, ContextReport, SessionUsage, audit_context, elide_tool_results,
     estimate_text_tokens, estimate_tokens, keep_from, repair_tool_pairs,
 };
 use crate::{
-    AgentError, AgentEvent, Approval, ApprovalRequest, Approver, CancelHandle, RunOutcome, Steering,
+    AgentError, AgentEvent, Approval, ApprovalRequest, Approver, Archive, CancelHandle, RunOutcome,
+    Steering,
 };
 
 /// System prompt handed to the model when the caller sets none.
@@ -61,10 +63,18 @@ question. Otherwise state the assumption you made and continue.
 When you finish, answer briefly and plainly: what you changed, with file paths; \
 what you verified and how; what you did not verify or left open. No preamble.";
 
-/// Instruction sent with the older history to produce a compaction summary.
-const COMPACT_INSTRUCTION: &str = "\
-Summarize the conversation so far for another assistant to continue. Keep \
-decisions, file paths and open tasks. Do not add commentary.";
+/// Instruction sent with the older history to produce handoff notes.
+///
+/// The notes replace the turns they describe, and a later compaction folds
+/// them again, so they are asked for in a fixed shape that can be carried
+/// forward instead of summarised a second time.
+pub(crate) const COMPACT_INSTRUCTION: &str = "\
+Write handoff notes so another assistant can continue this work without the \
+earlier messages. Use these headings, each with short bullet points, and leave \
+out a heading that has nothing under it: Goal, Done, Decisions, Files, Open, \
+Next. Keep exact file paths, commands, identifiers and error messages. If the \
+conversation begins with earlier notes, carry them forward and update them \
+instead of summarising them again. Do not add commentary.";
 
 /// Instruction sent with the whole conversation to produce a recap for the
 /// person, whether they are returning to it or still in it.
@@ -124,6 +134,9 @@ pub struct Agent {
     hooks: Option<Arc<dyn HookRunner>>,
     notify: Option<NotifyTarget>,
     session_id: Option<String>,
+    /// `(agent_id, parent_tool_use_id)` for a delegated child; `None` for the
+    /// session's own agent.
+    parent: Option<(String, String)>,
     cancel: CancelHandle,
     steering: Steering,
     messages: Vec<Message>,
@@ -137,6 +150,10 @@ pub struct Agent {
     environment: OnceLock<String>,
     /// Whether this agent already said the server read less than it was sent.
     truncation_warned: bool,
+    /// The window a provider's refusal showed, when it is below the known one.
+    learned_window: Option<u32>,
+    /// What compaction and shrinking took out of the conversation.
+    archive: Archive,
 }
 
 impl Agent {
@@ -158,6 +175,7 @@ impl Agent {
             hooks: None,
             notify: None,
             session_id: None,
+            parent: None,
             cancel: CancelHandle::new(),
             steering: Steering::new(),
             messages: Vec::new(),
@@ -166,6 +184,8 @@ impl Agent {
             last_request_len: None,
             environment: OnceLock::new(),
             truncation_warned: false,
+            learned_window: None,
+            archive: Archive::new(),
         }
     }
 
@@ -176,6 +196,7 @@ impl Agent {
     #[must_use]
     pub fn with_history(mut self, messages: Vec<Message>) -> Self {
         self.messages = messages;
+        self.offer_recall();
         self
     }
 
@@ -264,6 +285,28 @@ impl Agent {
         self
     }
 
+    /// Mark this agent as a delegated child: hooks then name it as
+    /// `agent_id` and name the call that started it as `parent_tool_use_id`.
+    #[must_use]
+    pub fn with_parent(
+        mut self,
+        agent_id: impl Into<String>,
+        parent_tool_use_id: impl Into<String>,
+    ) -> Self {
+        self.parent = Some((agent_id.into(), parent_tool_use_id.into()));
+        self
+    }
+
+    /// The child identity hooks receive, when this agent is a child.
+    fn agent_origin(&self) -> Option<AgentOrigin<'_>> {
+        self.parent
+            .as_ref()
+            .map(|(agent_id, parent_tool_use_id)| AgentOrigin {
+                agent_id,
+                parent_tool_use_id,
+            })
+    }
+
     /// Run `notify` once when this agent's turn ends.
     ///
     /// `model` is the `provider:model` spec the host runs, which the payload
@@ -312,7 +355,41 @@ impl Agent {
     #[must_use]
     pub fn with_registry(mut self, registry: Registry) -> Self {
         self.registry = registry;
+        self.offer_recall();
         self
+    }
+
+    /// Share `archive`, so what an earlier agent of the same session archived
+    /// stays reachable after a host rebuilds the agent (a model switch).
+    #[must_use]
+    pub fn with_archive(mut self, archive: Archive) -> Self {
+        self.archive = archive;
+        self.offer_recall();
+        self
+    }
+
+    /// The archive this agent writes to; cloning it shares it.
+    #[must_use]
+    pub fn archive(&self) -> Archive {
+        self.archive.clone()
+    }
+
+    /// Register `recall` once there is something to recall. Until then the
+    /// tool would only cost its schema on every request.
+    ///
+    /// A history whose notes point at `recall` (one restored after a restart,
+    /// when the archive is gone) still gets the tool, so the call the notes
+    /// suggest is answered with why there is nothing to read.
+    fn offer_recall(&mut self) {
+        let pointed = || {
+            self.messages
+                .iter()
+                .any(|message| message.content.contains(ARCHIVED_MARK))
+        };
+        if (!self.archive.is_empty() || pointed()) && self.registry.get(RECALL_TOOL).is_none() {
+            self.registry
+                .register(RecallTool::new(self.archive.clone()));
+        }
     }
 
     /// Attach the handle a UI thread cancels.
@@ -548,6 +625,7 @@ impl Agent {
                         "the conversation is too long for the model; shrinking it and retrying"
                             .to_owned(),
                     ));
+                    self.learn_window(source.stated_context_limit(), expected, on_event);
                     let limit = self.context_limit().unwrap_or(0);
                     self.shrink(on_event, limit, true).await;
                     continue;
@@ -728,7 +806,10 @@ impl Agent {
         if summary.is_empty() {
             return Compaction::default();
         }
-        let content = format!("Summary of the earlier conversation:\n\n{summary}");
+        let content = format!(
+            "Summary of the earlier conversation:\n\n{summary}\n\n{}",
+            archived_note(split)
+        );
         let summary_tokens = estimate_text_tokens(&content);
         self.replace_older(split, content);
         Compaction {
@@ -795,6 +876,7 @@ impl Agent {
                  the conversation continues from here."
             ),
         };
+        let content = format!("{content} {}", archived_note(split));
         let summary_tokens = estimate_text_tokens(&content);
         self.replace_older(split, content);
         Compaction {
@@ -804,6 +886,10 @@ impl Agent {
     }
 
     fn replace_older(&mut self, split: usize, content: String) {
+        for (index, message) in self.messages[..split].iter().enumerate() {
+            self.archive.push_message(message, &self.messages[..index]);
+        }
+        self.offer_recall();
         let mut messages = Vec::with_capacity(self.messages.len() - split + 1);
         messages.push(Message::assistant(content));
         messages.extend_from_slice(&self.messages[split..]);
@@ -837,13 +923,59 @@ impl Agent {
         }
     }
 
+    /// The window a provider refusal taught this agent, when it is smaller
+    /// than the configured or published one.
+    ///
+    /// It lasts as long as the agent: a host that switches models builds a new
+    /// agent, which starts from the published figure again.
+    #[must_use]
+    pub fn learned_window(&self) -> Option<u32> {
+        self.learned_window
+    }
+
+    /// The model's context window: the configured or published figure, or the
+    /// smaller window a refusal showed.
+    fn context_window(&self) -> Option<u32> {
+        let known = self
+            .config
+            .context_window
+            .or_else(|| niki_provider::models::context_window(&self.config.model));
+        match (known, self.learned_window) {
+            (Some(known), Some(learned)) => Some(known.min(learned)),
+            (known, learned) => known.or(learned),
+        }
+    }
+
+    /// Lower the window after a refusal of a request of about `refused`
+    /// tokens. A stated window is taken as it is; without one the refused size
+    /// is an upper bound. A window is never raised, and one that would leave
+    /// no room for the answer is ignored.
+    fn learn_window<F>(&mut self, stated: Option<u32>, refused: usize, on_event: &mut F)
+    where
+        F: FnMut(&AgentEvent),
+    {
+        let candidate = stated.unwrap_or_else(|| u32::try_from(refused).unwrap_or(u32::MAX));
+        if candidate <= self.config.max_tokens {
+            return;
+        }
+        if self
+            .context_window()
+            .is_some_and(|window| window <= candidate)
+        {
+            return;
+        }
+        self.learned_window = Some(candidate);
+        on_event(&AgentEvent::Notice(format!(
+            "context: {} refused a request of about {refused} tokens; using {candidate} as \
+             this model's window from now on",
+            self.provider.name()
+        )));
+    }
+
     /// The prompt size above which the conversation is shrunk before a
     /// request: four fifths of what the window leaves after the answer.
     fn context_limit(&self) -> Option<usize> {
-        let window = self
-            .config
-            .context_window
-            .or_else(|| niki_provider::models::context_window(&self.config.model))?;
+        let window = self.context_window()?;
         let room = usize::try_from(window)
             .unwrap_or(usize::MAX)
             .saturating_sub(self.config.max_tokens as usize);
@@ -899,7 +1031,9 @@ impl Agent {
         let over = |agent: &Self| forced || agent.estimated_prompt() > limit;
         let mut done = Vec::new();
 
-        let elided = elide_tool_results(&mut self.messages, KEEP_RECENT_RESULTS);
+        let elided =
+            elide_tool_results(&mut self.messages, KEEP_RECENT_RESULTS, Some(&self.archive));
+        self.offer_recall();
         if elided > 0 {
             self.last_request_len = None;
             done.push(format!("cleared {}", plural(elided, "older tool result")));
@@ -915,7 +1049,8 @@ impl Agent {
             }
         }
         if over(self) {
-            let more = elide_tool_results(&mut self.messages, 1);
+            let more = elide_tool_results(&mut self.messages, 1, Some(&self.archive));
+            self.offer_recall();
             if more > 0 {
                 self.last_request_len = None;
                 done.push(format!("cleared {}", plural(more, "more tool result")));
@@ -1062,6 +1197,7 @@ impl Agent {
             prompt,
             cwd: &self.ctx.root,
             session_id: self.session_id.as_deref(),
+            agent: self.agent_origin(),
         });
         announce(&outcome, on_event);
         outcome
@@ -1113,6 +1249,7 @@ impl Agent {
                 },
                 cwd: &self.ctx.root,
                 session_id: self.session_id.as_deref(),
+                agent: self.agent_origin(),
             });
             notices.extend(notice_lines(&outcome));
             if let Some(message) = outcome.blocked {
@@ -1158,7 +1295,11 @@ impl Agent {
                         notices,
                     );
                 };
-                match handle.run(args.clone(), &self.ctx).await {
+                let ctx = self.ctx.for_call(CallOrigin {
+                    id: call.id.clone(),
+                    session_id: self.session_id.clone(),
+                });
+                match handle.run(args.clone(), &ctx).await {
                     Ok(output) => {
                         let ToolOutput {
                             text,
@@ -1188,6 +1329,7 @@ impl Agent {
                 },
                 cwd: &self.ctx.root,
                 session_id: self.session_id.as_deref(),
+                agent: self.agent_origin(),
                 response: &response,
                 duration_ms,
             });
@@ -1546,3 +1688,17 @@ fn parse_arguments(raw: &str) -> Result<Value, String> {
         Err("error: arguments must be a JSON object".to_owned())
     }
 }
+
+/// The sentence a folded history ends with, pointing at `recall`.
+fn archived_note(count: usize) -> String {
+    let what = if count == 1 {
+        "The message this replaces is".to_owned()
+    } else {
+        format!("The {count} messages this replaces are")
+    };
+    format!("{what} {ARCHIVED_MARK} with words from them to read them again.")
+}
+
+/// The words every archived note carries, which [`Agent::offer_recall`] looks
+/// for in a restored history.
+const ARCHIVED_MARK: &str = "archived; call `recall`";

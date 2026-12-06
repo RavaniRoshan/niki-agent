@@ -14,8 +14,15 @@ Discovery takes the first match for a name, in this order:
 | Precedence | Location | Origin |
 | --- | --- | --- |
 | 1 | `<workspace>/.niki/skills/<name>/SKILL.md` | project |
-| 2 | `~/.niki/skills/<name>/SKILL.md` (or `$NIKI_HOME/skills`) | user |
-| 3 | `commit`, `review` | built-in |
+| 2 | `<workspace>/.agents/skills/<name>/SKILL.md` | project |
+| 3 | `~/.niki/skills/<name>/SKILL.md` (or `$NIKI_HOME/skills`) | user |
+| 4 | `~/.agents/skills/<name>/SKILL.md`, only when `NIKI_HOME` is unset | user |
+| 5 | `commit`, `review` | built-in |
+
+`.agents/skills` is the vendor-neutral location other tools read too, so one
+skill directory in a repository serves all of them. It is gated by workspace
+trust and bounded by the workspace exactly like `.niki/skills`. A profile
+selected with `NIKI_HOME` reads only its own `skills` directory.
 
 A project skill therefore hides a user skill of the same name, and both hide the
 built-in. A skill directory is followed through a symlink, so a shared skills
@@ -74,12 +81,15 @@ and are included in the section directly.
 
 | Origin | Can the model open the body? |
 | --- | --- |
-| Project (`.niki/skills/`) | Yes. The file is under the workspace root, so `read_file` resolves it. |
+| Project (`.niki/skills/`, `.agents/skills/`) | Yes. The file is under the workspace root, so `read_file` resolves it. |
 | Built-in | Yes, indirectly: the body is included in the skills section. |
-| User (`~/.niki/skills/`) | **Not in this build.** The file is outside the workspace root and the path boundary refuses it. The model sees the name, description and path but cannot read the body. |
+| User (`~/.niki/skills/`, `~/.agents/skills/`) | **Not in this build.** The file is outside the workspace root and the path boundary refuses it. The model sees the name, description and path but cannot read the body. |
 
-Keep a skill the model must read in the project's `.niki/skills/` until a read
-path for user skills exists.
+Keep a skill the model must read in the project's `.niki/skills/` or
+`.agents/skills/` until a read path for user skills exists. Under
+`--sandbox restricted` the host filesystem stays readable inside the sandbox and
+no skills directory is masked, so a shell command a skill asks for can still run
+the helper scripts it ships.
 
 ## `/skills`
 
@@ -105,7 +115,7 @@ A skill is instruction text, not code. It cannot run anything by itself. It can,
 however, direct the model to call a tool, and those calls meet the same policy
 gate as any other turn — so a skill that asks for a shell command still needs the
 command allow-listed, approved, or run in YOLO. Review a project's
-`.niki/skills/` before you run Niki there.
+`.niki/skills/` and `.agents/skills/` before you run Niki there.
 
 There is no plugin loader and no extension API beyond skills, hooks and MCP in
 this build; a skill and a `hooks.json` are the surfaces a repository can carry.

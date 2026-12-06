@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: eb5bbb32c1ed14eb1c1c74a2d3dc38b9e61afff24763c1314f52d4579954ad31
+  source-sha256: 198980227bafbf483c81287a81b61d6cde7e5dee755b54efa6ecdcb473a59b39
 -->
 # Changelog
 
@@ -12,6 +12,63 @@ All notable changes to Niki Agent are recorded here. The format follows
 The product is a single Rust binary, distributed as one archive per platform.
 
 ## [Unreleased]
+
+### Added
+
+- Clicking a path in the transcript (`src/a.rs`, `src/a.rs:42`,
+  `src/a.rs:42:7`, `src/a.rs#L42`) opens that workspace file in a file
+  inspector beside the chat, scrolled to the line and with it marked.
+  `/open <path[:line]>` opens the same pane from the keyboard. On a body 100
+  columns wide or more the file takes half of it; below that it replaces the
+  conversation until `Esc`. The arrows, `PageUp`/`PageDown` and the wheel over
+  the pane scroll it. Files outside the workspace, binary files and directories
+  show why instead of contents.
+- `recall`. Messages a compaction folds and tool output the shrink clears are
+  kept in an in-memory archive for the session instead of being dropped. Once
+  anything is archived the model gets a read-only `recall` tool that searches
+  the archive by words or reopens one entry in full, and a cleared tool result
+  names the id that brings it back. The archive survives a model switch and
+  holds up to 8 MiB.
+- `niki mcp add`, `niki mcp list` and `niki mcp remove` manage
+  `[mcp_servers.<name>]` from the command line. `add --url` writes a
+  streamable HTTP server with `--header`s; `add -- <command> [args]` writes a
+  stdio server with `--env` and `--cwd`. The edit keeps the file's comments and
+  order, is checked to parse before it is written, refuses an existing name
+  without `--force`, and warns when a header value is a literal secret rather
+  than `${VAR}`. `list` never prints header or environment values.
+- Skills are also read from `<workspace>/.agents/skills` (after `.niki/skills`,
+  under the same trust gate) and from `~/.agents/skills` (after
+  `~/.niki/skills`, unless `NIKI_HOME` selects a profile).
+- Typing an argument after `/model`, `/theme`, `/takes` or `/stop` lists the
+  values it takes: configured models, palettes, the `/takes` verbs and running
+  background processes. `Tab` takes the highlighted value.
+- Hooks can tell a delegated child agent from the session's own. A call a
+  `task` or `tasks` child makes carries `agent_id` (`task-<call id>`, or
+  `tasks-<call id>-<n>`) and `parent_tool_use_id`, the id of the call that
+  started the child.
+
+### Changed
+
+- `Enter` with the command list open runs what you typed. A full command name
+  or alias, such as `/q`, runs as typed even when the list ranks another row
+  first; the highlighted row runs only after you move the highlight with
+  `Up`/`Down`, or when the typed word is a fragment like `/con` that names no
+  command. Typing after moving the highlight gives the draft its say again.
+- Compaction writes handoff notes under fixed headings (Goal, Done, Decisions,
+  Files, Open, Next) and keeps exact paths, commands and errors. A later
+  compaction carries the notes forward instead of summarising a summary, and
+  the notes end by pointing at `recall`.
+- A provider's refusal of a request as too long now teaches the session the
+  window that provider enforces: the number its message states, or the refused
+  prompt's size when it states none. The window only goes down, is named in a
+  `context:` notice, and later requests are shrunk against it before they are
+  sent, so a cap below the published figure costs one refusal instead of one
+  per long turn.
+
+### Fixed
+
+- A `task` or `tasks` child's hooks now receive the session's `session_id`;
+  they were sent without one.
 
 ## [2.10.0] - 2026-12-02
 

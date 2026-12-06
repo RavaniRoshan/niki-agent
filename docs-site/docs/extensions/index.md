@@ -20,8 +20,10 @@ a `description`, then instructions for a recurring job. Discovery takes the firs
 match for a name in this order:
 
 1. `<workspace>/.niki/skills/<name>/SKILL.md`
-2. `~/.niki/skills/<name>/SKILL.md` (or `$NIKI_HOME/skills`)
-3. the built-in `commit` and `review` skills, compiled into the binary
+2. `<workspace>/.agents/skills/<name>/SKILL.md`
+3. `~/.niki/skills/<name>/SKILL.md` (or `$NIKI_HOME/skills`)
+4. `~/.agents/skills/<name>/SKILL.md`, when `NIKI_HOME` is unset
+5. the built-in `commit` and `review` skills, compiled into the binary
 
 The model sees each skill's name, description and, for a project skill, the path
 to read. It reads the body only when the skill applies, so a long skill costs
@@ -77,6 +79,22 @@ url = "https://example.com/mcp"
 headers = { Authorization = "Bearer ${DOCS_TOKEN}" }
 timeout = 30
 ```
+
+`niki mcp` writes the same entries from the command line, keeping the file's
+comments and order and refusing to write a result that would not parse:
+
+```bash
+niki mcp add docs --url https://example.com/mcp \
+  --header 'Authorization: Bearer ${DOCS_TOKEN}' --timeout 30
+niki mcp add fs --env LOG_LEVEL=debug -- npx -y @modelcontextprotocol/server-filesystem /tmp
+niki mcp list            # --json prints an array; header values are never shown
+niki mcp remove docs
+```
+
+Quote a `${VAR}` header so the shell leaves it alone; the file then holds the
+reference, not the secret. A literal header value is written with a warning.
+`add` refuses a name that already exists unless `--force` is given, and
+`--config <PATH>` picks another file. A change applies to the next session.
 
 An entry without `type` infers the transport: `url` selects HTTP, `command`
 selects stdio. `type = "stdio"` and `type = "http"` (or `streamable_http`) can

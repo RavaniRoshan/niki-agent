@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod arguments;
 pub mod attach;
 pub mod change;
 pub mod checks;
@@ -20,6 +21,7 @@ mod composer;
 mod diagnostics;
 pub mod diff_source;
 mod editor;
+mod file_view;
 mod history;
 mod motion;
 pub mod review;

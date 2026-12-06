@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyEventKind, MouseEventKind,
+    Event, KeyEventKind, MouseButton, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -394,8 +394,13 @@ fn event_loop(screen: &mut Screen, app: &mut App, worker: &mut WorkerHandle) -> 
                 None => {}
             },
             Event::Mouse(mouse) => match mouse.kind {
-                MouseEventKind::ScrollUp => app.wheel(true),
-                MouseEventKind::ScrollDown => app.wheel(false),
+                MouseEventKind::ScrollUp => app.wheel_at(true, Some((mouse.column, mouse.row))),
+                MouseEventKind::ScrollDown => {
+                    app.wheel_at(false, Some((mouse.column, mouse.row)));
+                }
+                MouseEventKind::Down(MouseButton::Left) => {
+                    app.click(mouse.column, mouse.row);
+                }
                 _ => {}
             },
             Event::Paste(text) => app.handle_paste(&text),

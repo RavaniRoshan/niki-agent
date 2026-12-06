@@ -102,6 +102,8 @@ pub enum SlashCommand {
     Tour,
     /// Park the composer under a name, or list parked drafts.
     Park(Option<String>),
+    /// Show a workspace file in the file inspector, at `path:line`.
+    Open(Option<String>),
     /// Summarise what this release added.
     WhatsNew,
     /// List the parked drafts and recall one.
@@ -244,6 +246,11 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/new",
         summary: "Start a fresh session",
+        aliases: &[],
+    },
+    CommandInfo {
+        name: "/open",
+        summary: "Show a workspace file beside the chat: /open src/lib.rs:42",
         aliases: &[],
     },
     CommandInfo {
@@ -536,6 +543,7 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/version" | "/about" => SlashCommand::Version,
         "/workspace" => SlashCommand::Workspace,
         "/park" => SlashCommand::Park(remainder(text)),
+        "/open" => SlashCommand::Open(remainder(text)),
         "/drafts" => SlashCommand::Drafts,
         "/tour" => SlashCommand::Tour,
         "/whats-new" => SlashCommand::WhatsNew,
@@ -609,6 +617,7 @@ mod tests {
             (SlashCommand::Workspace, "/workspace"),
             (SlashCommand::Tour, "/tour"),
             (SlashCommand::Park(None), "/park"),
+            (SlashCommand::Open(None), "/open"),
             (SlashCommand::Drafts, "/drafts"),
             (SlashCommand::WhatsNew, "/whats-new"),
             (SlashCommand::Mode(Mode::Yolo), "/yolo"),
@@ -646,7 +655,7 @@ mod tests {
     #[test]
     fn the_command_list_and_the_parser_agree() {
         let listed: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(listed.len(), 49);
+        assert_eq!(listed.len(), 50);
         for (index, info) in COMMANDS.iter().enumerate() {
             assert!(parse(info.name).is_ok(), "{} does not parse", info.name);
             assert!(!info.summary.is_empty(), "{} has no summary", info.name);

@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
 use niki_agent::{Agent, AgentConfig, CancelHandle};
+use niki_hooks::{HookRunner, Outcome, PostToolUse, PreToolUse, UserPrompt};
 use niki_provider::{ChatRequest, Provider, ProviderError, StopReason, StreamEvent};
 use niki_subagents::SubagentTool;
-use niki_tools::{Registry, Tool, ToolContext, ToolError, ToolOutput};
+use niki_tools::{CallOrigin, Registry, Tool, ToolContext, ToolError, ToolOutput};
 use serde_json::{Value, json};
 
 /// A provider that replays one scripted turn per request and records what it
@@ -320,4 +321,76 @@ fn tasks_without_edges_still_report_every_answer() {
     assert!(output.text.contains("left done"), "{}", output.text);
     assert!(output.text.contains("right done"), "{}", output.text);
     assert!(output.text.contains("tasks: 2 passed"), "{}", output.text);
+}
+
+/// `(session_id, agent_id, parent_tool_use_id)` as one hook saw them.
+type Identity = (Option<String>, Option<String>, Option<String>);
+
+/// A hook runner that records the identity every `PreToolUse` carried.
+#[derive(Default)]
+struct Recorder {
+    seen: Mutex<Vec<Identity>>,
+}
+
+impl HookRunner for Recorder {
+    fn user_prompt_submit(&self, _request: &UserPrompt<'_>) -> Outcome {
+        Outcome::default()
+    }
+
+    fn pre_tool_use(&self, request: &PreToolUse<'_>) -> Outcome {
+        self.seen.lock().expect("lock").push((
+            request.session_id.map(str::to_owned),
+            request.agent.map(|agent| agent.agent_id.to_owned()),
+            request
+                .agent
+                .map(|agent| agent.parent_tool_use_id.to_owned()),
+        ));
+        Outcome::default()
+    }
+
+    fn post_tool_use(&self, _request: &PostToolUse<'_>) -> Outcome {
+        Outcome::default()
+    }
+}
+
+#[tokio::test]
+async fn a_childs_hooks_carry_the_session_and_the_parent_call() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::write(dir.path().join("a.txt"), "hi").expect("write");
+    let child = Scripted::new(vec![
+        tool_turn("child-1", "read_file", r#"{"file_path":"a.txt"}"#),
+        text_turn("read it"),
+    ]);
+    let recorder = Arc::new(Recorder::default());
+    let hooks: Arc<dyn HookRunner> = recorder.clone();
+    let root = dir.path().to_path_buf();
+    let tool = SubagentTool::new(Registry::new, move |registry, budget| {
+        let ctx = ToolContext::new(&root).map_err(|error| error.to_string())?;
+        let settings = AgentConfig {
+            model: "child-model".to_owned(),
+            max_steps: budget,
+            ..AgentConfig::default()
+        };
+        Ok(Agent::new(Box::new(child.clone()), ctx, settings)
+            .with_registry(registry)
+            .with_hooks(Arc::clone(&hooks)))
+    });
+    let ctx = ToolContext::new(dir.path())
+        .expect("workspace")
+        .for_call(CallOrigin {
+            id: "parent-7".to_owned(),
+            session_id: Some("session-1".to_owned()),
+        });
+
+    tool.run(args(), &ctx).await.expect("run");
+
+    let seen = recorder.seen.lock().expect("lock").clone();
+    assert_eq!(
+        seen,
+        vec![(
+            Some("session-1".to_owned()),
+            Some("task-parent-7".to_owned()),
+            Some("parent-7".to_owned()),
+        )]
+    );
 }

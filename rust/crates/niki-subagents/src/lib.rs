@@ -6,6 +6,10 @@
 //! with an empty history, and stops after a bounded number of model turns. A
 //! child that cannot be built or loses its provider is a [`ToolError`] the
 //! model can read.
+//!
+//! A child reports to hooks under the parent's session id, with an `agent_id`
+//! derived from the parent call (`task-<call id>`, or `tasks-<call id>-<n>` for
+//! the n-th job of a graph) and that call's id as `parent_tool_use_id`.
 
 #![forbid(unsafe_code)]
 
@@ -19,7 +23,7 @@ use std::env;
 use std::sync::Arc;
 
 use niki_agent::{Agent, CancelHandle, RunOutcome, StopReason};
-use niki_tools::{Registry, Tool, ToolContext, ToolError, ToolOutput};
+use niki_tools::{CallOrigin, Registry, Tool, ToolContext, ToolError, ToolOutput};
 use serde_json::{Value, json};
 
 /// The name the model calls and the name a child never sees.
@@ -105,6 +109,42 @@ impl SubagentTool {
                 .with_cancel(self.cancel.clone())
         })
     }
+
+    /// Build a child as [`Self::child_without`] does, for the call `call`.
+    ///
+    /// With a call, the child reports to hooks under the call's session id,
+    /// as `agent_id`, and with the call's id as its `parent_tool_use_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the factory's message when the child cannot be built.
+    pub fn child_for(
+        &self,
+        names: &[&str],
+        call: Option<&CallOrigin>,
+        agent_id: &str,
+    ) -> Result<Agent, String> {
+        let mut agent = self.child_without(names)?;
+        if let Some(call) = call {
+            if let Some(session) = &call.session_id {
+                agent = agent.with_session_id(session.clone());
+            }
+            agent = agent.with_parent(agent_id, call.id.clone());
+        }
+        Ok(agent)
+    }
+}
+
+/// The `agent_id` of the child a `task` call starts.
+#[must_use]
+pub fn task_agent_id(call_id: &str) -> String {
+    format!("task-{call_id}")
+}
+
+/// The `agent_id` of the `number`-th (1-based) job a `tasks` call starts.
+#[must_use]
+pub fn graph_agent_id(call_id: &str, number: usize) -> String {
+    format!("tasks-{call_id}-{number}")
 }
 
 impl Tool for SubagentTool {
@@ -136,7 +176,7 @@ impl Tool for SubagentTool {
         })
     }
 
-    async fn run(&self, args: Value, _ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn run(&self, args: Value, ctx: &ToolContext) -> Result<ToolOutput, ToolError> {
         if !args.is_object() {
             return Err(ToolError::InvalidArguments(
                 "tool arguments must be a JSON object".to_owned(),
@@ -145,8 +185,13 @@ impl Tool for SubagentTool {
         let description = required(&args, "description")?.trim().to_owned();
         let prompt = required(&args, "prompt")?;
 
+        let agent_id = ctx
+            .call
+            .as_ref()
+            .map(|call| task_agent_id(&call.id))
+            .unwrap_or_default();
         let mut agent = self
-            .child_without(&[TOOL_NAME])
+            .child_for(&[TOOL_NAME], ctx.call.as_ref(), &agent_id)
             .map_err(ToolError::Subagent)?;
 
         let outcome = agent

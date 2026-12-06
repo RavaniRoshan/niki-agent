@@ -952,6 +952,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "toml",
 ]
 
 [[package]]
@@ -1140,6 +1141,7 @@ version = "2.10.0"
 dependencies = [
  "futures-util",
  "niki-agent",
+ "niki-hooks",
  "niki-provider",
  "niki-tools",
  "serde_json",
