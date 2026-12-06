@@ -118,7 +118,14 @@ conversation, cheapest step first:
 3. it clears every tool result but the newest.
 
 A request the provider refuses as too long runs every step and is sent once
-more. A notice names what was cleared or summarised. A history with a tool call
+more. The refusal also teaches the agent the window the provider really
+enforces: the number the message states (`maximum context length is 128000
+tokens`, `… > 200000 maximum`, `context window of 272000 tokens`), or, when it
+states none, the size of the refused prompt as an upper bound. A window learned
+this way only ever goes down, lasts as long as the agent, and is named in a
+`context:` notice; later requests are shrunk against it before they are sent,
+so a server-side cap below the published figure costs one refusal, not one per
+turn. A notice names what was cleared or summarised. A history with a tool call
 and no result, left by a cancel or rebuilt from the store, gets a result saying
 the call did not finish, so every provider accepts it.
 

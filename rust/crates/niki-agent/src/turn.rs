@@ -140,6 +140,8 @@ pub struct Agent {
     environment: OnceLock<String>,
     /// Whether this agent already said the server read less than it was sent.
     truncation_warned: bool,
+    /// The window a provider's refusal showed, when it is below the known one.
+    learned_window: Option<u32>,
 }
 
 impl Agent {
@@ -170,6 +172,7 @@ impl Agent {
             last_request_len: None,
             environment: OnceLock::new(),
             truncation_warned: false,
+            learned_window: None,
         }
     }
 
@@ -574,6 +577,7 @@ impl Agent {
                         "the conversation is too long for the model; shrinking it and retrying"
                             .to_owned(),
                     ));
+                    self.learn_window(source.stated_context_limit(), expected, on_event);
                     let limit = self.context_limit().unwrap_or(0);
                     self.shrink(on_event, limit, true).await;
                     continue;
@@ -863,13 +867,59 @@ impl Agent {
         }
     }
 
+    /// The window a provider refusal taught this agent, when it is smaller
+    /// than the configured or published one.
+    ///
+    /// It lasts as long as the agent: a host that switches models builds a new
+    /// agent, which starts from the published figure again.
+    #[must_use]
+    pub fn learned_window(&self) -> Option<u32> {
+        self.learned_window
+    }
+
+    /// The model's context window: the configured or published figure, or the
+    /// smaller window a refusal showed.
+    fn context_window(&self) -> Option<u32> {
+        let known = self
+            .config
+            .context_window
+            .or_else(|| niki_provider::models::context_window(&self.config.model));
+        match (known, self.learned_window) {
+            (Some(known), Some(learned)) => Some(known.min(learned)),
+            (known, learned) => known.or(learned),
+        }
+    }
+
+    /// Lower the window after a refusal of a request of about `refused`
+    /// tokens. A stated window is taken as it is; without one the refused size
+    /// is an upper bound. A window is never raised, and one that would leave
+    /// no room for the answer is ignored.
+    fn learn_window<F>(&mut self, stated: Option<u32>, refused: usize, on_event: &mut F)
+    where
+        F: FnMut(&AgentEvent),
+    {
+        let candidate = stated.unwrap_or_else(|| u32::try_from(refused).unwrap_or(u32::MAX));
+        if candidate <= self.config.max_tokens {
+            return;
+        }
+        if self
+            .context_window()
+            .is_some_and(|window| window <= candidate)
+        {
+            return;
+        }
+        self.learned_window = Some(candidate);
+        on_event(&AgentEvent::Notice(format!(
+            "context: {} refused a request of about {refused} tokens; using {candidate} as \
+             this model's window from now on",
+            self.provider.name()
+        )));
+    }
+
     /// The prompt size above which the conversation is shrunk before a
     /// request: four fifths of what the window leaves after the answer.
     fn context_limit(&self) -> Option<usize> {
-        let window = self
-            .config
-            .context_window
-            .or_else(|| niki_provider::models::context_window(&self.config.model))?;
+        let window = self.context_window()?;
         let room = usize::try_from(window)
             .unwrap_or(usize::MAX)
             .saturating_sub(self.config.max_tokens as usize);

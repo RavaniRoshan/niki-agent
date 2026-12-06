@@ -118,6 +118,84 @@ impl ProviderError {
             _ => false,
         }
     }
+
+    /// The context window a too-long refusal states, in tokens.
+    ///
+    /// Vendors put the number in different sentences: `maximum context length
+    /// is 128000 tokens`, `prompt is too long: 210000 tokens > 200000
+    /// maximum`, `198000 + 8192 > 200000`, `exceeds the context window of
+    /// 272000 tokens`. The window is the number a limit phrase names, or the
+    /// right side of the last `>`. Anything below 1,024 is not a window, and a
+    /// failure that is not a context overflow states none.
+    #[must_use]
+    pub fn stated_context_limit(&self) -> Option<u32> {
+        if !self.is_context_overflow() {
+            return None;
+        }
+        let text = match self {
+            Self::Http { body, .. } => body.as_str(),
+            Self::Decode { detail, .. } => detail.as_str(),
+            Self::Stream { message, .. } => message.as_str(),
+            _ => return None,
+        };
+        stated_limit(text)
+    }
+}
+
+/// Phrases a vendor puts right before the window it enforces.
+const LIMIT_PHRASES: [&str; 10] = [
+    "maximum context length is",
+    "context length is",
+    "context length of",
+    "context window of",
+    "context window is",
+    "context limit of",
+    "context limit is",
+    "maximum of",
+    "limit of",
+    "limit is",
+];
+
+/// The smallest number that can be a context window.
+const MIN_WINDOW: u32 = 1_024;
+
+/// The window `text` states; see [`ProviderError::stated_context_limit`].
+fn stated_limit(text: &str) -> Option<u32> {
+    let text = without_digit_commas(&text.to_ascii_lowercase());
+    for phrase in LIMIT_PHRASES {
+        if let Some(at) = text.find(phrase) {
+            let rest = &text[at + phrase.len()..];
+            if let Some(number) = leading_number(rest.trim_start())
+                && number >= MIN_WINDOW
+            {
+                return Some(number);
+            }
+        }
+    }
+    let at = text.rfind('>')?;
+    leading_number(text[at + 1..].trim_start()).filter(|number| *number >= MIN_WINDOW)
+}
+
+/// `text` with the commas inside numbers (`128,000`) removed.
+fn without_digit_commas(text: &str) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    for (index, character) in characters.iter().enumerate() {
+        let between_digits = *character == ','
+            && index > 0
+            && characters[index - 1].is_ascii_digit()
+            && characters.get(index + 1).is_some_and(char::is_ascii_digit);
+        if !between_digits {
+            out.push(*character);
+        }
+    }
+    out
+}
+
+/// The integer `text` starts with, if it starts with one.
+fn leading_number(text: &str) -> Option<u32> {
+    let digits: String = text.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
 }
 
 /// The sentence a JSON error body carries, or the body as it came.
@@ -171,4 +249,62 @@ fn mentions_images(body: &str) -> bool {
         || body.contains("invalid content")
         || body.contains("no support");
     names_media && refuses
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProviderError;
+
+    fn http(body: &str) -> ProviderError {
+        ProviderError::Http {
+            provider: "p".to_owned(),
+            status: 400,
+            body: body.to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_window_a_refusal_states_is_read() {
+        let cases = [
+            (
+                "This model's maximum context length is 128000 tokens. However, your \
+                 messages resulted in 130512 tokens.",
+                128_000,
+            ),
+            (
+                "prompt is too long: 210417 tokens > 200000 maximum",
+                200_000,
+            ),
+            (
+                "input length and `max_tokens` exceed context limit: 198000 + 8192 > 200000",
+                200_000,
+            ),
+            (
+                "Your input exceeds the context window of 272,000 tokens",
+                272_000,
+            ),
+            ("context length is 32768, prompt is 40000 tokens", 32_768),
+        ];
+        for (body, window) in cases {
+            assert_eq!(http(body).stated_context_limit(), Some(window), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_without_a_window_states_none() {
+        assert_eq!(http("prompt is too long").stated_context_limit(), None);
+        assert_eq!(
+            http("too many tokens: limit is 12").stated_context_limit(),
+            None,
+            "a number below a plausible window is not one"
+        );
+    }
+
+    #[test]
+    fn a_failure_that_is_not_an_overflow_states_none() {
+        assert_eq!(
+            http("rate limit of 30000 per minute").stated_context_limit(),
+            None
+        );
+    }
 }
