@@ -246,7 +246,7 @@ impl SkillCatalog {
             if let Some(path) = skill.path() {
                 out.push_str(&format!(
                     "\n  Read `{}` for the full instructions.",
-                    path.display()
+                    path.display().to_string().replace('\\', "/")
                 ));
             }
             out.push('\n');

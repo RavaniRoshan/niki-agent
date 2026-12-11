@@ -51,7 +51,10 @@ fn trusting_a_workspace_lists_it_and_untrusting_removes_it() {
     assert_eq!(stdout(&trusted), format!("trusted: {}\n", root.display()));
 
     let listing = run(home.path(), &["trust", "--list"]);
-    assert_eq!(stdout(&listing), format!("{}\n", root.display()));
+    // The stored key drops the verbatim prefix Windows canonicalize adds.
+    let listed = root.display().to_string();
+    let listed = listed.strip_prefix("\\\\?\\").unwrap_or(&listed);
+    assert_eq!(stdout(&listing), format!("{listed}\n"));
 
     let removed = run(
         home.path(),
@@ -100,7 +103,10 @@ fn a_trailing_slash_and_a_relative_path_name_the_same_workspace() {
     assert_eq!(trusted.status.code(), Some(0), "{}", stderr(&trusted));
 
     let listing = run(home.path(), &["trust", "--list"]);
-    assert_eq!(stdout(&listing), format!("{}\n", root.display()));
+    // The stored key drops the verbatim prefix Windows canonicalize adds.
+    let listed = root.display().to_string();
+    let listed = listed.strip_prefix("\\\\?\\").unwrap_or(&listed);
+    assert_eq!(stdout(&listing), format!("{listed}\n"));
 }
 
 #[test]

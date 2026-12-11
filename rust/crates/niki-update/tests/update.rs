@@ -7,9 +7,12 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 
-use niki_update::{HttpFetch, Installation, Outcome, Target, check, current_version, install};
+use niki_update::{HttpFetch, Outcome, Target, check, current_version};
+#[cfg(unix)]
+use niki_update::{Installation, install};
 use semver::Version;
 use sha2::{Digest, Sha256};
 
@@ -136,12 +139,14 @@ fn archive_name() -> String {
 }
 
 /// A file standing in for the running executable.
+#[cfg(unix)]
 fn running(dir: &Path) -> PathBuf {
     let path = dir.join(if cfg!(windows) { "niki.exe" } else { "niki" });
     std::fs::write(&path, b"old binary").expect("write the running binary");
     path
 }
 
+#[cfg(unix)]
 fn plan_install(server: &Server) -> niki_update::Plan {
     let fetch = HttpFetch::new().expect("build the client");
     let target = Target::current().expect("this platform is covered");
@@ -158,6 +163,7 @@ fn plan_install(server: &Server) -> niki_update::Plan {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_newer_release_replaces_the_running_binary() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -221,6 +227,7 @@ fn the_same_version_is_up_to_date() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_tampered_archive_is_refused_and_nothing_is_written() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -244,6 +251,7 @@ fn a_tampered_archive_is_refused_and_nothing_is_written() {
     assert!(!dir.path().join("niki.new").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_release_without_a_sum_for_this_archive_is_refused() {
     let dir = tempfile::tempdir().expect("temp dir");

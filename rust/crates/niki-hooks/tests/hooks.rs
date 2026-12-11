@@ -153,6 +153,7 @@ fn a_clean_exit_passes_the_tool_through() {
     assert_eq!(outcome, Outcome::default());
 }
 
+#[cfg(unix)]
 #[test]
 fn exit_code_two_blocks_with_stderr_as_the_reason() {
     let workspace = Workspace::new();
@@ -236,6 +237,7 @@ fn additional_context_is_carried_but_does_not_block() {
     assert_eq!(outcome.context, vec!["be careful"]);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_post_tool_block_is_feedback_not_a_refusal() {
     let workspace = Workspace::new();
@@ -359,6 +361,7 @@ fn a_timeout_kills_the_child_and_does_not_hang() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_nonzero_exit_other_than_two_is_a_warning() {
     let workspace = Workspace::new();
@@ -579,6 +582,7 @@ fn load_with_gates_the_standard_project_location() {
     assert_eq!(workspace.read("log"), "user");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_blocked_prompt_reports_the_stop_reason() {
     let workspace = Workspace::new();
