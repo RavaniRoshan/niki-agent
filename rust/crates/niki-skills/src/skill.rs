@@ -80,7 +80,7 @@ impl Skill {
     #[must_use]
     pub fn location(&self) -> String {
         match self.path() {
-            Some(path) => path.display().to_string(),
+            Some(path) => path.display().to_string().replace('\\', "/"),
             None => Origin::BuiltIn.label().to_owned(),
         }
     }
