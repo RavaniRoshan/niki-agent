@@ -104,6 +104,9 @@ pub enum SlashCommand {
     Park(Option<String>),
     /// Show a workspace file in the file inspector, at `path:line`.
     Open(Option<String>),
+    /// Open an independent side session, optionally seeded with the
+    /// selected evidence or a snapshot of this conversation.
+    Side(Option<String>),
     /// Summarise what this release added.
     WhatsNew,
     /// List the parked drafts and recall one.
@@ -306,6 +309,11 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         name: "/settings",
         summary: "Change the theme, motion and effect switches",
+        aliases: &[],
+    },
+    CommandInfo {
+        name: "/side",
+        summary: "Open a side session: /side, /side evidence or /side snapshot",
         aliases: &[],
     },
     CommandInfo {
@@ -537,6 +545,7 @@ pub fn parse(text: &str) -> Result<SlashCommand, UnknownCommand> {
         "/undo" => SlashCommand::Undo,
         "/update" => SlashCommand::Update,
         "/skills" => SlashCommand::Skills,
+        "/side" => SlashCommand::Side(remainder(text)),
         "/settings" => SlashCommand::Settings,
         "/status" => SlashCommand::Status,
         "/init" => SlashCommand::Init,
@@ -610,6 +619,7 @@ mod tests {
             (SlashCommand::Undo, "/undo"),
             (SlashCommand::Update, "/update"),
             (SlashCommand::Skills, "/skills"),
+            (SlashCommand::Side(None), "/side"),
             (SlashCommand::Settings, "/settings"),
             (SlashCommand::Status, "/status"),
             (SlashCommand::Init, "/init"),
@@ -655,7 +665,7 @@ mod tests {
     #[test]
     fn the_command_list_and_the_parser_agree() {
         let listed: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(listed.len(), 50);
+        assert_eq!(listed.len(), 51);
         for (index, info) in COMMANDS.iter().enumerate() {
             assert!(parse(info.name).is_ok(), "{} does not parse", info.name);
             assert!(!info.summary.is_empty(), "{} has no summary", info.name);

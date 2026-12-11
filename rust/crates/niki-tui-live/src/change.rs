@@ -688,6 +688,69 @@ pub fn view_lines(changes: &ChangeSet) -> Vec<ChangeLine> {
     lines
 }
 
+/// Aligned old/new line indexes for a split (side-by-side) rendering.
+///
+/// A run of removals followed by additions pairs line by line; excess on
+/// either side pairs with `None`, which the renderer draws blank. Context
+/// lines pair with themselves. The pairing is only ever a presentation: the
+/// unified [`view_lines`] order and every anchor stay exactly as they were.
+#[must_use]
+pub fn split_pairs(hunk: &Hunk) -> Vec<(Option<usize>, Option<usize>)> {
+    let mut pairs = Vec::new();
+    let mut index = 0;
+    while index < hunk.lines.len() {
+        match hunk.lines[index].kind {
+            DiffKind::Context => {
+                pairs.push((Some(index), Some(index)));
+                index += 1;
+            }
+            DiffKind::Remove => {
+                let start = index;
+                while index < hunk.lines.len() && hunk.lines[index].kind == DiffKind::Remove {
+                    index += 1;
+                }
+                let removes: Vec<usize> = (start..index).collect();
+                let add_start = index;
+                while index < hunk.lines.len() && hunk.lines[index].kind == DiffKind::Add {
+                    index += 1;
+                }
+                let adds: Vec<usize> = (add_start..index).collect();
+                for offset in 0..removes.len().max(adds.len()) {
+                    pairs.push((removes.get(offset).copied(), adds.get(offset).copied()));
+                }
+            }
+            DiffKind::Add => {
+                pairs.push((None, Some(index)));
+                index += 1;
+            }
+        }
+    }
+    pairs
+}
+
+/// How many lines [`view_lines`] draws when every hunk is split-paired.
+///
+/// The scroll bound must count what is drawn, or PageDown in a wide pane
+/// could scroll past the last split row into blank space.
+#[must_use]
+pub fn split_view_line_count(changes: &ChangeSet) -> usize {
+    let mut total = 0;
+    for entry in &changes.entries {
+        total += 1; // the file heading
+        if entry.note.is_some() {
+            total += 1;
+        }
+        for change in &entry.hunks {
+            total += 1 + split_pairs(&change.hunk).len();
+        }
+        total += 1; // the gap after the file
+    }
+    if changes.withheld.is_some() {
+        total += 1;
+    }
+    total
+}
+
 /// What an attach action puts in the draft for one hunk.
 ///
 /// The reference names the range, the evidence's owner and the hunk's own
@@ -1551,6 +1614,48 @@ mod tests {
                 withheld: None
             }),
             []
+        );
+    }
+
+    #[test]
+    fn split_pairs_align_removals_with_the_additions_that_replace_them() {
+        // one (context), two -> changed (pair), three (added, unpaired).
+        let entry = recent();
+        let hunk = &entry.hunks[0].hunk;
+        let pairs = split_pairs(hunk);
+        let text = |index: Option<usize>| index.map(|index| hunk.lines[index].text.as_str());
+        let rendered: Vec<(Option<&str>, Option<&str>)> = pairs
+            .iter()
+            .map(|(old, new)| (text(*old), text(*new)))
+            .collect();
+        assert_eq!(
+            rendered,
+            vec![
+                (Some("one"), Some("one")),
+                (Some("two"), Some("changed")),
+                (None, Some("three")),
+            ]
+        );
+        // Two refusals and one addition line up with one blank side.
+        let removed = text_diff("src/a.rs", Some("one\ntwo\nthree\n"), "one\n")
+            .hunks
+            .remove(0);
+        let pairs = split_pairs(&removed)
+            .into_iter()
+            .map(|(old, new)| {
+                (
+                    old.map(|i| removed.lines[i].text.as_str()),
+                    new.map(|i| removed.lines[i].text.as_str()),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            pairs,
+            vec![
+                (Some("one"), Some("one")),
+                (Some("two"), None),
+                (Some("three"), None)
+            ]
         );
     }
 

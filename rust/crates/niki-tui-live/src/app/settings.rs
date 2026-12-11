@@ -23,6 +23,20 @@ impl App {
         }
         let actions = [
             Action::Workspace,
+            Action::ToggleRail,
+            Action::ToggleRailFiles,
+            Action::RailFilter,
+            Action::ToggleDock,
+            Action::DockNext,
+            Action::DockPrevious,
+            Action::Resize,
+            Action::InspectorNext,
+            Action::InspectorPrevious,
+            Action::CloseInspectorTab,
+            Action::ReopenInspectorTab,
+            Action::RefreshFile,
+            Action::FileSearch,
+            Action::Review,
             Action::FocusNext,
             Action::Inspect,
             Action::Pin,
@@ -83,7 +97,16 @@ impl App {
             ],
             Inspector::Checks => &[Action::AttachEvidence, Action::Processes, Action::Back],
             Inspector::Processes => &[Action::StopProcess, Action::Checks, Action::Back],
-            Inspector::File => &[Action::AttachEvidence, Action::Maximize, Action::Back],
+            Inspector::File => &[
+                Action::AttachEvidence,
+                Action::RefreshFile,
+                Action::FileSearch,
+                Action::CloseInspectorTab,
+                Action::Maximize,
+                Action::Back,
+            ],
+            Inspector::Preview => &[Action::AttachEvidence, Action::Maximize, Action::Back],
+            Inspector::Review => &[Action::Maximize, Action::Back],
         };
         let entries = actions
             .iter()
@@ -110,6 +133,13 @@ impl App {
                 | Action::AttachEvidence
                 | Action::Scope
                 | Action::Maximize
+                | Action::InspectorNext
+                | Action::InspectorPrevious
+                | Action::CloseInspectorTab
+                | Action::ReopenInspectorTab
+                | Action::RailFilter
+                | Action::RefreshFile
+                | Action::FileSearch
                 | Action::Back
         );
         if needs_workspace && !self.workspace.open {
@@ -118,10 +148,45 @@ impl App {
         if action == Action::Scope && self.workspace.inspector != Inspector::Changes {
             return Some("open the change view with f4 first".to_owned());
         }
-        if action == Action::StopProcess
-            && (!self.workspace.open || self.workspace.inspector != Inspector::Processes)
+        if action == Action::Resize && !self.workspace.open {
+            return Some("open the workspace with f5 first".to_owned());
+        }
+        if matches!(action, Action::RefreshFile | Action::FileSearch)
+            && self.workspace.inspector != Inspector::File
         {
-            return Some("open the processes pane with f12 first".to_owned());
+            return Some("open a file first".to_owned());
+        }
+        if action == Action::CloseInspectorTab
+            && !self
+                .workspace
+                .tabs
+                .get(self.workspace.active_tab_index())
+                .is_some_and(|tab| tab.is_file())
+        {
+            return Some("only a document tab closes".to_owned());
+        }
+        if action == Action::ReopenInspectorTab && self.workspace.closed_file_tabs.is_empty() {
+            return Some("no closed document to reopen".to_owned());
+        }
+        if action == Action::AttachEvidence
+            && self.workspace.inspector == Inspector::Preview
+            && self.preview_capture.is_none()
+        {
+            return Some("run /preview first".to_owned());
+        }
+        if action == Action::AttachEvidence && self.workspace.inspector == Inspector::Review {
+            return Some("the review tab is read-only; /review <path> writes it".to_owned());
+        }
+        if action == Action::StopProcess
+            && (!self.workspace.open
+                || !(self.workspace.inspector == Inspector::Processes
+                    || (self.workspace.focus == Pane::Dock
+                        && self.workspace.dock_tab == DockTab::Processes)))
+        {
+            return Some(
+                "open the processes pane with f12 first, or select Processes in the dock"
+                    .to_owned(),
+            );
         }
         if self.workspace.inspector == Inspector::Changes {
             if matches!(action, Action::Pin | Action::AttachEvidence) && self.changes.is_none() {
@@ -135,11 +200,15 @@ impl App {
         {
             return Some("no checks recorded yet".to_owned());
         }
-        let needs_row = matches!(action, Action::Inspect | Action::Pin);
+        let needs_row = matches!(action, Action::Inspect | Action::Pin)
+            && self.workspace.inspector == Inspector::Row;
         if needs_row && self.workspace.selected.is_none() {
             return Some("no row selected".to_owned());
         }
-        if action == Action::AttachEvidence && self.workspace.inspected().is_none() {
+        if action == Action::AttachEvidence
+            && self.workspace.inspector == Inspector::Row
+            && self.workspace.inspected().is_none()
+        {
             return Some("no row selected".to_owned());
         }
         None

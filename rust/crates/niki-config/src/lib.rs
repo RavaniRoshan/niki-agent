@@ -238,6 +238,12 @@ pub struct Config {
     pub glyphs: Option<String>,
     /// `[ui].welcome`, `.progress`, `.shimmer` and `.title`.
     pub effects: Effects,
+    /// `[ui.workspace]`, the workspace layout's starting preferences.
+    ///
+    /// Every field is optional: absent means the built-in default, and a
+    /// saved session view still wins over these on resume unless
+    /// `restore_layout` is false.
+    pub workspace: UiWorkspace,
     /// MCP servers, keyed by the table name after `mcp_servers.`.
     pub mcp_servers: BTreeMap<String, McpServer>,
     /// `[notify]`, the turn-end program.
@@ -260,6 +266,35 @@ pub struct Config {
     /// and enforced by the tool that builds the command; a host without the
     /// sandbox program refuses the command rather than running it unprotected.
     pub execution: niki_exec::Profile,
+}
+
+/// The `[ui.workspace]` table, before the app applies it.
+///
+/// Values are validated when the file is read: sizes outside the layout
+/// solver's ranges, an unknown mode or protocol, or a `max_live_sessions`
+/// outside 1–4 are a [`ConfigError::UiWorkspace`] naming the field, never a
+/// silent clamp. `mode` and `image_protocol` are stored lowercased.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UiWorkspace {
+    /// `classic`, `workspace` or `auto` (the startup default: classic until
+    /// `F5` opens the workspace). `workspace` opens it at launch.
+    pub mode: Option<String>,
+    /// Preferred docked rail width in cells (18–40).
+    pub left_width: Option<i64>,
+    /// Preferred inspector share of the body width, percent (20–60).
+    pub right_width_percent: Option<i64>,
+    /// Preferred activity-dock height in rows (5–40).
+    pub bottom_height: Option<i64>,
+    /// Optional maximum conversation width in cells, centred in its slot.
+    pub max_conversation_width: Option<i64>,
+    /// Whether a saved session view restores its layout sizes and focus.
+    pub restore_layout: Option<bool>,
+    /// Whether documents may recheck themselves against disk.
+    pub watch_documents: Option<bool>,
+    /// Live sessions the supervisor may run at once (1–4).
+    pub max_live_sessions: Option<i64>,
+    /// Image protocol negotiation: `auto`, `off`, `kitty` or `sixel`.
+    pub image_protocol: Option<String>,
 }
 
 /// The per-effect switches under `[ui]`, each absent meaning on.
@@ -432,6 +467,12 @@ pub enum ConfigError {
         /// What is wrong and which values are accepted.
         message: String,
     },
+    /// One `[ui.workspace]` value cannot be used.
+    #[error("config.toml: [ui.workspace]: {message}")]
+    UiWorkspace {
+        /// What is wrong and which values are accepted.
+        message: String,
+    },
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -471,6 +512,95 @@ struct RawUi {
     progress: Option<bool>,
     shimmer: Option<bool>,
     title: Option<bool>,
+    workspace: RawUiWorkspace,
+}
+
+/// The `[ui.workspace]` block, before validation.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawUiWorkspace {
+    mode: Option<String>,
+    left_width: Option<i64>,
+    right_width_percent: Option<i64>,
+    bottom_height: Option<i64>,
+    max_conversation_width: Option<i64>,
+    restore_layout: Option<bool>,
+    watch_documents: Option<bool>,
+    max_live_sessions: Option<i64>,
+    image_protocol: Option<String>,
+}
+
+impl RawUiWorkspace {
+    fn into_workspace(self) -> Result<UiWorkspace, ConfigError> {
+        let mode = choice(
+            self.mode.as_deref(),
+            "mode",
+            &["classic", "workspace", "auto"],
+        )?;
+        let image_protocol = choice(
+            self.image_protocol.as_deref(),
+            "image_protocol",
+            &["auto", "off", "kitty", "sixel"],
+        )?;
+        range(self.left_width, "left_width", 18, 40)?;
+        range(self.right_width_percent, "right_width_percent", 20, 60)?;
+        range(self.bottom_height, "bottom_height", 5, 40)?;
+        range(self.max_live_sessions, "max_live_sessions", 1, 4)?;
+        if let Some(width) = self.max_conversation_width
+            && (width < 1 || width > i64::from(u16::MAX))
+        {
+            return Err(ConfigError::UiWorkspace {
+                message: format!("max_conversation_width = {width}; use a positive cell count"),
+            });
+        }
+        Ok(UiWorkspace {
+            mode,
+            left_width: self.left_width,
+            right_width_percent: self.right_width_percent,
+            bottom_height: self.bottom_height,
+            max_conversation_width: self.max_conversation_width,
+            restore_layout: self.restore_layout,
+            watch_documents: self.watch_documents,
+            max_live_sessions: self.max_live_sessions,
+            image_protocol,
+        })
+    }
+}
+
+/// A `[ui.workspace]` enum value, lowercased when it is one of the choices.
+fn choice(
+    value: Option<&str>,
+    field: &str,
+    accepted: &[&str],
+) -> Result<Option<String>, ConfigError> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let lowered = value.to_ascii_lowercase();
+    if accepted.contains(&lowered.as_str()) {
+        Ok(Some(lowered))
+    } else {
+        Err(ConfigError::UiWorkspace {
+            message: format!(
+                "{field} = {value:?}; use {}",
+                accepted
+                    .iter()
+                    .map(|choice| format!("\"{choice}\""))
+                    .collect::<Vec<_>>()
+                    .join(" or ")
+            ),
+        })
+    }
+}
+
+/// A `[ui.workspace]` size inside its supported range.
+fn range(value: Option<i64>, field: &str, low: i64, high: i64) -> Result<Option<i64>, ConfigError> {
+    match value {
+        Some(value) if !(low..=high).contains(&value) => Err(ConfigError::UiWorkspace {
+            message: format!("{field} = {value}; use {low}–{high}"),
+        }),
+        value => Ok(value),
+    }
 }
 
 /// One `[mcp_servers.<name>]` table, before validation.
@@ -649,6 +779,7 @@ fn normalize_kind(kind: &str) -> String {
 impl RawConfig {
     fn into_config(self) -> Result<Config, ConfigError> {
         let execution = execution_profile(self.execution.profile.as_deref())?;
+        let workspace = self.ui.workspace.into_workspace()?;
         let mut providers = self.models.providers;
         // The README documents `[providers.<name>]`; the reader also accepts
         // `[models.providers.<name>]`. A name present in both resolves to the
@@ -682,6 +813,7 @@ impl RawConfig {
                 shimmer: self.ui.shimmer,
                 title: self.ui.title,
             },
+            workspace,
             mcp_servers,
             notify: self.notify,
             status_line: self.status_line,
@@ -858,6 +990,97 @@ anything = "goes"
                 title: Some(false),
             }
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_workspace_block_carries_layout_preferences() -> Result<(), ConfigError> {
+        let config = Config::from_str(
+            r#"
+[ui]
+theme = "mono"
+
+[ui.workspace]
+mode = "Workspace"
+left_width = 30
+right_width_percent = 40
+bottom_height = 10
+max_conversation_width = 120
+restore_layout = false
+watch_documents = true
+max_live_sessions = 2
+image_protocol = "Auto"
+"#,
+        )?;
+        assert_eq!(config.theme.as_deref(), Some("mono"));
+        assert_eq!(
+            config.workspace,
+            UiWorkspace {
+                mode: Some("workspace".to_owned()),
+                left_width: Some(30),
+                right_width_percent: Some(40),
+                bottom_height: Some(10),
+                max_conversation_width: Some(120),
+                restore_layout: Some(false),
+                watch_documents: Some(true),
+                max_live_sessions: Some(2),
+                image_protocol: Some("auto".to_owned()),
+            }
+        );
+        assert_eq!(Config::default().workspace, UiWorkspace::default());
+        Ok(())
+    }
+
+    #[test]
+    fn a_bad_workspace_value_names_its_field() {
+        for (text, field) in [
+            ("[ui.workspace]\nmode = \"windowed\"\n", "mode"),
+            ("[ui.workspace]\nleft_width = 99\n", "left_width"),
+            (
+                "[ui.workspace]\nright_width_percent = 5\n",
+                "right_width_percent",
+            ),
+            ("[ui.workspace]\nbottom_height = 2\n", "bottom_height"),
+            (
+                "[ui.workspace]\nmax_conversation_width = 0\n",
+                "max_conversation_width",
+            ),
+            (
+                "[ui.workspace]\nmax_live_sessions = 9\n",
+                "max_live_sessions",
+            ),
+            (
+                "[ui.workspace]\nimage_protocol = \"hologram\"\n",
+                "image_protocol",
+            ),
+        ] {
+            match Config::from_str(text) {
+                Err(ConfigError::UiWorkspace { message }) => {
+                    assert!(message.contains(field), "{field}: {message}");
+                }
+                other => panic!("{text:?} should fail naming {field}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn every_workspace_setting_written_by_the_app_reads_back() -> Result<(), ConfigError> {
+        let mut text = String::new();
+        for (key, value) in [
+            ("mode", "\"workspace\""),
+            ("left_width", "30"),
+            ("right_width_percent", "40"),
+            ("bottom_height", "10"),
+            ("restore_layout", "false"),
+        ] {
+            text = crate::edit::set_ui_workspace(&text, key, value);
+        }
+        let config = Config::from_str(&text)?;
+        assert_eq!(config.workspace.mode.as_deref(), Some("workspace"));
+        assert_eq!(config.workspace.left_width, Some(30));
+        assert_eq!(config.workspace.right_width_percent, Some(40));
+        assert_eq!(config.workspace.bottom_height, Some(10));
+        assert_eq!(config.workspace.restore_layout, Some(false));
         Ok(())
     }
 

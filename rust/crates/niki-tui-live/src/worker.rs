@@ -216,6 +216,28 @@ impl std::fmt::Debug for WorkerHandle {
     }
 }
 
+/// Where a worker thread's turns run: its own runtime, or the host's shared
+/// one (the supervisor's sessions all block on the same handle).
+enum RuntimeSource {
+    Owned(Option<tokio::runtime::Runtime>),
+    Shared(tokio::runtime::Handle),
+}
+
+/// The resolved runtime a worker thread drives its turns on.
+enum WorkerRuntime {
+    Owned(tokio::runtime::Runtime),
+    Shared(tokio::runtime::Handle),
+}
+
+impl WorkerRuntime {
+    fn block_on<F: std::future::Future>(&self, future: F) -> F::Output {
+        match self {
+            Self::Owned(runtime) => runtime.block_on(future),
+            Self::Shared(handle) => handle.block_on(future),
+        }
+    }
+}
+
 enum Request {
     Prompt {
         text: String,
@@ -265,7 +287,7 @@ impl WorkerHandle {
     where
         F: FnMut(SessionParts) -> Result<Agent, String> + Send + 'static,
     {
-        Self::spawn_inner(model, mode, None, build, None)
+        Self::spawn_inner(model, mode, RuntimeSource::Owned(None), build, None)
     }
 
     /// Start the worker with a provider builder for real compaction.
@@ -278,7 +300,13 @@ impl WorkerHandle {
         F: FnMut(SessionParts) -> Result<Agent, String> + Send + 'static,
         P: FnMut(&str) -> Result<Box<dyn Provider>, String> + Send + 'static,
     {
-        Self::spawn_inner(model, mode, None, build, Some(Box::new(provider)))
+        Self::spawn_inner(
+            model,
+            mode,
+            RuntimeSource::Owned(None),
+            build,
+            Some(Box::new(provider)),
+        )
     }
 
     /// Start the worker on a runtime the host already built and used.
@@ -295,7 +323,13 @@ impl WorkerHandle {
     where
         F: FnMut(SessionParts) -> Result<Agent, String> + Send + 'static,
     {
-        Self::spawn_inner(model, mode, Some(runtime), build, None)
+        Self::spawn_inner(
+            model,
+            mode,
+            RuntimeSource::Owned(Some(runtime)),
+            build,
+            None,
+        )
     }
 
     /// Start the worker on the host's runtime, with a provider builder for real
@@ -311,13 +345,44 @@ impl WorkerHandle {
         F: FnMut(SessionParts) -> Result<Agent, String> + Send + 'static,
         P: FnMut(&str) -> Result<Box<dyn Provider>, String> + Send + 'static,
     {
-        Self::spawn_inner(model, mode, Some(runtime), build, Some(Box::new(provider)))
+        Self::spawn_inner(
+            model,
+            mode,
+            RuntimeSource::Owned(Some(runtime)),
+            build,
+            Some(Box::new(provider)),
+        )
+    }
+
+    /// Start the worker on a shared runtime handle, with a provider builder.
+    ///
+    /// The session supervisor spawns every live session onto the one runtime
+    /// the host built (and its MCP connections live on), so a second session
+    /// never needs a second runtime or a second handshake.
+    pub fn spawn_with_handle_and_provider<F, P>(
+        model: &str,
+        mode: Mode,
+        handle: tokio::runtime::Handle,
+        build: F,
+        provider: P,
+    ) -> Self
+    where
+        F: FnMut(SessionParts) -> Result<Agent, String> + Send + 'static,
+        P: FnMut(&str) -> Result<Box<dyn Provider>, String> + Send + 'static,
+    {
+        Self::spawn_inner(
+            model,
+            mode,
+            RuntimeSource::Shared(handle),
+            build,
+            Some(Box::new(provider)),
+        )
     }
 
     fn spawn_inner<F>(
         model: &str,
         mode: Mode,
-        runtime: Option<tokio::runtime::Runtime>,
+        runtime: RuntimeSource,
         mut build: F,
         providers: Option<ProviderBuilder>,
     ) -> Self
@@ -339,16 +404,22 @@ impl WorkerHandle {
             let asker: Arc<dyn Asker + Send + Sync> = Arc::new(ScreenAsker {
                 events: event_tx.clone(),
             });
-            let Some(runtime) = runtime.or_else(|| {
-                tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .ok()
-            }) else {
-                let _ = event_tx.send(WorkerEvent::Finished(Err(
-                    "cannot start the async runtime".to_owned()
-                )));
-                return;
+            let runtime = match runtime {
+                RuntimeSource::Shared(handle) => WorkerRuntime::Shared(handle),
+                RuntimeSource::Owned(owned) => {
+                    let Some(built) = owned.or_else(|| {
+                        tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .ok()
+                    }) else {
+                        let _ = event_tx.send(WorkerEvent::Finished(Err(
+                            "cannot start the async runtime".to_owned(),
+                        )));
+                        return;
+                    };
+                    WorkerRuntime::Owned(built)
+                }
             };
             let mut agent: Option<Agent> = None;
             // The conversation the next build continues. It survives a model
@@ -721,7 +792,7 @@ impl Drop for WorkerHandle {
 /// Run one `!` line the way the `shell` tool runs a model's call: same
 /// command runner, same 120 s budget, same workspace root.
 fn run_shell(
-    runtime: &tokio::runtime::Runtime,
+    runtime: &WorkerRuntime,
     cwd: &Path,
     command: &str,
 ) -> (String, bool, Option<CommandOutcome>) {

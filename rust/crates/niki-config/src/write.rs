@@ -61,6 +61,31 @@ pub fn update_ui(
     key: &str,
     value: &str,
 ) -> Result<Update, WriteError> {
+    update_with(path, expected, |text| crate::edit::set_ui(text, key, value))
+}
+
+/// Set one `[ui.workspace]` key when the file still holds `expected`.
+///
+/// The conflict rule is [`update_ui`]'s; the edit is
+/// [`crate::edit::set_ui_workspace`], so the key lands in the sub-table and
+/// comments elsewhere survive.
+pub fn update_ui_workspace(
+    path: &Path,
+    expected: Option<&[u8]>,
+    key: &str,
+    value: &str,
+) -> Result<Update, WriteError> {
+    update_with(path, expected, |text| {
+        crate::edit::set_ui_workspace(text, key, value)
+    })
+}
+
+/// Read `path`, refuse a changed file, apply `edit` and write atomically.
+fn update_with(
+    path: &Path,
+    expected: Option<&[u8]>,
+    edit: impl FnOnce(&str) -> String,
+) -> Result<Update, WriteError> {
     let current = match fs::read(path) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -79,7 +104,7 @@ pub fn update_ui(
             .map_err(|error| WriteError::Read(io::Error::new(io::ErrorKind::InvalidData, error)))?,
         None => String::new(),
     };
-    let next = crate::edit::set_ui(&text, key, value);
+    let next = edit(&text);
     write_atomic(path, next.as_bytes()).map_err(WriteError::Write)?;
     Ok(Update::Written)
 }
@@ -212,6 +237,44 @@ mod tests {
         let text = fs::read_to_string(&path).expect("read");
         assert!(text.contains("theme = \"mono\" # my choice"), "{text}");
         assert!(text.contains("[mcp_servers.a]"), "the other table survives");
+    }
+
+    #[test]
+    fn a_workspace_key_lands_in_its_sub_table_and_comments_survive() {
+        let directory = tempdir();
+        let path = directory.path().join("config.toml");
+        let original = "[ui]\ntheme = \"mono\" # keep me\n\n[models]\ndefault = \"m:x\"\n";
+        write(&path, original);
+        assert_eq!(
+            update_ui_workspace(&path, Some(original.as_bytes()), "left_width", "30")
+                .expect("write"),
+            Update::Written
+        );
+        let text = fs::read_to_string(&path).expect("read");
+        assert!(text.contains("[ui.workspace]\nleft_width = 30"), "{text}");
+        assert!(text.contains("theme = \"mono\" # keep me"), "{text}");
+        assert!(text.contains("[models]"), "{text}");
+        // And the result parses as the table it claims to be.
+        let config = crate::Config::from_str(&text).expect("parse");
+        assert_eq!(config.workspace.left_width, Some(30));
+    }
+
+    #[test]
+    fn a_workspace_write_refuses_a_changed_file() {
+        let directory = tempdir();
+        let path = directory.path().join("config.toml");
+        write(&path, "[ui.workspace]\nleft_width = 26\n");
+        let stale = b"[ui.workspace]\nleft_width = 26\n".as_slice();
+        write(&path, "[ui.workspace]\nleft_width = 31\n");
+        assert_eq!(
+            update_ui_workspace(&path, Some(stale), "left_width", "30").expect("attempt"),
+            Update::Conflict
+        );
+        assert!(
+            fs::read_to_string(&path)
+                .expect("read")
+                .contains("left_width = 31")
+        );
     }
 
     #[test]

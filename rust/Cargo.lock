@@ -1198,6 +1198,7 @@ dependencies = [
  "niki-tui-modals",
  "niki-tui-themes",
  "niki-update",
+ "niki-workspace",
  "ratatui",
  "serde_json",
  "sha2",

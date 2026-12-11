@@ -23,6 +23,16 @@ pub fn set_ui(text: &str, key: &str, value: &str) -> String {
     set_in_table(text, "ui", key, value)
 }
 
+/// Set one `[ui.workspace]` key, adding the sub-table when it is absent.
+///
+/// This is a separate entry point from [`set_ui`], not a dotted key under
+/// `[ui]`: TOML forbids defining the same table both ways, so the workspace
+/// preferences always land in their own table.
+#[must_use]
+pub fn set_ui_workspace(text: &str, key: &str, value: &str) -> String {
+    set_in_table(text, "ui.workspace", key, value)
+}
+
 /// Set `key = value` inside `[table]`, adding the table when it is absent.
 #[must_use]
 fn set_in_table(text: &str, table: &str, key: &str, value: &str) -> String {

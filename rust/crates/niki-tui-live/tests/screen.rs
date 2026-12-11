@@ -8,7 +8,7 @@ use niki_agent::{AgentEvent, RunOutcome, Usage};
 use niki_policy::Mode;
 use niki_provider::StopReason;
 use niki_tools::{AskOption, AskRequest, CommandOutcome, FileMutation};
-use niki_tui_live::{App, Command, PLACEHOLDER, SessionInfo, TurnState, draw};
+use niki_tui_live::{App, Command, PLACEHOLDER, Pane, SessionInfo, TurnState, draw};
 use niki_tui_themes::{Effects, GlyphMode, MONO, Palette};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -955,7 +955,7 @@ fn a_busy_turn_gets_a_clocked_row_above_the_composer() {
 fn the_help_overlay_lists_keys_then_commands_on_a_wide_screen() {
     let mut app = app();
     let _ = app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
-    let buffer = render(&mut app, 120, 40);
+    let buffer = render(&mut app, 120, 48);
     let screen = text(&buffer);
     for needle in [
         "Composer",
@@ -1162,6 +1162,125 @@ fn the_workspace_bands_draw_the_panes_they_promise() {
 }
 
 #[test]
+fn dragging_the_rail_splitter_moves_it_and_release_keeps_it() {
+    let mut app = app();
+    app.transcript.push_user("fix the test".to_owned());
+    app.apply(AgentEvent::Text("the test now passes".to_owned()));
+    type_text(&mut app, "a draft");
+    stroke(&mut app, KeyCode::F(5));
+    let _ = render(&mut app, 160, 40);
+
+    // The rail's right border is its grab cell at the default width.
+    assert!(app.click(25, 5), "the press lands on the splitter");
+    assert!(app.resizing());
+    assert!(app.drag_splitter_to(35, 5));
+    assert_eq!(app.workspace().rail_width, 36);
+    assert!(app.release_splitter());
+    assert!(!app.resizing());
+
+    let screen = text(&render(&mut app, 160, 40));
+    assert!(screen.contains("Sessions"), "{screen}");
+    assert!(screen.contains("a draft"), "the draft survives the drag");
+    assert_eq!(app.composer.text(), "a draft");
+}
+
+#[test]
+fn escape_puts_a_dragged_splitter_back_where_it_started() {
+    let mut app = app();
+    app.transcript.push_user("fix the test".to_owned());
+    stroke(&mut app, KeyCode::F(5));
+    let _ = render(&mut app, 160, 40);
+
+    assert!(app.click(25, 5));
+    assert!(app.drag_splitter_to(38, 5));
+    assert_eq!(app.workspace().rail_width, 39);
+    stroke(&mut app, KeyCode::Esc);
+    assert!(!app.resizing());
+    assert_eq!(
+        app.workspace().rail_width,
+        26,
+        "esc restores the preference the drag started from"
+    );
+}
+
+#[test]
+fn the_activity_dock_draws_its_tabs_and_a_click_selects_one() {
+    let mut app = app();
+    app.transcript.push_user("fix the test".to_owned());
+    stroke(&mut app, KeyCode::F(5));
+    app.toggle_activity_dock();
+    let screen = text(&render(&mut app, 160, 40));
+    assert!(screen.contains("Activity"), "{screen}");
+    assert!(screen.contains("[Checks]"), "{screen}");
+    assert!(screen.contains("no shell checks this session"), "{screen}");
+    assert_eq!(app.workspace().focus, Pane::Dock);
+
+    // The dock's top border sits eight rows above the body's foot at 160x40:
+    // body row 36, dock rows 28..36, and "Processes" starts after
+    // "Activity · [Checks] " on that border.
+    assert!(app.click(25, 28), "the press lands on the Processes label");
+    let screen = text(&render(&mut app, 160, 40));
+    assert!(screen.contains("[Processes]"), "{screen}");
+    assert!(screen.contains("no background processes"), "{screen}");
+}
+
+#[test]
+fn a_capture_opens_the_preview_tab_without_touching_the_draft() {
+    let mut app = app();
+    app.transcript.push_user("look at the page".to_owned());
+    stroke(&mut app, KeyCode::F(5));
+    app.previewed(Ok(niki_preview::Capture {
+        protocol: niki_preview::PROTOCOL_VERSION,
+        capture_id: "c9".to_owned(),
+        title: "Local page".to_owned(),
+        url: "http://127.0.0.1:3000/".to_owned(),
+        viewport: niki_preview::Viewport {
+            width: 1280,
+            height: 800,
+        },
+        captured_at_ms: 1,
+        headings: vec!["Getting started".to_owned()],
+        controls: vec![niki_preview::Control {
+            tag: "button".to_owned(),
+            role: "button".to_owned(),
+            name: "Run the suite".to_owned(),
+        }],
+        text: "Getting started Run the suite".to_owned(),
+        console_errors: vec!["boom".to_owned()],
+        browser: "Chrome/1".to_owned(),
+    }));
+    assert_eq!(app.composer.text(), "", "a capture never edits the draft");
+
+    let screen = text(&render(&mut app, 160, 40));
+    assert!(
+        screen.contains("[Preview]"),
+        "the strip shows the tab:\n{screen}"
+    );
+    assert!(screen.contains("Local page"), "{screen}");
+    assert!(screen.contains("Getting started"), "{screen}");
+    assert!(screen.contains("Run the suite"), "{screen}");
+    assert!(screen.contains("Console errors (1)"), "{screen}");
+    assert!(screen.contains("boom"), "{screen}");
+}
+
+#[test]
+fn the_review_tab_draws_the_summary_without_a_file_round_trip() {
+    let mut app = app();
+    app.open_review();
+    let screen = text(&render(&mut app, 160, 40));
+    assert!(
+        screen.contains("[Review]"),
+        "the strip shows the tab:\n{screen}"
+    );
+    assert!(screen.contains("# Review"), "{screen}");
+    assert!(screen.contains("Checks: 0 recorded"), "{screen}");
+    assert!(
+        screen.contains("No conversation text is included"),
+        "{screen}"
+    );
+}
+
+#[test]
 fn a_narrow_inspector_gives_back_the_conversation_with_one_back() {
     let mut app = app();
     app.transcript.push_user("fix the test".to_owned());
@@ -1265,6 +1384,48 @@ fn the_change_view_names_the_hunk_owner_and_then_reports_a_stale_pin() {
     assert!(
         screen.contains("the pinned hunk's text changed"),
         "{screen}"
+    );
+}
+
+#[test]
+fn a_wide_inspector_pairs_old_and_new_lines_side_by_side() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let file = temp.path().join("a.rs");
+    std::fs::write(&file, "one\nold\n").expect("write");
+    let before = std::fs::read(&file).expect("read");
+    std::fs::write(&file, "one\nnew\n").expect("write");
+    let after = std::fs::read(&file).expect("read");
+
+    let mut app = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Manual,
+        cwd: temp.path().to_path_buf(),
+    });
+    app.apply(AgentEvent::Mutation(FileMutation::new(
+        &file,
+        Some(&before),
+        Some(&after),
+    )));
+    stroke(&mut app, KeyCode::F(4));
+    assert!(app.wait_for_diff(std::time::Duration::from_secs(5)));
+
+    // At 300 columns the inspector's content is past ninety cells, so the
+    // replacement shares one row across the divider.
+    let screen = text(&render(&mut app, 300, 50));
+    let paired = screen
+        .lines()
+        .any(|line| line.contains("-old") && line.contains("+new") && line.contains('│'));
+    assert!(paired, "old and new share a split row:\n{screen}");
+
+    // At 144 the same hunk falls back to the unified list.
+    let screen = text(&render(&mut app, 144, 40));
+    assert!(screen.contains("-old"), "{screen}");
+    assert!(screen.contains("+new"), "{screen}");
+    assert!(
+        !screen
+            .lines()
+            .any(|line| line.contains("-old") && line.contains("+new")),
+        "the narrow pane keeps the unified rows:\n{screen}"
     );
 }
 
