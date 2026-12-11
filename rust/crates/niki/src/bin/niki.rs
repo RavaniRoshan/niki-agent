@@ -597,7 +597,16 @@ fn run_trust(options: &Options) -> Result<i32> {
         Some(path) => path.clone(),
         None => std::env::current_dir().context("read the current directory")?,
     };
-    let workspace = root
+    // A verbatim Windows path with a trailing separator is not a path the
+    // filesystem accepts; the slash never named another workspace anyway.
+    let root_text = root.to_string_lossy();
+    let trimmed = root_text.trim_end_matches(['/', '\\']);
+    let root_path = if trimmed.is_empty() {
+        root.clone()
+    } else {
+        PathBuf::from(trimmed)
+    };
+    let workspace = root_path
         .canonicalize()
         .with_context(|| format!("resolve {}", root.display()))?;
     let mut store = TrustStore::load();

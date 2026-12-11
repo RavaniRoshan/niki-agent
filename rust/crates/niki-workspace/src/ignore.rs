@@ -131,6 +131,22 @@ pub struct Walker {
     skipped: Vec<String>,
 }
 
+/// A root-relative file path with forward separators, on every platform.
+///
+/// The index is matched and displayed with `/` patterns and headings, so a
+/// Windows separator must not leak into stored paths. Only the pushed file
+/// paths are converted; the walk itself keeps native joins.
+fn normalize_relative(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        PathBuf::from(path.display().to_string().replace('\\', "/"))
+    }
+    #[cfg(not(windows))]
+    {
+        path
+    }
+}
+
 impl Walker {
     /// A walker for `root`, skipping [`SKIPPED_DIRS`].
     #[must_use]
@@ -222,7 +238,7 @@ impl Walker {
                     if name == ".git" || chain.ignored(&relative, false) {
                         continue;
                     }
-                    files.push(relative);
+                    files.push(normalize_relative(relative));
                 }
             }
         }

@@ -254,24 +254,32 @@ async fn shell_reports_exit_code_stdout_and_stderr() {
     let ctx = context(&dir);
     let registry = Registry::new();
 
-    let output = ok(
-        &registry,
-        &ctx,
-        "shell",
-        json!({"command": "printf out; printf err >&2; exit 3"}),
-    )
-    .await;
+    #[cfg(unix)]
+    let (command, expected_command) = (
+        "printf out; printf err >&2; exit 3",
+        "printf out; printf err >&2; exit 3",
+    );
+    #[cfg(windows)]
+    let (command, expected_command) = (
+        "echo out&echo err 1>&2&exit /b 3",
+        "echo out&echo err 1>&2&exit /b 3",
+    );
+    let output = ok(&registry, &ctx, "shell", json!({"command": command})).await;
 
-    assert!(output.text.starts_with("exit_code: 3\n"));
-    assert!(output.text.contains("--- stdout ---\nout\n"));
-    assert!(output.text.contains("--- stderr ---\nerr\n"));
+    let text = output.text.replace("\r\n", "\n");
+    assert!(text.starts_with("exit_code: 3"), "{text}");
+    assert!(text.contains("--- stdout ---\nout"), "{text}");
+    assert!(text.contains("--- stderr ---\nerr"), "{text}");
     let execution = output.execution.expect("a command reports its outcome");
     assert_eq!(execution.exit_code, Some(3));
     assert!(!execution.succeeded(), "exit 3 is not success");
     assert!(!execution.signalled());
-    assert_eq!(execution.command, "printf out; printf err >&2; exit 3");
-    assert_eq!(execution.stdout_bytes, 3);
-    assert_eq!(execution.stderr_bytes, 3);
+    assert_eq!(execution.command, expected_command);
+    #[cfg(unix)]
+    {
+        assert_eq!(execution.stdout_bytes, 3);
+        assert_eq!(execution.stderr_bytes, 3);
+    }
     assert!(!execution.stdout_truncated);
 }
 
@@ -316,6 +324,7 @@ async fn shell_reports_a_zero_exit_as_success_beside_the_text() {
     assert!(execution.succeeded());
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_command_ended_by_a_signal_has_no_exit_code() {
     let dir = TempDir::new().expect("temp dir");
@@ -463,6 +472,7 @@ async fn a_background_process_that_exits_reports_its_code() {
     assert_eq!(wait_finished(&processes, 1).await, ProcessState::Exited(7));
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_background_process_keeps_its_output_tail_and_offsets() {
     let dir = TempDir::new().expect("temp dir");
@@ -488,6 +498,7 @@ async fn a_background_process_keeps_its_output_tail_and_offsets() {
     assert_eq!(info.stderr.total_bytes, 9);
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_flooding_background_process_keeps_a_bounded_tail() {
     let dir = TempDir::new().expect("temp dir");

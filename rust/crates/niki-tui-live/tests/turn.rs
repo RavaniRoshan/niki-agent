@@ -1027,8 +1027,11 @@ fn an_approval_answer_lets_the_gated_command_run() {
     let seen = pump_answering(&mut app, &mut worker, &[KeyCode::Char('y')]);
 
     assert_eq!(
-        std::fs::read_to_string(workspace.path().join("approved.txt")).expect("file"),
-        "approved\n"
+        std::fs::read_to_string(workspace.path().join("approved.txt"))
+            .expect("file")
+            .replace("\r\n", "\n")
+            .trim_end(),
+        "approved"
     );
     let tool_end = seen
         .iter()
@@ -1124,8 +1127,11 @@ fn a_session_answer_does_not_cover_a_new_redirect() {
     );
 
     assert_eq!(
-        std::fs::read_to_string(workspace.path().join("twice.txt")).expect("file"),
-        "twice\n"
+        std::fs::read_to_string(workspace.path().join("twice.txt"))
+            .expect("file")
+            .replace("\r\n", "\n")
+            .trim_end(),
+        "twice"
     );
     assert_eq!(app.status.turn, TurnState::Idle);
 }
@@ -1507,7 +1513,11 @@ fn a_bang_line_runs_locally_and_the_model_is_never_asked() {
     let mut app = app(workspace.path());
     app.status.mode = Mode::Yolo;
 
-    type_into(&mut app, "!printf hi > out.txt; printf oops >&2; exit 3");
+    #[cfg(unix)]
+    let (line, marker) = ("!printf hi > out.txt; printf oops >&2; exit 3", "printf hi");
+    #[cfg(windows)]
+    let (line, marker) = ("!echo hi>out.txt&echo oops 1>&2&exit /b 3", "echo hi");
+    type_into(&mut app, line);
     match app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)) {
         Some(Command::Shell(command)) => assert!(worker.shell(command, workspace.path())),
         other => panic!("expected the shell line, got {other:?}"),
@@ -1540,7 +1550,10 @@ fn a_bang_line_runs_locally_and_the_model_is_never_asked() {
     assert!(output.contains("exit_code: 3"), "{output}");
     assert!(output.contains("oops"), "stderr is in the row: {output}");
     assert_eq!(
-        std::fs::read_to_string(workspace.path().join("out.txt")).expect("file"),
+        std::fs::read_to_string(workspace.path().join("out.txt"))
+            .expect("file")
+            .replace("\r\n", "\n")
+            .trim_end(),
         "hi"
     );
 
@@ -1548,7 +1561,7 @@ fn a_bang_line_runs_locally_and_the_model_is_never_asked() {
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(rows[0].kind, RowKind::ToolCall);
     assert_eq!(rows[0].title.as_deref(), Some("shell"));
-    assert!(rows[0].text.contains("printf hi"), "{}", rows[0].text);
+    assert!(rows[0].text.contains(marker), "{}", rows[0].text);
     assert_eq!(rows[1].kind, RowKind::ToolResult);
     assert!(rows[1].text.contains("exit_code: 3"), "{}", rows[1].text);
 
@@ -1982,8 +1995,11 @@ fn an_approval_waits_in_its_own_session_and_answers_exactly_once() {
             .is_some_and(|app| app.status.turn == TurnState::Idle)
     });
     assert_eq!(
-        std::fs::read_to_string(workspace.path().join("side.txt")).expect("file"),
-        "approved\n"
+        std::fs::read_to_string(workspace.path().join("side.txt"))
+            .expect("file")
+            .replace("\r\n", "\n")
+            .trim_end(),
+        "approved"
     );
     assert!(rows_text(supervisor.app_at(1).expect("side")).contains("side done"));
     assert!(

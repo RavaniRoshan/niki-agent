@@ -415,8 +415,11 @@ async fn an_approver_runs_a_gated_command_once() {
 
     assert_eq!(outcome.tool_calls, 1);
     assert_eq!(
-        std::fs::read_to_string(dir.path().join("asked.txt")).expect("file"),
-        "hi\n"
+        std::fs::read_to_string(dir.path().join("asked.txt"))
+            .expect("file")
+            .replace("\r\n", "\n")
+            .trim_end(),
+        "hi"
     );
     let requests = seen.lock().expect("lock");
     assert_eq!(requests.len(), 1);
@@ -572,8 +575,11 @@ async fn always_permits_the_same_command_without_asking_again() {
         "the second identical command must not ask again"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.path().join("a.txt")).expect("file"),
-        "one\n"
+        std::fs::read_to_string(dir.path().join("a.txt"))
+            .expect("file")
+            .replace("\r\n", "\n")
+            .trim_end(),
+        "one"
     );
 }
 
@@ -620,8 +626,11 @@ async fn a_session_answer_does_not_cover_a_redirected_command() {
         "a redirect is not covered by allowing the program once"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.path().join("b.txt")).expect("file"),
-        "two\n"
+        std::fs::read_to_string(dir.path().join("b.txt"))
+            .expect("file")
+            .replace("\r\n", "\n")
+            .trim_end(),
+        "two"
     );
 }
 
@@ -692,6 +701,7 @@ fn hooks_document(dir: &std::path::Path, document: &str) -> niki_hooks::Hooks {
     loaded.hooks
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_blocking_hook_stops_a_tool_and_the_model_sees_the_reason() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -786,6 +796,7 @@ async fn an_untrusted_workspace_does_not_run_its_project_hooks() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_blocking_prompt_hook_stops_the_turn_before_the_model() {
     let dir = tempfile::tempdir().expect("tempdir");

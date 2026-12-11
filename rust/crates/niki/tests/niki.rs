@@ -77,15 +77,10 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Record `workspace` as trusted in `home`, the grant `niki trust` writes.
 fn trust_workspace(home: &Path, workspace: &Path) {
-    let key = workspace.canonicalize().expect("canonical workspace");
-    std::fs::write(
-        home.join("trusted_workspaces.toml"),
-        format!(
-            "version = 1\n\n[projects.\"{}\"]\ntrusted_at = 0\n",
-            key.display()
-        ),
-    )
-    .expect("trust store");
+    // Grant through the store itself, so the key spelling (verbatim prefix,
+    // separators) is exactly the one the binary checks.
+    let mut store = niki_config::trust::TrustStore::at(home.join("trusted_workspaces.toml"));
+    store.trust(workspace).expect("trust store");
 }
 
 fn sse(frames: &[Value]) -> String {
@@ -341,6 +336,7 @@ fn a_missing_model_is_a_clear_failure() {
     assert!(stderr.contains("--model"), "{stderr}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_blocking_hook_stops_the_write_and_the_model_sees_the_reason() {
     let workspace = tempfile::tempdir().expect("workspace");

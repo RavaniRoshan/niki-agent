@@ -259,11 +259,40 @@ fn read_projects(path: &Path) -> Option<BTreeMap<String, TrustEntry>> {
 /// exist yet is made absolute and cleaned lexically, so a later `trust` call
 /// with the same spelling agrees.
 fn workspace_key(workspace: &Path) -> String {
-    let resolved = match workspace.canonicalize() {
-        Ok(path) => path,
-        Err(_) => clean_absolute(workspace),
+    // A trailing separator does not name another workspace, and on Windows
+    // the verbatim prefix canonicalize adds (`\\?\C:\...`) must not
+    // become part of the key either: the same directory spelled three ways
+    // is still the directory that was trusted.
+    let text = workspace.to_string_lossy();
+    let trimmed = text.trim_end_matches(['/', '\\']);
+    let input = if trimmed.is_empty() {
+        workspace.to_path_buf()
+    } else {
+        PathBuf::from(trimmed)
     };
-    resolved.to_string_lossy().into_owned()
+    let resolved = match input.canonicalize() {
+        Ok(path) => path,
+        Err(_) => clean_absolute(&input),
+    };
+    normalize_key(&resolved.to_string_lossy())
+}
+
+/// The stored form of a canonical path: no verbatim prefix, no trailing
+/// separator (a drive root keeps its slash).
+fn normalize_key(path: &str) -> String {
+    let stripped = path
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| path.strip_prefix(r"\\?\").map(str::to_owned))
+        .unwrap_or_else(|| path.to_owned());
+    let trimmed = stripped.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        "/".to_owned()
+    } else if trimmed.ends_with(':') {
+        format!("{trimmed}/")
+    } else {
+        trimmed.to_owned()
+    }
 }
 
 /// Make `path` absolute without touching the filesystem, then remove `.` and
@@ -344,7 +373,7 @@ mod tests {
         assert!(reloaded.is_trusted(&workspace));
         assert_eq!(
             reloaded.list_trusted(),
-            vec![workspace.canonicalize().expect("canonical")]
+            vec![PathBuf::from(workspace_key(&workspace))]
         );
         assert_eq!(reloaded.decision(&workspace), ProjectTrust::Trusted);
         assert_eq!(reloaded.decision(directory.path()), ProjectTrust::Untrusted);

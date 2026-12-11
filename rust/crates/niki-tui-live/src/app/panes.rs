@@ -189,7 +189,7 @@ impl App {
         self.workspace.rail_files = files
             .into_iter()
             .take(500)
-            .map(|path| path.display().to_string())
+            .map(|path| path.display().to_string().replace('\\', "/"))
             .collect();
     }
 

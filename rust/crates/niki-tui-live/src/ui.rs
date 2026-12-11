@@ -47,11 +47,11 @@ fn display_dir_in(cwd: &str, home: Option<&str>) -> String {
     let Ok(rest) = path.strip_prefix(home) else {
         return cwd.to_owned();
     };
-    let rest = rest.display().to_string();
+    let rest = rest.display().to_string().replace('\\', "/");
     if rest.is_empty() {
         "~".to_owned()
     } else {
-        format!("~{}{rest}", std::path::MAIN_SEPARATOR)
+        format!("~/{rest}")
     }
 }
 

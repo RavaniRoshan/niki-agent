@@ -318,7 +318,7 @@ fn display_path(root: &Path, raw: &str) -> String {
     }
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     path.strip_prefix(&root)
-        .map(|relative| relative.display().to_string())
+        .map(|relative| relative.display().to_string().replace('\\', "/"))
         .unwrap_or_else(|_| raw.to_owned())
 }
 

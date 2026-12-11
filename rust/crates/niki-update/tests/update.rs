@@ -158,6 +158,7 @@ fn plan_install(server: &Server) -> niki_update::Plan {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_newer_release_replaces_the_running_binary() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -221,6 +222,7 @@ fn the_same_version_is_up_to_date() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_tampered_archive_is_refused_and_nothing_is_written() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -244,6 +246,7 @@ fn a_tampered_archive_is_refused_and_nothing_is_written() {
     assert!(!dir.path().join("niki.new").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_release_without_a_sum_for_this_archive_is_refused() {
     let dir = tempfile::tempdir().expect("temp dir");
