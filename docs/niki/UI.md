@@ -174,9 +174,12 @@ included; opening more evicts the oldest document. Switching tabs never
 disturbs another tab's cursor, scroll or search, and a stream arriving
 elsewhere never pulls the showing tab away.
 
-A document tab is read once when it opens, inside the workspace boundary,
-capped at 2 MiB. The screen stat-checks the showing document about once a
-second (a metadata poll, never a re-read): an external edit, a deletion or a
+A document tab loads in the background when it opens — the tab shows
+`loading…` by its path until the first read lands, and a second open of the
+same path supersedes the first read rather than racing it — inside the
+workspace boundary, capped at 2 MiB. The screen stat-checks the showing
+document about once a second (a metadata poll, never a re-read): an external
+edit, a deletion or a
 symlink swap earns the stale line without touching the text under the reader,
 and `refresh-file` reloads it through the same boundary check, keeping the
 scroll, the named line and the search. `file-search` searches inside the

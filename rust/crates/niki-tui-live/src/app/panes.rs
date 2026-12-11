@@ -299,7 +299,18 @@ impl App {
             return false;
         }
         self.file_search = false;
+        let closed_path = self
+            .workspace
+            .tabs
+            .get(self.workspace.active_tab_index())
+            .and_then(|tab| match tab {
+                crate::workspace::InspectorTab::File { path } => Some(path.clone()),
+                _ => None,
+            });
         if self.workspace.close_active_tab() {
+            if let Some(path) = closed_path {
+                self.file_jobs.remove(&path);
+            }
             true
         } else {
             self.transcript
@@ -314,7 +325,15 @@ impl App {
             return false;
         }
         self.file_search = false;
-        self.workspace.close_tab(index)
+        let closed_path = self.workspace.tabs.get(index).and_then(|tab| match tab {
+            crate::workspace::InspectorTab::File { path } => Some(path.clone()),
+            _ => None,
+        });
+        let closed = self.workspace.close_tab(index);
+        if closed && let Some(path) = closed_path {
+            self.file_jobs.remove(&path);
+        }
+        closed
     }
 
     /// Reopen the most recently closed document with its scroll and search.
@@ -486,15 +505,132 @@ impl App {
         let Some(mut view) = self.workspace.file_view.clone() else {
             return false;
         };
-        let path = view.path.clone();
-        if view.refresh(Path::new(&self.status.cwd)) {
-            self.workspace.store_file_view(view);
-            self.transcript
-                .push_notice(format!("reloaded {path}; the file changed on disk"));
-        } else {
-            self.transcript.push_notice(format!("{path} is unchanged"));
+        if view.loading {
+            return true;
         }
+        let path = view.path.clone();
+        let preserve = Some((view.scroll, view.search.clone(), view.case_sensitive));
+        let prior_revision = view.revision.clone();
+        let prior_problem = view.problem.clone();
+        let line = view.line;
+        view.loading = true;
+        self.workspace.store_file_view(view);
+        self.spawn_file_load(
+            path.clone(),
+            &path,
+            line,
+            preserve,
+            RefreshOutcome::Refresh {
+                prior_revision,
+                prior_problem,
+            },
+        );
+        self.transcript.push_notice(format!("reloading {path}"));
         true
+    }
+
+    /// Start a background load for one document tab.
+    ///
+    /// The generation names the newest request for the path: spawning again
+    /// replaces the job, so a superseded answer is dropped by the channel
+    /// closing under it rather than painted over the fresher read.
+    fn spawn_file_load(
+        &mut self,
+        key: String,
+        raw: &str,
+        line: Option<usize>,
+        preserve: Option<(usize, String, bool)>,
+        outcome: RefreshOutcome,
+    ) {
+        self.file_generation += 1;
+        let job = crate::file_view::spawn(
+            self.file_generation,
+            PathBuf::from(&self.status.cwd),
+            raw.to_owned(),
+            line,
+        );
+        let (refresh, prior_revision, prior_problem) = match outcome {
+            RefreshOutcome::Open => (false, String::new(), None),
+            RefreshOutcome::Refresh {
+                prior_revision,
+                prior_problem,
+            } => (true, prior_revision, prior_problem),
+        };
+        self.file_jobs.insert(
+            key,
+            FileLoad {
+                job,
+                preserve,
+                refresh,
+                prior_revision,
+                prior_problem,
+            },
+        );
+    }
+
+    /// Apply any finished document loads, dropping superseded answers.
+    pub(crate) fn poll_file(&mut self) -> bool {
+        let keys: Vec<String> = self.file_jobs.keys().cloned().collect();
+        let mut changed = false;
+        for key in keys {
+            let arrived = self
+                .file_jobs
+                .get(&key)
+                .and_then(|load| load.job.try_recv());
+            let Some(mut view) = arrived else {
+                continue;
+            };
+            let Some(load) = self.file_jobs.remove(&key) else {
+                continue;
+            };
+            changed = true;
+            // A superseded load's receiver was dropped when its job was
+            // replaced in the map, so whatever arrives here is the newest
+            // read for its path. A closed tab drops its answer below.
+            let _ = load.job.generation;
+            let still_open = self.workspace.tabs.iter().any(
+                |tab| matches!(tab, crate::workspace::InspectorTab::File { path } if *path == key),
+            );
+            if !still_open {
+                continue;
+            }
+            if let Some((scroll, search, case_sensitive)) = &load.preserve {
+                view.scroll = (*scroll).min(view.lines.len().saturating_sub(1));
+                view.search = search.clone();
+                view.case_sensitive = *case_sensitive;
+                view.recompute_search();
+                view.anchor_pending = false;
+            }
+            if load.refresh {
+                let path = view.path.clone();
+                if view.revision != load.prior_revision || view.problem != load.prior_problem {
+                    self.transcript
+                        .push_notice(format!("reloaded {path}; the file changed on disk"));
+                } else {
+                    self.transcript.push_notice(format!("{path} is unchanged"));
+                }
+            }
+            self.workspace.store_file_view(view);
+        }
+        changed
+    }
+
+    /// Wait for every document load in flight to land, or `timeout` to pass.
+    ///
+    /// A host with no frame loop (tests) uses this; the terminal loop polls
+    /// instead, so a key press never waits on disk.
+    pub fn wait_for_file(&mut self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.poll_file();
+            if self.file_jobs.is_empty() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Start editing the showing document's search text.
@@ -1588,29 +1724,31 @@ impl App {
     /// The file is read here, once; a path outside the workspace, a missing or
     /// binary file, or a directory opens the pane with the reason instead.
     pub fn open_file(&mut self, raw: &str, line: Option<usize>) {
-        let mut view = crate::file_view::load(Path::new(&self.status.cwd), raw, line);
-        if line.is_none()
-            && let Some(previous) = self
-                .workspace
+        let root = Path::new(&self.status.cwd);
+        let placeholder = crate::file_view::loading_view(root, raw, line);
+        // Reopening without a named line is a return, not a restart: the
+        // scroll and search the tab already had ride along with the load.
+        let preserve = if line.is_none() {
+            self.workspace
                 .file_tabs
                 .iter()
-                .find(|stored| stored.path == view.path)
+                .find(|stored| stored.path == placeholder.path)
                 .or_else(|| {
                     self.workspace
                         .file_view
                         .as_ref()
-                        .filter(|old| old.path == view.path)
+                        .filter(|old| old.path == placeholder.path)
                 })
-        {
-            // Reopening without a named line is a return, not a restart:
-            // the reader keeps the scroll and search the tab already had.
-            let previous = previous.clone();
-            view.scroll = previous.scroll.min(view.lines.len().saturating_sub(1));
-            view.search = previous.search;
-            view.case_sensitive = previous.case_sensitive;
-            view.recompute_search();
-            view.anchor_pending = false;
-        }
+                .map(|previous| {
+                    (
+                        previous.scroll,
+                        previous.search.clone(),
+                        previous.case_sensitive,
+                    )
+                })
+        } else {
+            None
+        };
         if !self.workspace.open {
             let rows = self.transcript.rows().len();
             self.workspace.open(rows);
@@ -1618,7 +1756,9 @@ impl App {
         }
         self.file_search = false;
         self.workspace.maximized = false;
-        self.workspace.show_file(view);
+        let key = placeholder.path.clone();
+        self.workspace.show_file(placeholder);
+        self.spawn_file_load(key, raw, line, preserve, RefreshOutcome::Open);
     }
 
     /// Scroll the file inspector by `delta` lines.

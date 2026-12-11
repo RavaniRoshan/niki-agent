@@ -37,6 +37,10 @@ The product is a single Rust binary, distributed as one archive per platform.
   exactly once. At most `max_live_sessions` run at once, and two
   write-capable sessions on the same root take turns instead of writing at
   the same time.
+- Document tabs load asynchronously: opening or refreshing a file runs on a
+  background thread behind the tab's `loading…` placeholder, a newer open
+  of the same path supersedes the older read, and the showing document is
+  stat-checked about once a second for external edits.
 - Clicking a path in the transcript (`src/a.rs`, `src/a.rs:42`,
   `src/a.rs:42:7`, `src/a.rs#L42`) opens that workspace file in a file
   inspector beside the chat, scrolled to the line and with it marked.
