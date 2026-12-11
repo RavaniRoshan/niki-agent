@@ -631,6 +631,7 @@ async fn stopping_an_unknown_process_says_so() {
 
 /// Poll until the readers have drained `stdout`/`stderr` bytes and the process
 /// has finished, then return its row.
+#[cfg(unix)]
 async fn wait_logged(
     processes: &Processes,
     id: u64,
