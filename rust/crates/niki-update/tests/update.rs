@@ -7,6 +7,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 
 use niki_update::{HttpFetch, Outcome, Target, check, current_version};
