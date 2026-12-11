@@ -630,6 +630,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlink_swap_out_of_the_root_is_refused_on_refresh() {
         let root = tempfile::tempdir().expect("root");
@@ -642,10 +643,7 @@ mod tests {
         assert_eq!(view.lines, vec!["inside"]);
 
         std::fs::remove_file(&path).expect("remove");
-        #[cfg(unix)]
         std::os::unix::fs::symlink(&secret, &path).expect("symlink");
-        #[cfg(not(unix))]
-        return;
         assert!(view.refresh(root.path()));
         assert_eq!(
             view.lines,
