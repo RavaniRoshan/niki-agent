@@ -689,6 +689,7 @@ async fn a_write_question_names_the_absolute_path_and_the_boundary() {
 
 /// A workspace with a `hooks.json` the real runner reads, so the test exercises
 /// the same parser and child process the binary uses.
+#[cfg(unix)]
 fn hooks_document(dir: &std::path::Path, document: &str) -> niki_hooks::Hooks {
     let project = dir.join(".niki");
     std::fs::create_dir_all(&project).expect("hooks dir");
