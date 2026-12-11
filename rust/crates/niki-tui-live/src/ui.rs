@@ -20,8 +20,7 @@ use crate::change::{self, Anchor, ChangeLine, Owner};
 use crate::checks;
 use crate::transcript::{Row, RowKind};
 use crate::workspace::{
-    AnchorState, Band, INSPECTOR_WIDTH, Inspector, Pane, RAIL_WIDTH, RailState, row_label_with,
-    row_lines,
+    AnchorState, DockTab, Inspector, Pane, RailMode, RailState, row_label_with, row_lines,
 };
 
 /// The composer's hint when nothing has been typed.
@@ -203,67 +202,37 @@ fn draw_workspace(frame: &mut Frame, app: &mut App, area: Rect) {
     if area.is_empty() {
         return;
     }
-    app.workspace.band = Band::of(area.width);
-    let rows = app.transcript.rows().len();
-    app.workspace.clamp(rows);
-    let maximized = app.workspace.maximized;
-    if maximized {
+    if app.workspace.maximized {
+        app.workspace.band = crate::workspace::Band::of(area.width);
+        app.hit.body = Some(area);
+        let rows = app.transcript.rows().len();
+        app.workspace.clamp(rows);
         draw_inspector(frame, app, area);
         return;
     }
-    match app.workspace.band {
-        Band::Wide => {
-            let rail_width = if app.workspace.rail_collapsed {
-                0
-            } else {
-                RAIL_WIDTH.min(area.width / 3)
-            };
-            let inspector_width = if showing_file(app) {
-                area.width / 2
-            } else {
-                INSPECTOR_WIDTH.min(area.width / 3).max(20)
-            };
-            let parts = Layout::horizontal([
-                Constraint::Length(rail_width),
-                Constraint::Min(1),
-                Constraint::Length(inspector_width),
-            ])
-            .split(area);
-            if rail_width > 0 {
-                draw_rail(frame, app, parts[0]);
-            }
-            draw_conversation(frame, app, parts[1]);
-            draw_inspector(frame, app, parts[2]);
-        }
-        Band::Medium => {
-            let right = if app.workspace.focus == Pane::Rail {
-                RAIL_WIDTH
-            } else if showing_file(app) {
-                area.width / 2
-            } else {
-                INSPECTOR_WIDTH
-            }
-            .min(area.width.saturating_sub(20));
-            if right == 0 {
-                draw_conversation(frame, app, area);
-                return;
-            }
-            let parts =
-                Layout::horizontal([Constraint::Min(1), Constraint::Length(right)]).split(area);
-            draw_conversation(frame, app, parts[0]);
-            if app.workspace.focus == Pane::Rail {
-                draw_rail(frame, app, parts[1]);
-            } else {
-                draw_inspector(frame, app, parts[1]);
-            }
-        }
-        Band::Narrow => {
-            if app.workspace.inspector_open {
-                draw_inspector(frame, app, area);
-            } else {
-                draw_conversation(frame, app, area);
-            }
-        }
+    app.workspace.band = crate::workspace::Band::of(area.width);
+    app.hit.body = Some(area);
+    let layout = app.workspace.solve_layout(area);
+    let rows = app.transcript.rows().len();
+    app.workspace.clamp(rows);
+    app.hit.splitters = layout
+        .splitters
+        .iter()
+        .map(|splitter| (splitter.between, splitter.area))
+        .collect();
+    app.hit.rail = layout.rail.or(layout.drawer);
+    app.hit.dock = layout.dock;
+    if let Some(rail) = layout.rail.or(layout.drawer) {
+        draw_rail(frame, app, rail);
+    }
+    if let Some(conversation) = layout.conversation {
+        draw_conversation(frame, app, conversation);
+    }
+    if let Some(inspector) = layout.inspector {
+        draw_inspector(frame, app, inspector);
+    }
+    if let Some(dock) = layout.dock {
+        draw_activity_dock(frame, app, dock);
     }
 }
 
@@ -293,6 +262,7 @@ fn pane(frame: &mut Frame, app: &App, area: Rect, title: String, focused: bool) 
 }
 
 fn draw_conversation(frame: &mut Frame, app: &mut App, area: Rect) {
+    app.hit.conversation = Some(area);
     let focused = app.workspace.focus == Pane::Conversation;
     let title = match app.workspace.selected {
         Some(index) => match app.transcript.rows().get(index) {
@@ -310,56 +280,519 @@ fn draw_conversation(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_rail(frame: &mut Frame, app: &App, area: Rect) {
     let focused = app.workspace.focus == Pane::Rail;
-    let inner = pane(frame, app, area, "Sessions".to_owned(), focused);
+    let title = match app.workspace.rail_mode {
+        RailMode::Sessions => "Sessions",
+        RailMode::Files => "Files",
+    }
+    .to_owned();
+    let inner = pane(frame, app, area, title, focused);
     if inner.is_empty() {
         return;
     }
     let width = usize::from(inner.width);
     let mut lines: Vec<Line<'static>> = Vec::new();
-    if app.workspace.rail.is_empty() {
+    if !app.workspace.rail_filter.is_empty() {
         lines.push(Line::from(Span::styled(
-            "no sessions saved yet",
+            clip(&format!("filter: {}", app.workspace.rail_filter), width).0,
             app.palette.muted_style(),
         )));
     }
-    for (index, entry) in app.workspace.rail.iter().enumerate() {
-        let chosen = index == app.workspace.rail_selected;
-        // A focused pane uses the accent; an unfocused one keeps a quieter
-        // marker, so two panes can hold a selection without looking alike.
-        let (marker, style) = if chosen && focused {
+    let marker_style = |chosen: bool| {
+        if chosen && focused {
             ("> ", app.palette.accent_style())
         } else if chosen {
             let marker = if app.glyphs.is_ascii() { "o " } else { "· " };
             (marker, app.palette.body_style())
         } else {
             ("  ", app.palette.muted_style())
-        };
-        lines.push(Line::from(vec![
-            Span::styled(marker.to_owned(), style),
-            Span::styled(clip(&entry.title, width.saturating_sub(2)).0, style),
-        ]));
-        let word = entry.state.word();
-        let detail = match &word {
-            Some(word) => format!("{word} · {}", entry.cwd),
-            None => entry.cwd.clone(),
-        };
-        let detail_style = match entry.state {
-            RailState::Waiting(_) | RailState::Unfinished(_) => app.palette.accent_style(),
-            RailState::Failed => app.palette.error_style(),
-            _ => app.palette.muted_style(),
-        };
-        lines.push(Line::from(Span::styled(
-            format!("  {}", clip(&detail, width.saturating_sub(2)).0),
-            detail_style,
-        )));
+        }
+    };
+    match app.workspace.rail_mode {
+        RailMode::Files => {
+            let rows = app.workspace.rail_rows();
+            if rows.is_empty() {
+                let note = if app.workspace.rail_files.is_empty() {
+                    "no indexed files under this root"
+                } else {
+                    "no files match the filter"
+                };
+                lines.push(Line::from(Span::styled(note, app.palette.muted_style())));
+            }
+            for row in rows {
+                match &row {
+                    crate::workspace::RailRow::Dir { path, depth } => {
+                        let chosen = app.workspace.rail_cursor_path.as_deref() == Some(path);
+                        let (marker, style) = marker_style(chosen);
+                        let expanded = app.workspace.rail_expanded_dirs.contains(path);
+                        let glyph = if app.glyphs.is_ascii() {
+                            if expanded { "- " } else { "+ " }
+                        } else if expanded {
+                            "▾ "
+                        } else {
+                            "▸ "
+                        };
+                        let name = path.rsplit('/').next().unwrap_or(path.as_str());
+                        let indent = "  ".repeat(*depth);
+                        lines.push(Line::from(vec![
+                            Span::styled(marker.to_owned(), style),
+                            Span::styled(
+                                clip(&format!("{indent}{glyph}{name}/"), width.saturating_sub(2)).0,
+                                style,
+                            ),
+                        ]));
+                    }
+                    crate::workspace::RailRow::File { path, depth } => {
+                        let chosen = app.workspace.rail_cursor_path.as_deref() == Some(path);
+                        let (marker, style) = marker_style(chosen);
+                        let name = path.rsplit('/').next().unwrap_or(path.as_str());
+                        let indent = "  ".repeat(*depth);
+                        lines.push(Line::from(vec![
+                            Span::styled(marker.to_owned(), style),
+                            Span::styled(
+                                clip(&format!("{indent}{name}"), width.saturating_sub(2)).0,
+                                style,
+                            ),
+                        ]));
+                    }
+                    crate::workspace::RailRow::Header(_)
+                    | crate::workspace::RailRow::Session(_) => {}
+                }
+            }
+        }
+        RailMode::Sessions => {
+            let rows = app.workspace.rail_rows();
+            if rows.is_empty() {
+                let note = if app.workspace.rail.is_empty() {
+                    "no sessions saved yet"
+                } else {
+                    "no sessions match the filter"
+                };
+                lines.push(Line::from(Span::styled(note, app.palette.muted_style())));
+            }
+            for row in rows {
+                match row {
+                    crate::workspace::RailRow::Header(cwd) => {
+                        lines.push(Line::from(Span::styled(
+                            clip(&cwd, width).0,
+                            app.palette.body_style().add_modifier(Modifier::BOLD),
+                        )));
+                    }
+                    crate::workspace::RailRow::Session(index) => {
+                        let entry = &app.workspace.rail[index];
+                        let chosen = index == app.workspace.rail_selected;
+                        let (marker, style) = marker_style(chosen);
+                        lines.push(Line::from(vec![
+                            Span::styled(marker.to_owned(), style),
+                            Span::styled(clip(&entry.title, width.saturating_sub(2)).0, style),
+                        ]));
+                        let word = entry.state.word();
+                        let detail = match &word {
+                            Some(word) => format!("{word} · {}", entry.cwd),
+                            None => entry.cwd.clone(),
+                        };
+                        let detail_style = match entry.state {
+                            RailState::Waiting(_) | RailState::Unfinished(_) => {
+                                app.palette.accent_style()
+                            }
+                            RailState::Failed => app.palette.error_style(),
+                            _ => app.palette.muted_style(),
+                        };
+                        lines.push(Line::from(Span::styled(
+                            format!("  {}", clip(&detail, width.saturating_sub(2)).0),
+                            detail_style,
+                        )));
+                    }
+                    crate::workspace::RailRow::Dir { .. }
+                    | crate::workspace::RailRow::File { .. } => {}
+                }
+            }
+        }
     }
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// Whether the inspector is showing a file, which gets half the body so code
-/// is readable beside the conversation.
-fn showing_file(app: &App) -> bool {
-    app.workspace.inspector == Inspector::File && app.workspace.inspector_open
+/// The bottom activity dock: factual shell, process and lifecycle rows.
+///
+/// It is a bounded tail, never a progress estimate. A missing daemon or an
+/// unread registry is drawn as the empty state the caller supplied.
+fn draw_activity_dock(frame: &mut Frame, app: &mut App, area: Rect) {
+    let tab_labels = [DockTab::Checks, DockTab::Processes, DockTab::Timeline].map(|tab| {
+        if tab == app.workspace.dock_tab {
+            format!("[{}]", tab.label())
+        } else {
+            tab.label().to_owned()
+        }
+    });
+    let tabs = tab_labels.join(" ");
+    let title = format!("Activity{} {tabs}", app.separator());
+    // The tab strip sits on the pane's top border; record the cells each
+    // label owns there so a press selects the tab it lands on.
+    let prefix = format!("Activity{} ", app.separator());
+    let mut tab_x = area
+        .x
+        .saturating_add(1)
+        .saturating_add(u16::try_from(niki_render::display_width(&prefix)).unwrap_or(u16::MAX));
+    for (tab, label) in [DockTab::Checks, DockTab::Processes, DockTab::Timeline]
+        .into_iter()
+        .zip(tab_labels.iter())
+    {
+        let width = u16::try_from(niki_render::display_width(label)).unwrap_or(u16::MAX);
+        let room = area.right().saturating_sub(tab_x);
+        if room > 0 && width > 0 {
+            app.hit
+                .dock_tabs
+                .push((tab, Rect::new(tab_x, area.y, width.min(room), 1)));
+        }
+        tab_x = tab_x
+            .saturating_add(width)
+            .saturating_add(u16::try_from(niki_render::display_width(" ")).unwrap_or(1));
+    }
+    let focused = app.workspace.focus == Pane::Dock;
+    let inner = pane(frame, app, area, title, focused);
+    if inner.is_empty() {
+        return;
+    }
+    let width = usize::from(inner.width);
+    let limit = usize::from(inner.height);
+    let mut lines = Vec::new();
+    match app.workspace.dock_tab {
+        DockTab::Checks => {
+            if app.checks().is_empty() {
+                lines.push(Line::from(Span::styled(
+                    "no shell checks this session",
+                    app.palette.muted_style(),
+                )));
+            }
+            for check in app.checks().iter().rev().take(limit) {
+                let row = format!(
+                    "{}  {}  {}",
+                    check.badge(app.edit_serial()),
+                    clip(&check.command, width.saturating_sub(24)).0,
+                    crate::status::format_elapsed(std::time::Duration::from_millis(
+                        check.duration_ms
+                    )),
+                );
+                let style = if check.stale_at(app.edit_serial())
+                    || !matches!(check.exit, crate::checks::CheckExit::Exited(0))
+                {
+                    app.palette.error_style()
+                } else {
+                    app.palette.body_style()
+                };
+                lines.push(Line::from(Span::styled(clip(&row, width).0, style)));
+            }
+        }
+        DockTab::Processes => {
+            let listed = app.process_list();
+            if listed.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    "no background processes",
+                    app.palette.muted_style(),
+                )));
+            }
+            for info in listed.iter().rev().take(limit) {
+                let state = info.state.label();
+                let elapsed = crate::status::format_elapsed(info.elapsed);
+                let row = format!(
+                    "{} {state} {elapsed}  {}",
+                    info.id,
+                    clip(&info.command, width.saturating_sub(20)).0
+                );
+                let style = if matches!(info.state, niki_tools::ProcessState::Running) {
+                    app.palette.accent_style()
+                } else {
+                    app.palette.body_style()
+                };
+                lines.push(Line::from(Span::styled(clip(&row, width).0, style)));
+            }
+        }
+        DockTab::Timeline => {
+            let recent: Vec<_> = app
+                .transcript
+                .rows()
+                .iter()
+                .filter(|row| {
+                    matches!(
+                        row.kind,
+                        RowKind::ToolCall
+                            | RowKind::ToolResult
+                            | RowKind::Error
+                            | RowKind::Summary
+                            | RowKind::SummaryFailed
+                    )
+                })
+                .rev()
+                .take(limit)
+                .collect();
+            if recent.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    "tool and approval activity appears here",
+                    app.palette.muted_style(),
+                )));
+            }
+            for row in recent {
+                let marker = if app.glyphs.is_ascii() { "-" } else { "•" };
+                let label = row
+                    .title
+                    .as_deref()
+                    .unwrap_or_else(|| crate::workspace::kind_label(row.kind));
+                let text = format!(
+                    "{marker} {label}: {}",
+                    clip(&row.text.replace('\n', " "), width.saturating_sub(8)).0
+                );
+                lines.push(Line::from(Span::styled(
+                    clip(&text, width).0,
+                    app.palette.muted_style(),
+                )));
+            }
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// The inspector's tab strip: fixed views first, then every open document.
+///
+/// A document tab carries a `×` in its last cells; clicking there closes it,
+/// clicking the rest of the label shows it. The active tab is bracketed so
+/// the strip reads the same in ASCII mode.
+fn draw_inspector_tabs(frame: &mut Frame, app: &mut App, area: Rect) {
+    app.hit.inspector_tabs.clear();
+    if area.is_empty() {
+        return;
+    }
+    let active = app.workspace.active_tab_index();
+    // Build every label first so an overflowing strip can window around the
+    // active tab instead of clipping it away at the right edge.
+    let segments: Vec<(usize, String, u16)> = app
+        .workspace
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(index, tab)| {
+            let mut label = tab.label();
+            if tab.is_file() {
+                label.push_str(" ×");
+            }
+            let text = if index == active {
+                format!("[{label}]")
+            } else {
+                label
+            };
+            let width = u16::try_from(niki_render::display_width(&text)).unwrap_or(u16::MAX);
+            (index, text, width)
+        })
+        .collect();
+    let start = (0..=active.min(segments.len().saturating_sub(1)))
+        .find(|candidate| {
+            segments[*candidate..=active]
+                .iter()
+                .map(|(_, _, width)| width)
+                .sum::<u16>()
+                .saturating_add((active - *candidate) as u16)
+                <= area.width
+        })
+        .unwrap_or(active.min(segments.len().saturating_sub(1)));
+    let mut x = area.x;
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for (index, text, full) in segments.into_iter().skip(start) {
+        if x >= area.right() {
+            break;
+        }
+        let room = area.right().saturating_sub(x);
+        let width = full.min(room);
+        if width == 0 {
+            break;
+        }
+        app.hit
+            .inspector_tabs
+            .push((index, Rect::new(x, area.y, width, 1)));
+        let shown = clip(&text, usize::from(width)).0;
+        let style = if index == active {
+            app.palette.accent_style()
+        } else {
+            app.palette.muted_style()
+        };
+        spans.push(Span::styled(shown, style));
+        x = x.saturating_add(width);
+        if x < area.right() {
+            spans.push(Span::styled(" ", app.palette.muted_style()));
+            x = x.saturating_add(1);
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(app.palette.panel_style()),
+        area,
+    );
+}
+
+/// The preview tab: what the last capture saw, and what its screenshot is.
+///
+/// No image protocol is negotiated here, so a screenshot is described by its
+/// size, byte count and freshness; the PNG reaches the draft only through
+/// the existing explicit `/preview attach-image` action.
+fn draw_preview(frame: &mut Frame, app: &App, inner: Rect) {
+    let width = usize::from(inner.width);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    match app.captured_page() {
+        Some(capture) => {
+            lines.push(Line::from(Span::styled(
+                clip(&format!("{} — {}", capture.title, capture.url), width).0,
+                app.palette.accent_style(),
+            )));
+            lines.push(Line::from(Span::styled(
+                clip(
+                    &format!(
+                        "capture {} · viewport {}x{} · {} headings · {} controls · {} console errors",
+                        capture.capture_id,
+                        capture.viewport.width,
+                        capture.viewport.height,
+                        capture.headings.len(),
+                        capture.controls.len(),
+                        capture.console_errors.len()
+                    ),
+                    width,
+                )
+                .0,
+                app.palette.muted_style(),
+            )));
+            if !capture.headings.is_empty() {
+                lines.push(Line::default());
+                lines.push(Line::from(Span::styled(
+                    "Headings",
+                    app.palette.body_style(),
+                )));
+                for heading in &capture.headings {
+                    lines.push(Line::from(Span::styled(
+                        clip(&format!("  {heading}"), width).0,
+                        app.palette.body_style(),
+                    )));
+                }
+            }
+            if !capture.controls.is_empty() {
+                lines.push(Line::default());
+                lines.push(Line::from(Span::styled(
+                    "Controls",
+                    app.palette.body_style(),
+                )));
+                for control in capture.controls.iter().take(40) {
+                    lines.push(Line::from(Span::styled(
+                        clip(
+                            &format!("  {} {:?} ({})", control.role, control.name, control.tag),
+                            width,
+                        )
+                        .0,
+                        app.palette.body_style(),
+                    )));
+                }
+            }
+            if !capture.console_errors.is_empty() {
+                lines.push(Line::default());
+                lines.push(Line::from(Span::styled(
+                    format!("Console errors ({})", capture.console_errors.len()),
+                    app.palette.error_style(),
+                )));
+                for error in &capture.console_errors {
+                    lines.push(Line::from(Span::styled(
+                        clip(&format!("  {error}"), width).0,
+                        app.palette.error_style(),
+                    )));
+                }
+            }
+            lines.push(Line::default());
+            lines.push(Line::from(Span::styled(
+                format!("browser: {}", capture.browser),
+                app.palette.muted_style(),
+            )));
+        }
+        None => {
+            lines.push(Line::from(Span::styled(
+                "No page capture yet.",
+                app.palette.body_style(),
+            )));
+            lines.push(Line::from(Span::styled(
+                "/preview <url> captures a page here; nothing opens until it runs",
+                app.palette.muted_style(),
+            )));
+        }
+    }
+    if let Some(shot) = app.captured_shot() {
+        let stale = app.edit_serial() != app.screenshot_serial();
+        lines.push(Line::default());
+        lines.push(Line::from(Span::styled(
+            clip(
+                &format!(
+                    "screenshot {}x{} · {} bytes · {} · capture {}",
+                    shot.width,
+                    shot.height,
+                    shot.png.len(),
+                    crate::app::describe_preview_area(&shot.area),
+                    shot.capture_id
+                ),
+                width,
+            )
+            .0,
+            if stale {
+                app.palette.error_style()
+            } else {
+                app.palette.body_style()
+            },
+        )));
+        if stale {
+            lines.push(Line::from(Span::styled(
+                "stale: the working tree changed since the shot was taken",
+                app.palette.error_style(),
+            )));
+        }
+        if let Some(previous) = app.previous_captured_shot() {
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "previous shot {}x{} · {} bytes · capture {}",
+                    previous.width,
+                    previous.height,
+                    previous.png.len(),
+                    previous.capture_id
+                ),
+                app.palette.muted_style(),
+            )));
+        }
+        lines.push(Line::from(Span::styled(
+            "/preview compare reads the last two shots; attach stays explicit",
+            app.palette.muted_style(),
+        )));
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(app.palette.canvas())
+            .wrap(Wrap { trim: false }),
+        inner,
+    );
+}
+
+/// The review summary tab: the same bounded render `/review` writes, drawn
+/// live from the collected changes and checks. Read-only by construction.
+fn draw_review(frame: &mut Frame, app: &App, inner: Rect) {
+    let width = usize::from(inner.width);
+    let lines: Vec<Line<'static>> = app
+        .review_text()
+        .lines()
+        .map(|line| {
+            let style = if line.starts_with("# ") || line.starts_with("## ") {
+                app.palette.accent_style()
+            } else if line.contains("stale") {
+                app.palette.error_style()
+            } else {
+                app.palette.body_style()
+            };
+            Line::from(Span::styled(clip(line, width).0, style))
+        })
+        .collect();
+    frame.render_widget(
+        Paragraph::new(lines)
+            .style(app.palette.canvas())
+            .wrap(Wrap { trim: false })
+            .scroll((app.workspace.scroll.min(u16::MAX as usize) as u16, 0)),
+        inner,
+    );
 }
 
 fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -370,7 +803,6 @@ fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
             view.settle(height);
         }
     }
-    let app: &App = app;
     let focused = app.workspace.focus == Pane::Inspector;
     let pinned = app.workspace.pinned;
     let title = if app.workspace.inspector == Inspector::Changes {
@@ -398,6 +830,28 @@ fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
             },
             None => "File".to_owned(),
         }
+    } else if app.workspace.inspector == Inspector::Preview {
+        match app.captured_page() {
+            Some(capture) => format!(
+                "Preview{}{} · {}",
+                app.separator(),
+                capture.title,
+                capture.capture_id
+            ),
+            None => "Preview".to_owned(),
+        }
+    } else if app.workspace.inspector == Inspector::Review {
+        format!(
+            "Review{}{}",
+            app.separator(),
+            app.changes().map_or("no changes collected", |changes| {
+                match changes.scope {
+                    crate::change::Scope::ThisTurn => "changed this turn",
+                    crate::change::Scope::WorkingTree => "working tree",
+                    crate::change::Scope::AllFiles => "all files",
+                }
+            })
+        )
     } else if pinned.is_some() {
         if app.glyphs.is_ascii() {
             "Inspector | pinned".to_owned()
@@ -411,20 +865,43 @@ fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
     if inner.is_empty() {
         return;
     }
+    // One row of the pane is the tab strip; the view below it keeps its own
+    // state per tab, so switching never loses a cursor or a scroll.
+    let content = if inner.height >= 4 && !app.workspace.tabs.is_empty() {
+        let strip = Rect::new(inner.x, inner.y, inner.width, 1);
+        draw_inspector_tabs(frame, app, strip);
+        Rect::new(
+            inner.x,
+            inner.y.saturating_add(1),
+            inner.width,
+            inner.height.saturating_sub(1),
+        )
+    } else {
+        inner
+    };
+    let app: &App = app;
     if app.workspace.inspector == Inspector::Changes {
-        draw_changes(frame, app, inner);
+        draw_changes(frame, app, content);
         return;
     }
     if app.workspace.inspector == Inspector::Checks {
-        draw_checks(frame, app, inner, focused);
+        draw_checks(frame, app, content, focused);
         return;
     }
     if app.workspace.inspector == Inspector::Processes {
-        draw_processes(frame, app, inner, focused);
+        draw_processes(frame, app, content, focused);
         return;
     }
     if app.workspace.inspector == Inspector::File {
-        draw_file(frame, app, inner);
+        draw_file(frame, app, content);
+        return;
+    }
+    if app.workspace.inspector == Inspector::Preview {
+        draw_preview(frame, app, content);
+        return;
+    }
+    if app.workspace.inspector == Inspector::Review {
+        draw_review(frame, app, content);
         return;
     }
     let Some(index) = app.workspace.inspected() else {
@@ -491,6 +968,27 @@ fn draw_file(frame: &mut Frame, app: &App, inner: Rect) {
         };
         lines.push(Line::from(Span::styled(problem.clone(), style)));
     }
+    if view.stale {
+        lines.push(Line::from(Span::styled(
+            "changed on disk; refresh-file reloads it",
+            palette.error_style(),
+        )));
+    }
+    if app.file_search || !view.search.is_empty() {
+        let case = if view.case_sensitive {
+            "case-sensitive"
+        } else {
+            "case-insensitive"
+        };
+        lines.push(Line::from(Span::styled(
+            format!(
+                "search {:?} · {} match(es) · {case}",
+                view.search,
+                view.search_matches.len()
+            ),
+            palette.muted_style(),
+        )));
+    }
     if view.lines.is_empty() {
         lines.push(Line::from(Span::styled(
             "esc goes back to the conversation",
@@ -510,15 +1008,19 @@ fn draw_file(frame: &mut Frame, app: &App, inner: Rect) {
     for (index, text) in view.lines.iter().enumerate().skip(view.scroll).take(room) {
         let number = index + 1;
         let marked = view.line == Some(number);
-        let mark = if marked {
+        let current = view.search_current == Some(index);
+        let is_match = view.search_matches.contains(&index);
+        let mark = if marked || current {
             if app.glyphs.is_ascii() { ">" } else { "›" }
+        } else if is_match {
+            if app.glyphs.is_ascii() { "o" } else { "·" }
         } else {
             " "
         };
         let gutter_text = format!("{mark}{number:>gutter$} ");
         let rest = width.saturating_sub(gutter + 2);
         let body: String = clip_to_width(text, rest);
-        let (gutter_style, body_style) = if marked {
+        let (gutter_style, body_style) = if marked || current {
             (palette.accent_style(), palette.accent_style())
         } else {
             (palette.muted_style(), palette.body_style())
@@ -771,6 +1273,12 @@ fn draw_changes(frame: &mut Frame, app: &App, inner: Rect) {
     }
 
     let width = usize::from(body.width);
+    // In a ninety-cell inspector pane (88 inside its border, the widest the
+    // solver allocates) the hunk pairs its old and new sides; below that the
+    // unified list keeps every added line readable. The cursor, pin and
+    // attach all keep naming the unified hunk either way.
+    let split = width >= 88;
+    let mut split_rendered: Vec<(usize, usize)> = Vec::new();
     let mut lines: Vec<Line<'static>> = Vec::new();
     for line in change::view_lines(changes) {
         match line {
@@ -858,6 +1366,18 @@ fn draw_changes(frame: &mut Frame, app: &App, inner: Rect) {
                 ]));
             }
             ChangeLine::Body { entry, hunk, line } => {
+                if split {
+                    if split_rendered.contains(&(entry, hunk)) {
+                        continue;
+                    }
+                    split_rendered.push((entry, hunk));
+                    lines.extend(split_hunk_rows(
+                        app,
+                        &changes.entries[entry].hunks[hunk],
+                        width,
+                    ));
+                    continue;
+                }
                 let diff_line = &changes.entries[entry].hunks[hunk].hunk.lines[line];
                 let (sign, style) = match diff_line.kind {
                     niki_render::DiffKind::Add => ('+', app.palette.ok_style()),
@@ -892,6 +1412,50 @@ fn draw_changes(frame: &mut Frame, app: &App, inner: Rect) {
             .scroll((top as u16, 0)),
         body,
     );
+}
+
+/// One hunk drawn as aligned old/new columns for a wide pane.
+///
+/// Each side keeps its own line number; a paired removal and addition share
+/// a row, and an unpaired side stays blank, so insertions and deletions line
+/// up with the context around them instead of pushing it apart.
+fn split_hunk_rows(
+    app: &App,
+    change: &crate::change::ChangeHunk,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let separator = if app.glyphs.is_ascii() { "|" } else { "│" };
+    let right_width = width / 2;
+    let left_width = width.saturating_sub(right_width).saturating_sub(1);
+    let cell = |index: Option<usize>, side: bool, cell_width: usize| -> (String, Style) {
+        let Some(index) = index else {
+            return (" ".repeat(cell_width), app.palette.muted_style());
+        };
+        let line = &change.hunk.lines[index];
+        let (sign, style) = match line.kind {
+            niki_render::DiffKind::Add => ('+', app.palette.ok_style()),
+            niki_render::DiffKind::Remove => ('-', app.palette.error_style()),
+            niki_render::DiffKind::Context => (' ', app.palette.muted_style()),
+        };
+        let number = if side { line.new_no } else { line.old_no }
+            .map_or_else(String::new, |number| number.to_string());
+        let raw = format!("{number:>4} {sign}{}", line.text);
+        let (clipped, used) = clip(&raw, cell_width);
+        let padded = format!("{clipped}{}", " ".repeat(cell_width.saturating_sub(used)));
+        (padded, style)
+    };
+    change::split_pairs(&change.hunk)
+        .into_iter()
+        .map(|(old, new)| {
+            let (left, left_style) = cell(old, false, left_width);
+            let (right, right_style) = cell(new, true, right_width);
+            Line::from(vec![
+                Span::styled(left, left_style),
+                Span::styled(separator.to_owned(), app.palette.muted_style()),
+                Span::styled(right, right_style),
+            ])
+        })
+        .collect()
 }
 
 /// A rough cell budget for the owner word and counts after a file path.

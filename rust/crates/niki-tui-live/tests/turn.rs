@@ -18,7 +18,8 @@ use niki_policy::Mode;
 use niki_provider::{ChatRequest, Provider, ProviderError, Role, StopReason, StreamEvent, Usage};
 use niki_tools::{AskAnswer, AskError, ToolContext};
 use niki_tui_live::{
-    App, Command, Modal, QuestionReply, RowKind, SessionInfo, TurnState, WorkerEvent, WorkerHandle,
+    App, Command, Modal, QuestionReply, RowKind, SessionFactory, SessionInfo, SessionSeed,
+    SessionSupervisor, TurnState, WorkerEvent, WorkerHandle,
 };
 
 /// A provider that replays one scripted turn per request.
@@ -1760,4 +1761,289 @@ fn what_compaction_archived_is_still_recallable_after_a_model_switch() {
         last.iter().any(|name| name == "recall"),
         "the rebuilt agent kept the archive: {last:?}"
     );
+}
+
+/// A factory whose sessions run one scripted queue, for supervisor tests.
+struct ScriptedFactory {
+    ctx: ToolContext,
+    turns: Arc<Mutex<VecDeque<Vec<StreamEvent>>>>,
+}
+
+impl SessionFactory for ScriptedFactory {
+    fn create(&self, seed: SessionSeed) -> (App, WorkerHandle) {
+        let turns = Arc::clone(&self.turns);
+        let ctx = self.ctx.clone();
+        let worker = WorkerHandle::spawn("mock:mock-model", move |parts| {
+            Ok(Agent::new(
+                Box::new(Scripted {
+                    turns: Arc::clone(&turns),
+                }),
+                ctx.clone(),
+                AgentConfig {
+                    model: "mock-model".to_owned(),
+                    ..AgentConfig::default()
+                },
+            )
+            .with_policy(parts.mode, AllowList::parse(""))
+            .with_cancel(parts.cancel)
+            .with_approver(parts.approver))
+        });
+        let mut app = App::new(SessionInfo {
+            model: "mock:mock-model".to_owned(),
+            mode: seed.mode,
+            cwd: seed.cwd.clone(),
+        });
+        app.set_processes(worker.processes());
+        (app, worker)
+    }
+}
+
+fn drain_until(
+    supervisor: &mut SessionSupervisor,
+    what: &str,
+    done: impl Fn(&SessionSupervisor) -> bool,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !done(supervisor) {
+        supervisor.drain();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    supervisor.drain();
+}
+
+fn rows_text(app: &App) -> String {
+    app.transcript
+        .rows()
+        .iter()
+        .map(|row| row.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn two_live_sessions_apply_their_output_to_their_own_views() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let main_turns = Arc::new(Mutex::new(VecDeque::from(vec![
+        text_turn("main answer"),
+        text_turn("main second"),
+    ])));
+    let side_turns = Arc::new(Mutex::new(VecDeque::from(vec![text_turn("side answer")])));
+    let main_build = Arc::clone(&main_turns);
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let main_ctx = ctx.clone();
+    let main_worker = WorkerHandle::spawn("mock:mock-model", move |parts| {
+        Ok(Agent::new(
+            Box::new(Scripted {
+                turns: Arc::clone(&main_build),
+            }),
+            main_ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel)
+        .with_approver(parts.approver))
+    });
+    let factory = ScriptedFactory {
+        ctx,
+        turns: Arc::clone(&side_turns),
+    };
+    let mut supervisor = SessionSupervisor::new(
+        app(workspace.path()),
+        main_worker,
+        Some(Arc::new(factory)),
+        2,
+    );
+
+    // Start the main session, then switch away before draining: its answer
+    // must still land in its own view, never in the side view.
+    assert!(supervisor.submit_active("main question".to_owned()));
+    assert!(supervisor.open_side(Vec::new(), Vec::new(), None, "empty context",));
+    assert_eq!(supervisor.session_count(), 2);
+    assert_eq!(supervisor.active_index(), 1);
+    drain_until(&mut supervisor, "main answer", |sup| {
+        sup.app_at(0)
+            .is_some_and(|app| rows_text(app).contains("main answer"))
+            && sup
+                .app_at(0)
+                .is_some_and(|app| app.status.turn == TurnState::Idle)
+    });
+    assert!(
+        !rows_text(supervisor.active_app()).contains("main answer"),
+        "inactive output never interleaves into the active view"
+    );
+
+    assert!(supervisor.submit_active("side question".to_owned()));
+    drain_until(&mut supervisor, "side answer", |sup| {
+        rows_text(sup.active_app()).contains("side answer")
+            && sup.active_app().status.turn == TurnState::Idle
+    });
+    assert!(
+        !rows_text(supervisor.app_at(0).expect("main")).contains("side answer"),
+        "side output stays in the side view"
+    );
+
+    // Switching back resumes the main view with its own draft and history.
+    assert!(supervisor.activate_index(0));
+    assert!(supervisor.submit_active("main again".to_owned()));
+    drain_until(&mut supervisor, "main second", |sup| {
+        rows_text(sup.active_app()).contains("main second")
+            && sup.active_app().status.turn == TurnState::Idle
+    });
+    let side_rows = rows_text(supervisor.app_at(1).expect("side"));
+    assert_eq!(
+        side_rows.matches("side answer").count(),
+        1,
+        "the side view is untouched by the main turn: {side_rows}"
+    );
+}
+
+#[test]
+fn an_approval_waits_in_its_own_session_and_answers_exactly_once() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let main_turns = Arc::new(Mutex::new(VecDeque::from(vec![text_turn("main answer")])));
+    let side_turns = Arc::new(Mutex::new(VecDeque::from(vec![
+        tool_turn(
+            "call-1",
+            "shell",
+            r#"{"command":"echo approved > side.txt"}"#,
+        ),
+        text_turn("side done"),
+    ])));
+    let main_build = Arc::clone(&main_turns);
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let main_ctx = ctx.clone();
+    let main_worker = WorkerHandle::spawn("mock:mock-model", move |parts| {
+        Ok(Agent::new(
+            Box::new(Scripted {
+                turns: Arc::clone(&main_build),
+            }),
+            main_ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel)
+        .with_approver(parts.approver))
+    });
+    let mut supervisor = SessionSupervisor::new(
+        app(workspace.path()),
+        main_worker,
+        Some(Arc::new(ScriptedFactory {
+            ctx,
+            turns: Arc::clone(&side_turns),
+        })),
+        2,
+    );
+
+    assert!(supervisor.open_side(Vec::new(), Vec::new(), None, "empty context"));
+    type_into(supervisor.active_app_mut(), "run it");
+    let command = supervisor
+        .active_app_mut()
+        .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+        .expect("a submit");
+    let _ = supervisor.route_active(command);
+
+    drain_until(&mut supervisor, "side approval", |sup| {
+        sup.app_at(1).is_some_and(|app| app.pending.is_some())
+    });
+
+    // Drawn elsewhere, the approval still belongs to the side session: the
+    // main view has no modal and no pending request to answer by mistake.
+    assert!(supervisor.activate_index(0));
+    assert!(
+        supervisor
+            .app_at(0)
+            .is_some_and(|app| app.pending.is_none() && app.modal.is_none())
+    );
+    assert!(
+        supervisor
+            .app_at(1)
+            .is_some_and(|app| app.pending.is_some())
+    );
+
+    assert!(supervisor.activate_index(1));
+    let answer = supervisor
+        .active_app_mut()
+        .handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE))
+        .expect("an approval answer");
+    let _ = supervisor.route_active(answer);
+
+    drain_until(&mut supervisor, "side completion", |sup| {
+        sup.app_at(1)
+            .is_some_and(|app| app.status.turn == TurnState::Idle)
+    });
+    assert_eq!(
+        std::fs::read_to_string(workspace.path().join("side.txt")).expect("file"),
+        "approved\n"
+    );
+    assert!(rows_text(supervisor.app_at(1).expect("side")).contains("side done"));
+    assert!(
+        !rows_text(supervisor.app_at(0).expect("main")).contains("side done"),
+        "the approval and its result never crossed sessions"
+    );
+}
+
+#[test]
+fn a_write_cap_turn_waits_for_the_other_same_root_writer() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let side_turns = Arc::new(Mutex::new(VecDeque::from(vec![text_turn("side answer")])));
+    let ctx = ToolContext::new(workspace.path()).expect("workspace");
+    let main_ctx = ctx.clone();
+    let (gate_tx, gate_rx) = mpsc::channel();
+    let gate = Arc::new(Mutex::new(gate_rx));
+    let main_worker = WorkerHandle::spawn("mock:mock-model", move |parts| {
+        Ok(Agent::new(
+            Box::new(GatedProvider {
+                gate: Arc::clone(&gate),
+            }),
+            main_ctx.clone(),
+            AgentConfig {
+                model: "mock-model".to_owned(),
+                ..AgentConfig::default()
+            },
+        )
+        .with_policy(parts.mode, AllowList::parse(""))
+        .with_cancel(parts.cancel)
+        .with_approver(parts.approver))
+    });
+    let mut supervisor = SessionSupervisor::new(
+        app(workspace.path()),
+        main_worker,
+        Some(Arc::new(ScriptedFactory {
+            ctx,
+            turns: Arc::clone(&side_turns),
+        })),
+        2,
+    );
+
+    // Main (gated) runs; a side submit through the gate must be held, not
+    // started, while the same-root writer is busy.
+    assert!(supervisor.submit_active("main question".to_owned()));
+    assert!(supervisor.open_side(Vec::new(), Vec::new(), None, "empty context"));
+    assert!(supervisor.submit_active("side question".to_owned()));
+    // Give the side worker a moment: held means its provider is untouched.
+    std::thread::sleep(Duration::from_millis(150));
+    supervisor.drain();
+    assert_eq!(
+        side_turns.lock().expect("lock").len(),
+        1,
+        "the side turn has not consumed its script yet"
+    );
+
+    // Release the gate: main finishes, the held side submit then runs.
+    let _ = gate_tx.send(());
+    drain_until(&mut supervisor, "side answer after gate", |sup| {
+        sup.app_at(1)
+            .is_some_and(|app| rows_text(app).contains("side answer"))
+    });
+    assert!(rows_text(supervisor.app_at(0).expect("main")).contains("half an answer"));
 }

@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 856a0a79aea30635fbc0fbdf7b5a1d5c0fe6e62075ea6eafe1cea84a2e54ca32
+  source-sha256: d3dc633c283beddee34d1494be5e775496472187f532293611b6225078a6ea8e
 -->
 # Niki Agent — the interface
 
@@ -146,6 +146,76 @@ inspector stays on its row while new output arrives, so a review is never
 pulled away by the next event; nothing in the workspace writes to the
 composer except `F9`, and a resize changes only the panes, never the draft.
 
+Pane boundaries drag with the pointer and resize from the keyboard: `F2` or
+`Alt+R` captures the boundary beside the focused pane, the arrows move it
+live, `Tab` chooses another boundary, `Enter` keeps the sizes and `Esc` puts
+the starting ones back. The sizes are preferences — the rail defaults to 26
+cells (18–40), the inspector to 34% of the body (30–90 cells), and a narrow
+terminal clamps what it draws without forgetting the preference, so widening
+restores it. The command palette's `rail` action folds and unfolds the sessions
+rail; clicking a rail row selects it.
+
+The palette's `dock` action opens an activity dock under the body with
+`Checks`, `Processes` and `Activity` tabs: real shell exits with their
+freshness, background processes with their state and elapsed time, and the
+tool and error rows from the transcript. `dock-next` and `dock-previous` walk
+the tabs, `F6` focuses the dock while it is open, its left and right arrows
+choose the tab, and clicking a tab label selects it. `F11` and `F12` still open
+the checks and processes panes in the inspector; the dock reuses the same
+records and cursors, and `Ctrl+X` stops only the selected process either way.
+Below eighteen rows the dock folds away rather than squeeze the conversation.
+
+The inspector opens with a tab strip. `Evidence`, `Changes`, `Checks`,
+`Processes` and `Review` are always there; opening a file adds a document tab
+for it, and a `/preview` capture adds `Preview`. The Review tab draws the
+same summary `/review` writes — collected changes, real check exits, the
+pinned hunk's state and any waiting decision, never conversation text —
+scrollable with the arrows and `PageUp`/`PageDown`, read-only. Tabs switch by click, by `Ctrl+Tab` /
+`Alt+arrows` while the inspector is focused, or by the palette's `tab-next`
+and `tab-previous`; a document tab closes by its `×`, by `Ctrl+W`, or by
+`tab-close`, and `tab-reopen` brings the last closed document back with its
+scroll and search. At most twenty-four tabs are kept, the four fixed views
+included; opening more evicts the oldest document. Switching tabs never
+disturbs another tab's cursor, scroll or search, and a stream arriving
+elsewhere never pulls the showing tab away.
+
+A document tab is read once when it opens, inside the workspace boundary,
+capped at 2 MiB. The screen stat-checks the showing document about once a
+second (a metadata poll, never a re-read): an external edit, a deletion or a
+symlink swap earns the stale line without touching the text under the reader,
+and `refresh-file` reloads it through the same boundary check, keeping the
+scroll, the named line and the search. `file-search` searches inside the
+document: typing edits the query, the arrows and `Enter` walk matches, and
+`Shift+Tab` toggles case; the current match carries the line marker and the
+rest a quieter one. A document whose bytes moved since its read says so until
+it is refreshed.
+
+The `Preview` tab shows the last capture's title, route, headings, controls
+and console errors, and a screenshot's size, byte count and freshness. No
+image protocol is negotiated: the PNG reaches the draft only through the
+explicit `/preview attach-image`, and the outline only through
+`/preview attach` or `F9` on the tab.
+
+In a ninety-cell inspector the change view pairs each removal with the
+addition that replaces it across one divider; narrower, it stays unified. The
+hunk cursor, pin fingerprint and attach text name the same hunk in both
+forms. The rail switches to `Files` with `rail-files`: a collapsible directory tree
+over the workspace index (ignore rules applied, symlinks not followed, capped
+at five hundred files), directories expanding on `Enter` or click and files
+opening the same way. Sessions group under a heading per project root.
+`rail-filter` narrows whichever list the rail shows by id, title, path or
+root — a flat match list in Files — and the cursor only ever walks visible
+rows.
+
+Layout starting points live in `[ui.workspace]` in `config.toml`: `mode`,
+`left_width`, `right_width_percent`, `bottom_height`,
+`max_conversation_width`, `restore_layout`, `watch_documents`,
+`max_live_sessions` and `image_protocol`. Values outside the solver's ranges
+fail startup naming the field. `mode = "workspace"` opens the workspace at
+launch instead of the classic screen, and `restore_layout = false` keeps
+these sizes over a saved session view's; otherwise the saved view wins, as it
+always has.
+
 `Enter` with an empty composer while the inspector is focused opens a short
 action sheet for what is under the cursor: attach the row, hunk or check, pin
 it, maximize the pane, switch to another inspector, or go `Back`. The rows
@@ -163,8 +233,10 @@ session. `Ctrl+X` folds an attention marker while leaving the request pending;
 the row then reads `attention hidden` until a different request arrives.
 
 A restart reopens the same view. Leaving a session saves its selection, pin,
-scroll, inspected pane and whether the workspace layout was open beside it, so
-`/resume` puts those back without a replay. The resume adds one factual line per stored fact: `left after turn N ·
+scroll, inspected pane and tabs, focused pane, rail fold and mode, pane sizes,
+dock state and whether the workspace layout was open beside it, so `/resume`
+puts those back without a replay; document tabs are re-read from disk through
+the boundary check, never restored from stored lines. The resume adds one factual line per stored fact: `left after turn N ·
 finished|cancelled|failed` from the journal, `last check: <command> · <exit
 word>` when a check was recorded, and `the tree changed since you left` /
 `the tree is unchanged since you left` when the workspace is a Git repository.
@@ -174,6 +246,21 @@ revision and the re-collected one differ; it never shows a fresh badge until a
 new result exists. A pending approval cannot survive a restart because the turn
 that asked is gone, so the resume reports nothing to answer rather than
 offering one.
+
+Several sessions can be live at once. `/side` opens an independent session —
+its own view, draft, history and worker — seeded empty, from the selected
+evidence, or as a snapshot of this conversation, and the parent turn keeps
+running while you work in it. `/resume` and the rail then switch views rather
+than reloading: inactive output keeps applying to its own view, an approval
+or question waits in the view that asked (the active view names it once), and
+answering happens only in that view, exactly once. At most
+`max_live_sessions` sessions run at once (two by default, four at most).
+Two write-capable sessions rooted at the same directory never run turns at
+the same time: the second submit waits, visibly, until the first finishes;
+a read-only session (`--read-only`) is exempt because its tools cannot write.
+Quitting stops and saves every live view. A session under another root is
+still opened with `niki --root <path>`, never by silently changing roots
+under a live worker.
 
 The pinned hunk is the return point: `restore_workspace` matches its
 fingerprint against the freshly collected bytes, so a hunk that moved shows

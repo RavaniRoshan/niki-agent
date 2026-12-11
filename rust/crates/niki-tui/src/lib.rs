@@ -46,6 +46,34 @@ pub enum Action {
     AttachImage,
     /// Open or close the workspace layout (`f5`).
     Workspace,
+    /// Show or fold the sessions rail.
+    ToggleRail,
+    /// Switch the rail between sessions and indexed files.
+    ToggleRailFiles,
+    /// Filter the rail by typing.
+    RailFilter,
+    /// Show or fold the bottom activity dock.
+    ToggleDock,
+    /// Select the next activity-dock tab.
+    DockNext,
+    /// Select the previous activity-dock tab.
+    DockPrevious,
+    /// Resize a pane boundary with the keyboard (`f2` / `alt+r`).
+    Resize,
+    /// Show the next inspector tab.
+    InspectorNext,
+    /// Show the previous inspector tab.
+    InspectorPrevious,
+    /// Close the showing inspector document tab.
+    CloseInspectorTab,
+    /// Reopen the most recently closed inspector document.
+    ReopenInspectorTab,
+    /// Reload the showing document from disk.
+    RefreshFile,
+    /// Search inside the showing document.
+    FileSearch,
+    /// Show the review summary tab.
+    Review,
     /// Move focus to the next workspace pane (`f6`).
     FocusNext,
     /// Open the inspector on the selected transcript row (`f7`).
@@ -89,6 +117,20 @@ impl Action {
             Self::ToggleAutoApprove => "mode",
             Self::AttachImage => "image",
             Self::Workspace => "workspace",
+            Self::ToggleRail => "rail",
+            Self::ToggleRailFiles => "rail-files",
+            Self::RailFilter => "rail-filter",
+            Self::ToggleDock => "dock",
+            Self::DockNext => "dock-next",
+            Self::DockPrevious => "dock-previous",
+            Self::Resize => "resize",
+            Self::InspectorNext => "tab-next",
+            Self::InspectorPrevious => "tab-previous",
+            Self::CloseInspectorTab => "tab-close",
+            Self::ReopenInspectorTab => "tab-reopen",
+            Self::RefreshFile => "refresh-file",
+            Self::FileSearch => "file-search",
+            Self::Review => "review",
             Self::FocusNext => "focus",
             Self::Inspect => "inspect",
             Self::Pin => "pin",
@@ -124,6 +166,20 @@ impl Action {
             "mode" => Self::ToggleAutoApprove,
             "image" => Self::AttachImage,
             "workspace" => Self::Workspace,
+            "rail" => Self::ToggleRail,
+            "rail-files" => Self::ToggleRailFiles,
+            "rail-filter" => Self::RailFilter,
+            "dock" => Self::ToggleDock,
+            "dock-next" => Self::DockNext,
+            "dock-previous" => Self::DockPrevious,
+            "resize" => Self::Resize,
+            "tab-next" => Self::InspectorNext,
+            "tab-previous" => Self::InspectorPrevious,
+            "tab-close" => Self::CloseInspectorTab,
+            "tab-reopen" => Self::ReopenInspectorTab,
+            "refresh-file" => Self::RefreshFile,
+            "file-search" => Self::FileSearch,
+            "review" => Self::Review,
             "focus" => Self::FocusNext,
             "inspect" => Self::Inspect,
             "pin" => Self::Pin,
@@ -237,6 +293,7 @@ const LIVE_KEYS: &[(&str, Action)] = &[
     ("ctrl+v", Action::AttachImage),
     ("ctrl+p", Action::CommandPalette),
     ("f1", Action::Help),
+    ("f2", Action::Resize),
     ("shift+tab", Action::ToggleAutoApprove),
     ("escape", Action::Back),
     ("f3", Action::Scope),
@@ -263,6 +320,7 @@ const LIVE_KEYS: &[(&str, Action)] = &[
     ("alt+m", Action::Maximize),
     ("alt+t", Action::Checks),
     ("alt+j", Action::Processes),
+    ("alt+r", Action::Resize),
 ];
 
 /// The live app's key table, replaceable per chord from `[keys]`.
@@ -532,6 +590,20 @@ impl AppState {
             Action::ScrollEnd => {}
             Action::ApprovalYes | Action::ApprovalNo | Action::AttachImage => {}
             Action::Workspace
+            | Action::ToggleRail
+            | Action::ToggleRailFiles
+            | Action::RailFilter
+            | Action::ToggleDock
+            | Action::DockNext
+            | Action::DockPrevious
+            | Action::Resize
+            | Action::InspectorNext
+            | Action::InspectorPrevious
+            | Action::CloseInspectorTab
+            | Action::ReopenInspectorTab
+            | Action::RefreshFile
+            | Action::FileSearch
+            | Action::Review
             | Action::FocusNext
             | Action::Inspect
             | Action::Pin
@@ -723,6 +795,7 @@ mod tests {
             ("ctrl+e", Action::ToggleToolOutput),
             ("ctrl+g", Action::OpenEditor),
             ("f1", Action::Help),
+            ("f2", Action::Resize),
             ("shift+tab", Action::ToggleAutoApprove),
             ("escape", Action::Back),
             ("f3", Action::Scope),
@@ -750,10 +823,11 @@ mod tests {
             ("alt+m", Action::Maximize),
             ("alt+t", Action::Checks),
             ("alt+j", Action::Processes),
+            ("alt+r", Action::Resize),
         ] {
             assert_eq!(keys(&map, label), Some(action), "{label}");
         }
-        assert_eq!(map.bindings().len(), 34);
+        assert_eq!(map.bindings().len(), 36);
         assert_eq!(
             map.binding_for(Action::Workspace)
                 .map(|binding| binding.key),
@@ -763,9 +837,9 @@ mod tests {
 
     #[test]
     fn an_override_adds_a_chord_to_the_action() {
-        let overrides = BTreeMap::from([("f2".to_owned(), "sessions".to_owned())]);
+        let overrides = BTreeMap::from([("ctrl+q".to_owned(), "sessions".to_owned())]);
         let map = Keymap::with_overrides(&overrides).expect("valid override");
-        assert_eq!(keys(&map, "f2"), Some(Action::SessionBrowser));
+        assert_eq!(keys(&map, "ctrl+q"), Some(Action::SessionBrowser));
         assert_eq!(
             keys(&map, "ctrl+r"),
             Some(Action::SessionBrowser),
@@ -820,6 +894,20 @@ mod tests {
             Action::ToggleAutoApprove,
             Action::AttachImage,
             Action::Workspace,
+            Action::ToggleRail,
+            Action::ToggleRailFiles,
+            Action::RailFilter,
+            Action::ToggleDock,
+            Action::DockNext,
+            Action::DockPrevious,
+            Action::Resize,
+            Action::InspectorNext,
+            Action::InspectorPrevious,
+            Action::CloseInspectorTab,
+            Action::ReopenInspectorTab,
+            Action::RefreshFile,
+            Action::FileSearch,
+            Action::Review,
             Action::FocusNext,
             Action::Inspect,
             Action::Pin,

@@ -36,6 +36,20 @@ pub fn describe(action: Action) -> &'static str {
         Action::CopyAnswer => "Copy the newest answer",
         Action::AttachImage => "Attach the image on the clipboard",
         Action::Workspace => "Open or close the workspace layout",
+        Action::ToggleRail => "Show or fold the sessions rail",
+        Action::ToggleRailFiles => "Switch the rail between sessions and files",
+        Action::RailFilter => "Filter the rail by typing",
+        Action::ToggleDock => "Show or fold the activity dock",
+        Action::DockNext => "Select the next activity-dock tab",
+        Action::DockPrevious => "Select the previous activity-dock tab",
+        Action::Resize => "Resize a pane boundary with the keyboard",
+        Action::InspectorNext => "Show the next inspector tab",
+        Action::InspectorPrevious => "Show the previous inspector tab",
+        Action::CloseInspectorTab => "Close the showing inspector document",
+        Action::ReopenInspectorTab => "Reopen the last closed inspector document",
+        Action::RefreshFile => "Reload the showing document from disk",
+        Action::FileSearch => "Search inside the showing document",
+        Action::Review => "Show the review summary: changes, checks and the pinned hunk",
         Action::FocusNext => "Move focus to the next workspace pane",
         Action::Inspect => "Open the inspector on the selected row",
         Action::Pin => "Pin the inspected row while output arrives",
@@ -202,15 +216,17 @@ mod tests {
 
     #[test]
     fn every_help_row_resolves_to_the_action_it_describes() {
-        let map =
-            Keymap::with_overrides(&BTreeMap::from([("f2".to_owned(), "sessions".to_owned())]))
-                .expect("override");
+        let map = Keymap::with_overrides(&BTreeMap::from([(
+            "ctrl+q".to_owned(),
+            "sessions".to_owned(),
+        )]))
+        .expect("override");
         let overlay = HelpOverlay::with_bindings(map.bindings());
         assert!(
             overlay
                 .rows()
                 .iter()
-                .any(|(chord, text)| chord == "ctrl+r, f2" && text.contains("session")),
+                .any(|(chord, text)| chord == "ctrl+r, ctrl+q" && text.contains("session")),
             "{:?}",
             overlay.rows()
         );

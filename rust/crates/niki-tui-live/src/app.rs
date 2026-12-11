@@ -53,7 +53,8 @@ use crate::transcript::{Row, RowKind, Transcript};
 use crate::transcript_overlay::TranscriptOverlay;
 use crate::usage::CommandUsage;
 use crate::workspace::{
-    AnchorState, Band, Inspector, Pane, RailEntry, RailState, WorkspaceState, attachment_reference,
+    AnchorState, Band, DockTab, Inspector, Pane, RailEntry, RailMode, RailState, SplitterKind,
+    WorkspaceState, attachment_reference,
 };
 
 mod commands;
@@ -104,6 +105,23 @@ struct WorkspaceSnapshot {
     hunk: usize,
     change_scroll: usize,
     transcript_scroll: usize,
+    /// The pane the person left focused; defaults to the conversation in a
+    /// view saved before focus was recorded.
+    focus: Pane,
+    rail_collapsed: bool,
+    rail_width: u16,
+    inspector_percent: u16,
+    dock_height: u16,
+    dock_open: bool,
+    dock_tab: DockTab,
+    inspector_open: bool,
+    maximized: bool,
+    max_conversation_width: Option<u16>,
+    /// Tab descriptors (`file:<path>` names a document; its lines are read
+    /// again on restore, never stored), empty in a view saved before tabs.
+    inspector_tabs: Vec<String>,
+    active_inspector_tab: usize,
+    rail_mode: RailMode,
 }
 
 /// The display state a session reopens with, and the facts resume reports.
@@ -132,6 +150,8 @@ impl SavedView {
             "changes" => Inspector::Changes,
             "checks" => Inspector::Checks,
             "processes" => Inspector::Processes,
+            "preview" => Inspector::Preview,
+            "review" => Inspector::Review,
             _ => return None,
         };
         let scope = match value.get("scope")?.as_str()? {
@@ -166,6 +186,74 @@ impl SavedView {
             .get("expanded")
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned);
+        // Layout fields are additive: a view saved before they existed opens
+        // with the defaults a fresh workspace uses, and the stored `v` stays
+        // 1 so an older binary can still read the fields it knows.
+        let saved_u16 = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|number| u16::try_from(number).ok())
+        };
+        let focus = value
+            .get("focus")
+            .and_then(serde_json::Value::as_str)
+            .and_then(Pane::from_name)
+            .unwrap_or(Pane::Conversation);
+        let dock_tab = value
+            .get("dock_tab")
+            .and_then(serde_json::Value::as_str)
+            .and_then(DockTab::from_name)
+            .unwrap_or(DockTab::Checks);
+        let inspector_open = value
+            .get("inspector_open")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(matches!(
+                inspector,
+                Inspector::Changes
+                    | Inspector::Checks
+                    | Inspector::Processes
+                    | Inspector::Preview
+                    | Inspector::Review
+            ));
+        let max_conversation_width = match value.get("max_conversation_width") {
+            Some(serde_json::Value::Null) | None => None,
+            Some(number) => number
+                .as_u64()
+                .and_then(|number| u16::try_from(number).ok())
+                .filter(|width| *width > 0),
+        };
+        let inspector_tabs: Vec<String> = value
+            .get("inspector_tabs")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let inspector_tabs = if inspector_tabs.is_empty() {
+            crate::workspace::InspectorTab::fixed()
+                .into_iter()
+                .map(|tab| tab.descriptor())
+                .collect()
+        } else {
+            inspector_tabs
+        };
+        let active_inspector_tab = value
+            .get("active_inspector_tab")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|index| usize::try_from(index).ok())
+            .unwrap_or(match inspector {
+                Inspector::Row | Inspector::File => 0,
+                Inspector::Changes => 1,
+                Inspector::Checks => 2,
+                Inspector::Processes => 3,
+                Inspector::Review => 4,
+                Inspector::Preview => 0,
+            });
         let check = match value.get("check") {
             Some(serde_json::Value::Null) | None => None,
             Some(check) => Some((
@@ -187,6 +275,32 @@ impl SavedView {
                 change_scroll: usize::try_from(value.get("change_scroll")?.as_u64()?).ok()?,
                 transcript_scroll: usize::try_from(value.get("transcript_scroll")?.as_u64()?)
                     .ok()?,
+                focus,
+                rail_collapsed: value
+                    .get("rail_collapsed")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+                rail_mode: value
+                    .get("rail_mode")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(RailMode::from_name)
+                    .unwrap_or_default(),
+                rail_width: saved_u16("rail_width").unwrap_or(26),
+                inspector_percent: saved_u16("inspector_percent").unwrap_or(34),
+                dock_height: saved_u16("dock_height").unwrap_or(8),
+                dock_open: value
+                    .get("dock_open")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+                dock_tab,
+                inspector_open,
+                maximized: value
+                    .get("maximized")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+                max_conversation_width,
+                inspector_tabs,
+                active_inspector_tab,
             },
             check,
             revision: value
@@ -219,8 +333,11 @@ impl SavedView {
                 Inspector::Changes => "changes",
                 Inspector::Checks => "checks",
                 Inspector::Processes => "processes",
-                // A file view is read from disk when it opens; a resume starts
-                // from the row view rather than a file that may have changed.
+                Inspector::Preview => "preview",
+                Inspector::Review => "review",
+                // A file view is read from disk when it opens; the tab's
+                // descriptor above names the path, and a resume re-reads it
+                // rather than trusting stored lines.
                 Inspector::File => "row",
             },
             "scope": match snapshot.scope {
@@ -233,6 +350,19 @@ impl SavedView {
             "hunk": snapshot.hunk,
             "change_scroll": snapshot.change_scroll,
             "transcript_scroll": snapshot.transcript_scroll,
+            "focus": snapshot.focus.name(),
+            "rail_collapsed": snapshot.rail_collapsed,
+            "rail_width": snapshot.rail_width,
+            "inspector_percent": snapshot.inspector_percent,
+            "dock_height": snapshot.dock_height,
+            "dock_open": snapshot.dock_open,
+            "dock_tab": snapshot.dock_tab.name(),
+            "inspector_open": snapshot.inspector_open,
+            "maximized": snapshot.maximized,
+            "max_conversation_width": snapshot.max_conversation_width,
+            "inspector_tabs": snapshot.inspector_tabs,
+            "active_inspector_tab": snapshot.active_inspector_tab,
+            "rail_mode": snapshot.rail_mode.name(),
             "check": self.check.as_ref().map(|(command, word)| serde_json::json!({
                 "command": command,
                 "word": word,
@@ -327,6 +457,20 @@ pub enum Command {
     ClearApprovals,
     /// Replace the conversation the next prompt continues.
     LoadHistory(Vec<Message>),
+    /// Switch the supervisor's active view to this saved session.
+    SwitchSession(String),
+    /// Open a side session: an independent view and worker, seeded with the
+    /// given history (empty, selected evidence, or a snapshot of this one).
+    OpenSide {
+        /// The conversation the side session's worker continues.
+        history: Vec<Message>,
+        /// Stored rows to replay into its transcript, for a snapshot.
+        stored: Vec<niki_session::Message>,
+        /// Evidence text to show as the first side-session row, when shared.
+        evidence: Option<String>,
+        /// What the side session's notice line calls its context.
+        label: String,
+    },
     /// The person chose a model spec.
     SelectModel(String),
     /// Compact the agent's history through its provider.
@@ -584,6 +728,19 @@ pub struct App {
     pub(crate) workspace: WorkspaceState,
     /// What each session had selected and pinned when the person left it.
     workspace_memory: BTreeMap<String, WorkspaceSnapshot>,
+    /// A splitter the pointer or F2 is resizing, with the sizes it started
+    /// from so Esc can put them back. Transient UI state: never saved.
+    resize_capture: Option<ResizeCapture>,
+    /// Whether printable keys are editing the showing document's search.
+    pub(crate) file_search: bool,
+    /// Whether printable keys are editing the rail filter.
+    rail_filtering: bool,
+    /// When the showing document was last stat-checked for staleness.
+    file_check_at: Option<Instant>,
+    /// Whether the run loop's supervisor owns this view among several live
+    /// sessions. Supervised, `/resume` switches views instead of reloading
+    /// this worker's history, and it works while a turn runs elsewhere.
+    supervised: bool,
     /// Whether a failed view save has already been reported this session.
     view_warned: bool,
     /// Attention markers the person folded, by `<session>:<marker>`.
@@ -607,6 +764,19 @@ struct Evidence {
     /// The edit serial when it was attached, so the receipt can say how old
     /// the evidence is.
     revision: u64,
+}
+
+/// A splitter resize in flight, by pointer or by keyboard.
+///
+/// The starting sizes are the preferences themselves, not the clamped sizes
+/// the last frame drew, so cancelling restores exactly what the person had
+/// before the drag began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ResizeCapture {
+    kind: SplitterKind,
+    rail_width: u16,
+    inspector_percent: u16,
+    dock_height: u16,
 }
 
 /// One image attached to the draft, under the number its chip shows.
@@ -700,6 +870,11 @@ impl App {
             viewport: (80, 24),
             workspace: WorkspaceState::default(),
             workspace_memory: BTreeMap::new(),
+            resize_capture: None,
+            file_search: false,
+            rail_filtering: false,
+            file_check_at: None,
+            supervised: false,
             view_warned: false,
             dismissed_attention: BTreeSet::new(),
             preview_capture: None,
@@ -736,13 +911,21 @@ impl App {
     /// reads and writes.
     pub fn set_config(&mut self, config: Config, path: PathBuf) {
         self.models = ModelPicker::from_config(&config);
+        let workspace = config.workspace.clone();
         self.config = Some(config);
         self.config_path = Some(path);
+        self.apply_ui_workspace(&workspace);
     }
 
     /// Record the MCP servers the host tried, which `/mcp` prints.
     pub fn set_mcp(&mut self, servers: Vec<McpServerInfo>) {
         self.mcp = servers;
+    }
+
+    /// The MCP servers recorded for `/mcp`, shared with a supervised spawn.
+    #[must_use]
+    pub fn mcp_servers(&self) -> &[McpServerInfo] {
+        &self.mcp
     }
 
     /// Offer the skills discovery found, which `/skills` prints.
@@ -997,8 +1180,52 @@ impl App {
     /// A session row is created immediately, so quitting before the first turn
     /// still leaves a session `/resume` can show.
     pub fn attach_sessions(&mut self, store: SessionStore) {
+        self.attach_sessions_for(store, None);
+    }
+
+    /// Attach a store already holding `session`, for a supervised view the
+    /// supervisor opens on a saved session instead of a fresh row.
+    pub fn attach_sessions_for(&mut self, store: SessionStore, session: Option<&str>) {
         self.sessions = Some(store);
-        self.new_session();
+        match session {
+            Some(id) => {
+                self.session = Some(SessionId::from_text(id));
+                self.saved_turn = true;
+            }
+            None => self.new_session(),
+        }
+    }
+
+    /// Mark this view as one of the supervisor's live sessions.
+    pub fn set_supervised(&mut self, supervised: bool) {
+        self.supervised = supervised;
+    }
+
+    /// Whether the supervisor owns this view among several live sessions.
+    #[must_use]
+    pub fn is_supervised(&self) -> bool {
+        self.supervised
+    }
+
+    /// Replay stored rows into a fresh side view's transcript.
+    ///
+    /// The worker's history is seeded separately by the supervisor; these
+    /// rows are only what the person reads, and are never re-persisted as a
+    /// new turn.
+    pub fn seed_history(&mut self, stored: &[niki_session::Message]) {
+        self.transcript.clear();
+        for message in stored {
+            self.replay(&message.role, &message.content, &message.images);
+        }
+        self.saved_turn = !stored.is_empty();
+        self.scroll.reset();
+    }
+
+    /// Show shared evidence as a side view's first row.
+    pub fn seed_evidence(&mut self, evidence: &str, label: &str) {
+        self.transcript.push_user(evidence.to_owned());
+        self.transcript
+            .push_notice(format!("side session: {label}"));
     }
 
     /// The conversation as plain text for the terminal's own scrollback, once
@@ -1410,6 +1637,24 @@ impl App {
     #[must_use]
     pub fn hints(&self, width: usize) -> String {
         let mut items: Vec<(String, &'static str)> = Vec::with_capacity(6);
+        // A resize in flight owns the keys, so its hints come before anything
+        // else and survive the narrowest footer.
+        if let Some(capture) = self.resize_capture {
+            items.push((capture.kind.label().to_owned(), "resize"));
+            items.push(("arrows".to_owned(), "move"));
+            items.push(("enter".to_owned(), "keep"));
+            items.push(("esc".to_owned(), "cancel"));
+        }
+        if self.file_search {
+            items.push(("type".to_owned(), "file search"));
+            items.push(("enter".to_owned(), "next match"));
+            items.push(("esc".to_owned(), "done"));
+        }
+        if self.rail_filtering {
+            items.push(("type".to_owned(), "rail filter"));
+            items.push(("enter".to_owned(), "done"));
+            items.push(("esc".to_owned(), "done"));
+        }
         // What is waiting behind the running turn is the most useful thing the
         // footer can name, so it comes first and survives a narrow width.
         if !self.queued.is_empty() {
@@ -1432,6 +1677,9 @@ impl App {
                 && self.composer.is_empty()
             {
                 items.push(("enter".to_owned(), "actions"));
+            }
+            if self.workspace.focus == Pane::Dock && self.workspace.dock_open {
+                items.push(("arrows".to_owned(), "activity tab"));
             }
         }
         if let Some(chord) = chord(Action::Transcript) {
@@ -1625,6 +1873,54 @@ impl App {
             }
             return None;
         }
+        // A splitter resize owns the keys until Enter keeps it or Esc puts the
+        // starting sizes back. Ctrl+C and Ctrl+D above still work, and a modal
+        // above still takes its keys first.
+        if self.resize_capture.is_some() {
+            self.resize_capture_key(key);
+            return None;
+        }
+        // While a document search is being typed, printable keys belong to
+        // the query, not the draft.
+        if self.file_search {
+            self.file_search_key(key);
+            return None;
+        }
+        if self.rail_filtering {
+            self.rail_filter_key(key);
+            return None;
+        }
+        // The focused inspector's tab keys switch tabs without ever touching
+        // the draft: Ctrl+Tab/Ctrl+W and Alt+arrows are the widget's chords.
+        if self.workspace.open && self.workspace.focus == Pane::Inspector {
+            if key.modifiers.contains(KeyModifiers::ALT)
+                && matches!(key.code, KeyCode::Left | KeyCode::Right)
+            {
+                self.cycle_inspector_tab(key.code == KeyCode::Right);
+                return None;
+            }
+            if control && key.code == KeyCode::Tab {
+                self.cycle_inspector_tab(true);
+                return None;
+            }
+            if control && key.code == KeyCode::BackTab {
+                self.cycle_inspector_tab(false);
+                return None;
+            }
+            if control && key.code == KeyCode::Char('w') {
+                self.close_active_inspector_tab();
+                return None;
+            }
+        }
+        // The focused dock's left and right arrows choose its tab; they are
+        // the focused widget's keys, not the composer's cursor.
+        if self.workspace.open
+            && self.workspace.focus == Pane::Dock
+            && matches!(key.code, KeyCode::Left | KeyCode::Right)
+        {
+            self.cycle_activity_dock(key.code == KeyCode::Right);
+            return None;
+        }
         // While the workspace is open and the composer is empty, the arrows
         // move the pane cursor rather than the prompt history: a person
         // reviewing rows must not overwrite a draft or recall an old prompt.
@@ -1684,12 +1980,16 @@ impl App {
                 }
                 KeyCode::PageUp => {
                     let step = -(self.page.saturating_sub(1).max(1) as isize);
-                    if self.workspace.focus == Pane::Inspector
-                        && self.workspace.inspector == Inspector::Checks
+                    if (self.workspace.focus == Pane::Inspector
+                        && self.workspace.inspector == Inspector::Checks)
+                        || (self.workspace.focus == Pane::Dock
+                            && self.workspace.dock_tab == DockTab::Checks)
                     {
                         self.scroll_checks(step);
-                    } else if self.workspace.focus == Pane::Inspector
-                        && self.workspace.inspector == Inspector::Processes
+                    } else if (self.workspace.focus == Pane::Inspector
+                        && self.workspace.inspector == Inspector::Processes)
+                        || (self.workspace.focus == Pane::Dock
+                            && self.workspace.dock_tab == DockTab::Processes)
                     {
                         self.scroll_processes(step);
                     } else if self.workspace.focus == Pane::Inspector
@@ -1700,6 +2000,10 @@ impl App {
                         && self.workspace.inspector == Inspector::File
                     {
                         self.scroll_file(step);
+                    } else if self.workspace.focus == Pane::Inspector
+                        && self.workspace.inspector == Inspector::Review
+                    {
+                        self.scroll_review(step);
                     } else {
                         self.scroll.up(self.page.saturating_sub(1).max(1));
                     }
@@ -1707,12 +2011,16 @@ impl App {
                 }
                 KeyCode::PageDown => {
                     let step = self.page.saturating_sub(1).max(1) as isize;
-                    if self.workspace.focus == Pane::Inspector
-                        && self.workspace.inspector == Inspector::Checks
+                    if (self.workspace.focus == Pane::Inspector
+                        && self.workspace.inspector == Inspector::Checks)
+                        || (self.workspace.focus == Pane::Dock
+                            && self.workspace.dock_tab == DockTab::Checks)
                     {
                         self.scroll_checks(step);
-                    } else if self.workspace.focus == Pane::Inspector
-                        && self.workspace.inspector == Inspector::Processes
+                    } else if (self.workspace.focus == Pane::Inspector
+                        && self.workspace.inspector == Inspector::Processes)
+                        || (self.workspace.focus == Pane::Dock
+                            && self.workspace.dock_tab == DockTab::Processes)
                     {
                         self.scroll_processes(step);
                     } else if self.workspace.focus == Pane::Inspector
@@ -1723,6 +2031,10 @@ impl App {
                         && self.workspace.inspector == Inspector::File
                     {
                         self.scroll_file(step);
+                    } else if self.workspace.focus == Pane::Inspector
+                        && self.workspace.inspector == Inspector::Review
+                    {
+                        self.scroll_review(step);
                     } else {
                         self.scroll.down(self.page.saturating_sub(1).max(1));
                     }
@@ -1817,6 +2129,62 @@ impl App {
                 self.toggle_workspace();
                 None
             }
+            Action::ToggleRail => {
+                self.toggle_rail();
+                None
+            }
+            Action::ToggleRailFiles => {
+                self.toggle_rail_files();
+                None
+            }
+            Action::RailFilter => {
+                self.begin_rail_filter();
+                None
+            }
+            Action::ToggleDock => {
+                self.toggle_activity_dock();
+                None
+            }
+            Action::DockNext => {
+                self.cycle_activity_dock(true);
+                None
+            }
+            Action::DockPrevious => {
+                self.cycle_activity_dock(false);
+                None
+            }
+            Action::Resize => {
+                self.begin_keyboard_resize();
+                None
+            }
+            Action::InspectorNext => {
+                self.cycle_inspector_tab(true);
+                None
+            }
+            Action::InspectorPrevious => {
+                self.cycle_inspector_tab(false);
+                None
+            }
+            Action::CloseInspectorTab => {
+                self.close_active_inspector_tab();
+                None
+            }
+            Action::ReopenInspectorTab => {
+                self.reopen_inspector_tab();
+                None
+            }
+            Action::RefreshFile => {
+                self.refresh_active_file();
+                None
+            }
+            Action::FileSearch => {
+                self.begin_file_search();
+                None
+            }
+            Action::Review => {
+                self.open_review();
+                None
+            }
             Action::FocusNext => {
                 self.focus_next_pane();
                 None
@@ -1858,7 +2226,16 @@ impl App {
                 None
             }
             Action::Back => {
-                if self.workspace.back() {
+                if self.file_search {
+                    self.file_search = false;
+                    None
+                } else if self.rail_filtering {
+                    self.rail_filtering = false;
+                    None
+                } else if self.resize_capture.is_some() {
+                    self.cancel_resize();
+                    None
+                } else if self.workspace.back() {
                     None
                 } else {
                     self.escape()
@@ -2882,6 +3259,19 @@ impl App {
             self.open_context_actions();
             return None;
         }
+        if modifiers.is_empty()
+            && self.composer.is_empty()
+            && self.completion.is_none()
+            && self.workspace.open
+            && self.workspace.focus == Pane::Dock
+        {
+            match self.workspace.dock_tab {
+                DockTab::Checks => self.attach_check(),
+                DockTab::Processes => self.stop_selected_process(),
+                DockTab::Timeline => {}
+            }
+            return None;
+        }
         if modifiers.intersects(KeyModifiers::ALT | KeyModifiers::CONTROL) {
             if self.status.turn.is_busy() {
                 return self.steer();
@@ -3722,7 +4112,7 @@ fn split_shot(rest: &str) -> (&str, Option<&str>) {
     }
 }
 
-fn describe_preview_area(area: &niki_preview::Area) -> String {
+pub(crate) fn describe_preview_area(area: &niki_preview::Area) -> String {
     match area {
         niki_preview::Area::Viewport => "viewport".to_owned(),
         niki_preview::Area::Region {
@@ -3826,9 +4216,11 @@ fn context_label(inspector: Inspector, action: Action) -> &'static str {
         (Inspector::Changes, Action::Pin) => "pin this hunk",
         (Inspector::Row, Action::Back) => "back to the conversation",
         (Inspector::File, Action::AttachEvidence) => "put path:line in the draft",
-        (Inspector::Checks | Inspector::Processes | Inspector::File, Action::Back) => {
-            "back to the conversation"
-        }
+        (Inspector::Preview, Action::AttachEvidence) => "put the page outline in the draft",
+        (
+            Inspector::Checks | Inspector::Processes | Inspector::File | Inspector::Preview,
+            Action::Back,
+        ) => "back to the conversation",
         _ => action.as_str(),
     }
 }
@@ -3845,12 +4237,26 @@ fn same_root(left: &str, right: &str) -> bool {
 /// Where the last draw put the parts a click or the wheel can hit.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HitAreas {
+    /// The workspace body the last draw solved, for splitter drags.
+    pub body: Option<ratatui::layout::Rect>,
+    /// The conversation pane, border included.
+    pub conversation: Option<ratatui::layout::Rect>,
     /// The transcript's area on screen.
     pub transcript: Option<ratatui::layout::Rect>,
     /// The text of each transcript line on screen, top to bottom.
     pub lines: Vec<String>,
     /// The inspector pane, border included.
     pub inspector: Option<ratatui::layout::Rect>,
+    /// The rail or its drawer.
+    pub rail: Option<ratatui::layout::Rect>,
+    /// The activity dock.
+    pub dock: Option<ratatui::layout::Rect>,
+    /// The draggable boundaries and the one-cell area each owns.
+    pub splitters: Vec<(crate::workspace::SplitterKind, ratatui::layout::Rect)>,
+    /// The activity dock's tab labels and the cells each one owns.
+    pub dock_tabs: Vec<(DockTab, ratatui::layout::Rect)>,
+    /// The inspector tab strip's labels and the cells each one owns.
+    pub inspector_tabs: Vec<(usize, ratatui::layout::Rect)>,
 }
 
 /// Whether the cell at `column`, `row` lies inside `area`.

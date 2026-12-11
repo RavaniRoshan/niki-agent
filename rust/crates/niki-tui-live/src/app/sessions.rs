@@ -3,13 +3,16 @@
 use super::*;
 
 impl App {
-    /// `/resume`: list live saved sessions, or rebuild one into the view.
+    /// `/resume` under the supervisor: choose the session and hand the
+    /// switch to the run loop, which keeps every live view and worker.
     ///
-    /// The list leaves archived sessions out, but a full id still opens one,
-    /// because the person named it rather than picking it from the list.
+    /// Switching never stops a running turn and never reloads this view;
+    /// the supervisor trades the active index (or spawns the session) and
+    /// this app stays exactly as it was. Shown a session this view already
+    /// is, it says so. Without a supervisor this is the classic reload.
     pub(super) fn resume(&mut self, target: Option<&str>) -> Option<Command> {
-        if self.refuse_while_busy("/resume") {
-            return None;
+        if !self.supervised {
+            return self.resume_reload(target);
         }
         self.remember_workspace();
         self.stash_draft();
@@ -30,6 +33,18 @@ impl App {
             self.list_sessions(&summaries);
             return None;
         };
+        let id = self.choose_session(&summaries, target)?;
+        if self.session_id() == Some(id.as_str()) {
+            self.transcript
+                .push_notice("this is the session you are in");
+            return None;
+        }
+        Some(Command::SwitchSession(id.as_str().to_owned()))
+    }
+
+    /// The session a `/resume` target names: a list index, an id prefix, or
+    /// a full id (archived included, because the person named it).
+    fn choose_session(&mut self, summaries: &[Summary], target: &str) -> Option<SessionId> {
         let chosen = if let Ok(index) = target.parse::<usize>() {
             index
                 .checked_sub(1)
@@ -41,7 +56,11 @@ impl App {
         {
             Some(summary.id.clone())
         } else {
-            match store.find(target) {
+            let found = {
+                let store = self.sessions.as_ref()?;
+                store.find(target)
+            };
+            match found {
                 Ok(summary) => summary.map(|summary| summary.id),
                 Err(error) => {
                     self.transcript
@@ -50,10 +69,46 @@ impl App {
                 }
             }
         };
-        let Some(id) = chosen else {
+        if chosen.is_none() {
             self.transcript.push_notice(format!(
                 "there is no saved session {target}; /resume lists them"
             ));
+        }
+        chosen
+    }
+
+    /// `/resume` without a supervisor: list live saved sessions, or rebuild
+    /// one into this view (and this worker, through `LoadHistory`).
+    ///
+    /// The list leaves archived sessions out, but a full id still opens one,
+    /// because the person named it rather than picking it from the list.
+    pub(crate) fn resume_reload(&mut self, target: Option<&str>) -> Option<Command> {
+        if self.refuse_while_busy("/resume") {
+            return None;
+        }
+        self.remember_workspace();
+        self.stash_draft();
+        let summaries = {
+            let Some(store) = &self.sessions else {
+                self.transcript
+                    .push_notice("no sessions are saved in this build");
+                return None;
+            };
+            match store.list_active() {
+                Ok(summaries) => summaries,
+                Err(error) => {
+                    self.transcript
+                        .push_notice(format!("could not list the sessions: {error}"));
+                    return None;
+                }
+            }
+        };
+        let Some(target) = target else {
+            self.list_sessions(&summaries);
+            return None;
+        };
+        let id = self.choose_session(&summaries, target)?;
+        let Some(store) = &self.sessions else {
             return None;
         };
         match store.load(&id) {
@@ -88,6 +143,9 @@ impl App {
                 self.workspace.checks_scroll = 0;
                 self.workspace.process_selected = 0;
                 self.workspace.processes_scroll = 0;
+                self.resize_capture = None;
+                self.rail_filtering = false;
+                self.workspace.rail_filter.clear();
                 self.changes = None;
                 self.workspace.expanded = None;
                 self.workspace.anchor = None;
@@ -108,6 +166,25 @@ impl App {
                 None
             }
         }
+    }
+
+    /// Load a saved session's stored rows and the history its worker would
+    /// continue, for the supervisor to seed a side or switched view.
+    pub(crate) fn session_seed(
+        &self,
+        id: &str,
+    ) -> Option<(Vec<niki_session::Message>, Vec<Message>, String)> {
+        let store = self.sessions.as_ref()?;
+        let session = SessionId::from_text(id);
+        let stored = store.load(&session).ok()?;
+        let (history, _report) = niki_agent::history::restore(store, &session, &stored);
+        let cwd = store
+            .find(id)
+            .ok()
+            .flatten()
+            .map(|summary| summary.cwd)
+            .unwrap_or_else(|| self.status.cwd.clone());
+        Some((stored, history, cwd))
     }
 
     /// `/fork [id]`: copy a saved session — this one by default — and open the
@@ -330,6 +407,9 @@ impl App {
         self.workspace.checks_scroll = 0;
         self.workspace.process_selected = 0;
         self.workspace.processes_scroll = 0;
+        self.resize_capture = None;
+        self.rail_filtering = false;
+        self.workspace.rail_filter.clear();
         self.changes = None;
         self.workspace.expanded = None;
         self.workspace.anchor = None;

@@ -738,11 +738,11 @@ fn escape_clears_the_draft_before_it_stops_a_turn() {
 fn a_remapped_chord_runs_its_action() {
     let mut app = app();
     app.set_keymap(
-        Keymap::with_overrides(&BTreeMap::from([("f2".to_owned(), "new".to_owned())]))
+        Keymap::with_overrides(&BTreeMap::from([("ctrl+q".to_owned(), "new".to_owned())]))
             .expect("override"),
     );
     app.transcript.push_user("before".to_owned());
-    stroke(&mut app, KeyCode::F(2));
+    let _ = app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL));
     let screen = app
         .transcript
         .rows()
@@ -762,10 +762,13 @@ fn a_modal_keeps_the_keys_a_remap_would_take() {
     let mut app = app();
     app.open_help();
     app.set_keymap(
-        Keymap::with_overrides(&BTreeMap::from([("f2".to_owned(), "quit".to_owned())]))
+        Keymap::with_overrides(&BTreeMap::from([("alt+u".to_owned(), "quit".to_owned())]))
             .expect("override"),
     );
-    assert_eq!(press(&mut app, KeyCode::F(2)), None);
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::ALT)),
+        None
+    );
     assert!(app.modal.is_some(), "the help modal still owns the screen");
 }
 
@@ -1783,6 +1786,120 @@ fn the_alt_chords_drive_the_review_loop_without_function_keys() {
     let _ = alt(&mut app, 'w');
     assert!(!app.workspace_open(), "alt+w closes it again");
     assert_eq!(app.composer.text(), "keep this");
+}
+
+#[test]
+fn keyboard_resize_previews_then_enter_keeps_and_esc_restores() {
+    let mut app = app();
+    app.set_viewport(160, 40);
+    app.transcript.push_user("fix the test".to_owned());
+    stroke(&mut app, KeyCode::F(5));
+    stroke(&mut app, KeyCode::F(7));
+    let before = app.workspace().inspector_percent;
+
+    stroke(&mut app, KeyCode::F(2));
+    assert!(app.resizing(), "f2 captures the inspector boundary");
+    stroke(&mut app, KeyCode::Left);
+    assert_eq!(
+        app.workspace().inspector_percent,
+        before + 1,
+        "left moves the boundary left, widening the inspector"
+    );
+    stroke(&mut app, KeyCode::Esc);
+    assert!(!app.resizing());
+    assert_eq!(
+        app.workspace().inspector_percent,
+        before,
+        "esc puts the starting size back"
+    );
+
+    stroke(&mut app, KeyCode::F(2));
+    stroke(&mut app, KeyCode::Right);
+    stroke(&mut app, KeyCode::Enter);
+    assert!(!app.resizing());
+    assert_eq!(app.workspace().inspector_percent, before - 1);
+}
+
+#[test]
+fn the_dock_and_rail_toggle_without_taking_the_draft() {
+    let mut app = app();
+    app.transcript.push_user("fix the test".to_owned());
+    type_text(&mut app, "keep this");
+    stroke(&mut app, KeyCode::F(5));
+
+    app.toggle_activity_dock();
+    assert!(app.workspace().dock_open);
+    assert_eq!(app.workspace().focus, Pane::Dock);
+    stroke(&mut app, KeyCode::Right);
+    assert_eq!(app.workspace().dock_tab, DockTab::Processes);
+    stroke(&mut app, KeyCode::Left);
+    assert_eq!(app.workspace().dock_tab, DockTab::Checks);
+    stroke(&mut app, KeyCode::Esc);
+    assert!(!app.workspace().dock_open, "esc folds the focused dock");
+    assert_eq!(app.workspace().focus, Pane::Conversation);
+
+    app.toggle_rail();
+    assert!(app.workspace().rail_collapsed);
+    app.toggle_rail();
+    assert!(!app.workspace().rail_collapsed);
+    assert_eq!(app.workspace().focus, Pane::Rail);
+    assert_eq!(app.composer.text(), "keep this");
+}
+
+#[test]
+fn the_workspace_config_sets_the_starting_sizes_and_mode() {
+    let mut app = app();
+    let mut config = Config::default();
+    config.workspace.left_width = Some(33);
+    config.workspace.right_width_percent = Some(41);
+    config.workspace.bottom_height = Some(9);
+    config.workspace.max_conversation_width = Some(110);
+    config.workspace.mode = Some("workspace".to_owned());
+    app.set_config(config, PathBuf::from("config.toml"));
+    assert_eq!(app.workspace().rail_width, 33);
+    assert_eq!(app.workspace().inspector_percent, 41);
+    assert_eq!(app.workspace().dock_height, 9);
+    assert_eq!(app.workspace().max_conversation_width, Some(110));
+    assert!(!app.workspace_open(), "set_config alone does not open it");
+    app.open_workspace_from_config();
+    assert!(app.workspace_open(), "mode = workspace opens at launch");
+}
+
+#[test]
+fn restore_layout_false_keeps_the_config_sizes_over_the_saved_ones() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().canonicalize().expect("root");
+    let mut earlier = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Manual,
+        cwd: root.clone(),
+    });
+    earlier.attach_sessions(store(&temp));
+    let id = earlier.session_id().expect("session").to_owned();
+    earlier.workspace.open = true;
+    earlier.workspace.rail_width = 39;
+    earlier.workspace.dock_open = true;
+    earlier.workspace.focus = Pane::Dock;
+    earlier.remember_workspace();
+
+    let mut next = App::new(SessionInfo {
+        model: "mock:mock-model".to_owned(),
+        mode: Mode::Manual,
+        cwd: root,
+    });
+    let mut config = Config::default();
+    config.workspace.left_width = Some(21);
+    config.workspace.restore_layout = Some(false);
+    next.set_config(config, PathBuf::from("config.toml"));
+    next.attach_sessions(store(&temp));
+    type_text(&mut next, &format!("/resume {id}"));
+    assert!(matches!(
+        press(&mut next, KeyCode::Enter),
+        Some(Command::LoadHistory(_))
+    ));
+    assert_eq!(next.workspace().rail_width, 21, "the file's size wins");
+    assert_eq!(next.workspace().focus, Pane::Conversation);
+    assert!(!next.workspace().dock_open);
 }
 
 #[test]
@@ -2887,6 +3004,14 @@ fn a_restart_reopens_the_saved_selection_and_last_check() {
     earlier.workspace.open = true;
     earlier.workspace.inspector = Inspector::Checks;
     earlier.workspace.scope = Scope::AllFiles;
+    earlier.workspace.focus = Pane::Dock;
+    earlier.workspace.rail_collapsed = true;
+    earlier.workspace.rail_width = 31;
+    earlier.workspace.inspector_percent = 41;
+    earlier.workspace.dock_height = 9;
+    earlier.workspace.dock_open = true;
+    earlier.workspace.dock_tab = DockTab::Processes;
+    earlier.workspace.maximized = true;
     earlier.checks.push(CheckRecord::from_error(
         1,
         "1.1".to_owned(),
@@ -2912,6 +3037,14 @@ fn a_restart_reopens_the_saved_selection_and_last_check() {
     assert!(next.workspace.open, "the layout reopens with the session");
     assert_eq!(next.workspace.inspector, Inspector::Checks);
     assert_eq!(next.workspace.scope, Scope::AllFiles);
+    assert_eq!(next.workspace.focus, Pane::Dock);
+    assert!(next.workspace.rail_collapsed);
+    assert_eq!(next.workspace.rail_width, 31);
+    assert_eq!(next.workspace.inspector_percent, 41);
+    assert_eq!(next.workspace.dock_height, 9);
+    assert!(next.workspace.dock_open);
+    assert_eq!(next.workspace.dock_tab, DockTab::Processes);
+    assert!(next.workspace.maximized);
     let rows = next.transcript.rows();
     assert!(
         rows.iter()

@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 198980227bafbf483c81287a81b61d6cde7e5dee755b54efa6ecdcb473a59b39
+  source-sha256: 492f70497e8747e616c9bd86c47781bd26ce4f256331fde9708c076cff4ee737
 -->
 # Changelog
 
@@ -15,6 +15,33 @@ The product is a single Rust binary, distributed as one archive per platform.
 
 ### Added
 
+- Resizable workspace panes and an activity dock. The rail, inspector and
+  dock boundaries drag with the pointer and resize from the keyboard
+  (`F2`/`Alt+R`, arrows to move, `Enter` to keep, `Esc` to put the starting
+  sizes back); the sizes are preferences a narrow terminal clamps without
+  forgetting, and they are saved with the session view. The palette's `dock`
+  action opens a bottom dock with Checks, Processes and Activity tabs over
+  the same records the inspector panes use, and its `rail` action folds the
+  sessions rail. Clicking a pane focuses it and clicking a dock tab selects
+  it.
+- Inspector tabs, document refresh and search, a preview tab, split diffs
+  and a files rail. The inspector strip holds Evidence, Changes, Checks and
+  Processes beside every open document (up to twenty-four tabs) and a page
+  capture's Preview tab; switching keeps each tab's cursor, scroll and
+  search, and a closed document reopens where it was. Documents reload
+  through the workspace boundary with `refresh-file` and search in place
+  with `file-search`. A ninety-cell inspector pairs old and new diff lines
+  side by side, falling back to unified below that. `rail-files` lists the
+  workspace index in the rail and `rail-filter` narrows it or the sessions.
+  `[ui.workspace]` sets the starting layout in `config.toml`.
+- Concurrent sessions. `/side` opens an independent session beside the
+  current one (empty, from the selected evidence, or as a snapshot) with its
+  own view, draft, history and worker; `/resume` switches between live
+  sessions without stopping any turn, inactive output applies to its own
+  view, and approvals wait in the session that asked to be answered there
+  exactly once. At most `max_live_sessions` run at once, and two
+  write-capable sessions on the same root take turns instead of writing at
+  the same time.
 - Clicking a path in the transcript (`src/a.rs`, `src/a.rs:42`,
   `src/a.rs:42:7`, `src/a.rs#L42`) opens that workspace file in a file
   inspector beside the chat, scrolled to the line and with it marked.

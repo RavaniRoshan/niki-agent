@@ -32,6 +32,22 @@ pub struct FileView {
     /// Whether the next draw should place `line` a third of the way down,
     /// which needs the pane's height and so waits for the draw.
     pub anchor_pending: bool,
+    /// Digest of the bytes this read saw, so a refresh can tell an untouched
+    /// file from one rewritten under the tab. Empty for a problem view.
+    pub revision: String,
+    /// Whether a check found different bytes than this read holds.
+    pub stale: bool,
+    /// `len:modified-nanos` of the file at read time, for cheap stale polls
+    /// that stat instead of re-reading. Empty when the read found no file.
+    pub stat_sig: String,
+    /// The in-document search text, empty when no search is running.
+    pub search: String,
+    /// Whether search matches case.
+    pub case_sensitive: bool,
+    /// 0-based line indexes matching `search`.
+    pub search_matches: Vec<usize>,
+    /// Which match `line` currently points at, when a search jump landed.
+    pub search_current: Option<usize>,
 }
 
 impl FileView {
@@ -43,6 +59,13 @@ impl FileView {
             problem: Some(problem.into()),
             scroll: 0,
             anchor_pending: false,
+            revision: String::new(),
+            stale: false,
+            stat_sig: String::new(),
+            search: String::new(),
+            case_sensitive: false,
+            search_matches: Vec::new(),
+            search_current: None,
         }
     }
 
@@ -51,6 +74,128 @@ impl FileView {
         self.anchor_pending = false;
         let last = self.lines.len().saturating_sub(1);
         self.scroll = self.scroll.saturating_add_signed(delta).min(last);
+    }
+
+    /// Recompute the search matches for the current query.
+    pub fn recompute_search(&mut self) {
+        self.search_matches.clear();
+        self.search_current = None;
+        if self.search.is_empty() {
+            return;
+        }
+        let needle = if self.case_sensitive {
+            self.search.clone()
+        } else {
+            self.search.to_lowercase()
+        };
+        for (index, line) in self.lines.iter().enumerate() {
+            let haystack = if self.case_sensitive {
+                line.clone()
+            } else {
+                line.to_lowercase()
+            };
+            if haystack.contains(&needle) {
+                self.search_matches.push(index);
+            }
+        }
+        if let Some(&first) = self.search_matches.first() {
+            self.search_current = Some(first);
+        }
+    }
+
+    /// Set the search text, keeping the case choice, and jump to its first hit.
+    pub fn set_search(&mut self, query: &str, case_sensitive: bool) {
+        self.search = query.to_owned();
+        self.case_sensitive = case_sensitive;
+        self.recompute_search();
+        self.jump_to_current_match();
+    }
+
+    /// Jump `line` (and the next settle) to the current match.
+    fn jump_to_current_match(&mut self) {
+        if let Some(index) = self.search_current {
+            self.line = Some(index + 1);
+            self.anchor_pending = true;
+        }
+    }
+
+    /// Move to the next or previous search match, wrapping.
+    pub fn cycle_search(&mut self, forward: bool) {
+        if self.search_matches.is_empty() {
+            return;
+        }
+        let current = self
+            .search_current
+            .and_then(|line| self.search_matches.iter().position(|hit| *hit == line))
+            .unwrap_or(0);
+        let next = if forward {
+            (current + 1) % self.search_matches.len()
+        } else if current == 0 {
+            self.search_matches.len() - 1
+        } else {
+            current - 1
+        };
+        self.search_current = Some(self.search_matches[next]);
+        self.jump_to_current_match();
+    }
+
+    /// Reload the file from `root`, keeping scroll, search and the named line.
+    ///
+    /// Returns whether the bytes changed. The reload goes through [`load`],
+    /// so the same root check applies on every read: an atomic replacement, a
+    /// symlink swap or a deletion is judged against the workspace now, not
+    /// against the path that held the file when the tab opened.
+    pub fn refresh(&mut self, root: &Path) -> bool {
+        let fresh = load(root, &self.path, self.line);
+        if fresh.revision == self.revision && fresh.problem == self.problem {
+            self.stale = false;
+            return false;
+        }
+        let scroll = self.scroll.min(fresh.lines.len().saturating_sub(1));
+        let line = self.line;
+        let search = self.search.clone();
+        let case_sensitive = self.case_sensitive;
+        *self = fresh;
+        self.line = line;
+        self.scroll = scroll;
+        self.anchor_pending = false;
+        self.search = search;
+        self.case_sensitive = case_sensitive;
+        self.recompute_search();
+        self.stale = false;
+        true
+    }
+
+    /// Mark the view stale when the bytes on disk no longer match its read.
+    ///
+    /// The check reads the file once, through [`load`]; the showing lines are
+    /// left untouched so a background change never swaps text under a reader.
+    pub fn check_stale(&mut self, root: &Path) {
+        let fresh = load(root, &self.path, self.line);
+        self.stale = fresh.revision != self.revision;
+    }
+
+    /// Cheap stale poll: stat the file instead of re-reading it.
+    ///
+    /// The run loop calls this a few times a second on the showing document
+    /// only, so an external edit, deletion or symlink swap earns the stale
+    /// line promptly without any disk read past the one `stat`. The showing
+    /// lines stay untouched until an explicit refresh. Returns whether the
+    /// signature moved.
+    pub fn poll_stale(&mut self, root: &Path) -> bool {
+        if self.stat_sig.is_empty() {
+            return false;
+        }
+        let current = resolve(root, &self.path)
+            .and_then(|path| std::fs::metadata(&path).ok())
+            .map(|metadata| stat_signature(&metadata))
+            .unwrap_or_else(|| "missing".to_owned());
+        if current != self.stat_sig {
+            self.stale = true;
+            true
+        } else {
+            false
+        }
     }
 
     /// Put the referenced line a third of the way down a pane `height` lines
@@ -113,13 +258,19 @@ pub fn load(root: &Path, raw: &str, line: Option<usize>) -> FileView {
         Ok(file) => file,
         Err(error) => return FileView::problem(shown, line, format!("cannot read: {error}")),
     };
-    let size = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+    let metadata = file.metadata().ok();
+    let size = metadata.as_ref().map_or(0, std::fs::Metadata::len);
+    let stat_sig = metadata.as_ref().map(stat_signature).unwrap_or_default();
     let mut bytes = Vec::new();
     if let Err(error) = file.take(FILE_BYTES).read_to_end(&mut bytes) {
         return FileView::problem(shown, line, format!("cannot read: {error}"));
     }
+    let revision = niki_session::digest(&bytes);
     if bytes[..bytes.len().min(8 * 1024)].contains(&0) {
-        return FileView::problem(shown, line, "binary file; nothing to show");
+        let mut view = FileView::problem(shown, line, "binary file; nothing to show");
+        view.revision = revision;
+        view.stat_sig = stat_sig;
+        return view;
     }
     let text = String::from_utf8_lossy(&bytes);
     let mut lines: Vec<String> = text.lines().map(expand_tabs).collect();
@@ -139,7 +290,24 @@ pub fn load(root: &Path, raw: &str, line: Option<usize>) -> FileView {
         problem,
         scroll: 0,
         anchor_pending: line.is_some(),
+        revision,
+        stale: false,
+        stat_sig,
+        search: String::new(),
+        case_sensitive: false,
+        search_matches: Vec::new(),
+        search_current: None,
     }
+}
+
+/// The `len:modified-nanos` signature a stale poll compares.
+fn stat_signature(metadata: &std::fs::Metadata) -> String {
+    let nanos = metadata
+        .modified()
+        .ok()
+        .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_nanos());
+    format!("{}:{nanos}", metadata.len())
 }
 
 /// `raw` relative to `root` when it lies inside it, else as given.
@@ -389,5 +557,105 @@ mod tests {
         assert_eq!(view.scroll, 99);
         view.scroll_by(-1_000);
         assert_eq!(view.scroll, 0);
+    }
+
+    #[test]
+    fn a_refresh_reloads_bytes_and_keeps_scroll_and_search() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("a.txt");
+        std::fs::write(&path, "alpha\nbeta\nalpha again\n").expect("file");
+        let mut view = load(root.path(), "a.txt", None);
+        view.scroll = 1;
+        view.set_search("alpha", false);
+        assert_eq!(view.search_matches, vec![0, 2]);
+
+        // An atomic replacement, the way editors save: new file, then rename.
+        let replacement = root.path().join(".a.txt.tmp");
+        std::fs::write(&replacement, "alpha\nbeta\ngamma\nalpha again\n").expect("tmp");
+        std::fs::rename(&replacement, &path).expect("rename");
+
+        view.check_stale(root.path());
+        assert!(view.stale, "the read is behind the replacement");
+        assert!(view.refresh(root.path()));
+        assert!(!view.stale);
+        assert_eq!(view.lines.len(), 4);
+        assert_eq!(view.scroll, 1, "the reader stays where they were");
+        assert_eq!(view.search_matches, vec![0, 3]);
+
+        assert!(
+            !view.refresh(root.path()),
+            "an untouched file reads unchanged"
+        );
+    }
+
+    #[test]
+    fn search_cycles_matches_and_honours_case() {
+        let root = tempfile::tempdir().expect("root");
+        std::fs::write(root.path().join("a.txt"), "Alpha\nalpha\nALPHA\nbeta\n").expect("file");
+        let mut view = load(root.path(), "a.txt", None);
+        view.set_search("alpha", false);
+        assert_eq!(view.search_matches, vec![0, 1, 2]);
+        assert_eq!(view.search_current, Some(0));
+        assert_eq!(view.line, Some(1));
+        view.cycle_search(true);
+        assert_eq!(view.search_current, Some(1));
+        assert_eq!(view.line, Some(2));
+        view.cycle_search(true);
+        view.cycle_search(true);
+        assert_eq!(view.search_current, Some(0), "cycling wraps");
+        view.set_search("alpha", true);
+        assert_eq!(view.search_matches, vec![1]);
+    }
+
+    #[test]
+    fn a_stat_poll_marks_stale_without_reloading_the_lines() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("a.txt");
+        std::fs::write(&path, "one\n").expect("file");
+        let mut view = load(root.path(), "a.txt", None);
+        assert!(!view.stale);
+        assert!(!view.poll_stale(root.path()), "untouched bytes poll clean");
+
+        std::fs::write(&path, "one\ntwo, longer now\n").expect("external edit");
+        assert!(view.poll_stale(root.path()));
+        assert!(view.stale);
+        assert_eq!(view.lines, vec!["one"], "the showing lines never swap");
+
+        assert!(view.refresh(root.path()));
+        assert!(!view.stale);
+        assert_eq!(view.lines.len(), 2);
+        assert!(
+            !view.poll_stale(root.path()),
+            "the refreshed read polls clean"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_swap_out_of_the_root_is_refused_on_refresh() {
+        let root = tempfile::tempdir().expect("root");
+        let outside = tempfile::tempdir().expect("outside");
+        let secret = outside.path().join("secret.txt");
+        std::fs::write(&secret, "secret\n").expect("secret");
+        let path = root.path().join("link.txt");
+        std::fs::write(&path, "inside\n").expect("inside");
+        let mut view = load(root.path(), "link.txt", None);
+        assert_eq!(view.lines, vec!["inside"]);
+
+        std::fs::remove_file(&path).expect("remove");
+        std::os::unix::fs::symlink(&secret, &path).expect("symlink");
+        assert!(view.refresh(root.path()));
+        assert_eq!(
+            view.lines,
+            Vec::<String>::new(),
+            "the outside bytes never show"
+        );
+        assert!(
+            view.problem
+                .as_deref()
+                .is_some_and(|why| why.contains("outside")),
+            "{:?}",
+            view.problem
+        );
     }
 }

@@ -36,7 +36,8 @@ use niki_skills::SkillCatalog;
 use niki_subagents::{GRAPH_TOOL_NAME, SubagentTool, TOOL_NAME};
 use niki_tools::{Registry, ToolContext};
 use niki_tui_live::{
-    App, McpServerInfo, ModelPicker, SessionInfo, WorkerHandle, diff_source, run as run_screen,
+    App, McpServerInfo, ModelPicker, SessionFactory, SessionInfo, SessionParts, SessionSeed,
+    SessionSupervisor, WorkerHandle, diff_source, run_supervised,
 };
 use niki_tui_themes::{Effects, GlyphMode, Motion, palette_or_default};
 use serde_json::json;
@@ -1417,6 +1418,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         config.effects.title,
     ));
     attach_sessions(&mut app);
+    app.open_workspace_from_config();
     let session_id = app.session_id().map(str::to_owned);
     let untrusted = !workspace_trust(&ctx.root).is_trusted();
     // A workspace with nothing of its own to load has nothing to ask about, so
@@ -1441,7 +1443,10 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         app.set_system_refresh(move || compose());
     }
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    // One multi-thread runtime hosts every supervised session's worker, so
+    // MCP connections opened on it serve them all.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
         .enable_all()
         .build()
         .context("start the async runtime")?;
@@ -1457,7 +1462,7 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         names.sort_unstable();
         names
     };
-    app.set_tools(tool_names);
+    app.set_tools(tool_names.clone());
 
     let notify = notifier(&config);
     let take_config = options.config.clone();
@@ -1465,7 +1470,6 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
     let take_sandbox = options.sandbox.clone();
     let build_config = config;
     let compact_config = build_config.clone();
-    let build_system = Arc::clone(&compose);
     let missing_model = config_path.clone();
     let live_path = config_path.clone();
     let provider_builder = move |spec: &str| -> Result<Box<dyn Provider>, String> {
@@ -1481,55 +1485,51 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
     };
     // An explicit `--sandbox` wins over the value re-read from disk mid-session.
     let forced_execution = options.sandbox.is_some().then_some(execution);
-    let mut worker = WorkerHandle::spawn_with_runtime_and_provider(
+    let provider_arc: Arc<ProviderFn> = Arc::new(provider_builder);
+    let build_env = Arc::new(LiveBuildEnv {
+        config_path: config_path.clone(),
+        config: build_config.clone(),
+        system: Arc::clone(&compose),
+        allow: allow.clone(),
+        writes,
+        hooks: Arc::clone(&hooks),
+        tools: Arc::clone(&mcp_tools),
+        forced: forced_execution,
+        notify: notify.clone(),
+        max_steps,
+    });
+    let max_live = build_config
+        .workspace
+        .max_live_sessions
+        .and_then(|value| usize::try_from(value).ok())
+        .unwrap_or(2)
+        .clamp(1, 4);
+    let factory = LiveFactory {
+        env: Arc::clone(&build_env),
+        provider: Arc::clone(&provider_arc),
+        handle: runtime.handle().clone(),
+        home: config_home(),
+        execution,
+        tool_names: tool_names.clone(),
+        mcp_catalog: app.mcp_servers().to_vec(),
+        take_program: std::env::current_exe().ok(),
+        take_config: take_config.clone(),
+        take_allow: take_allow.clone(),
+        take_sandbox: take_sandbox.clone(),
+    };
+    let env_main = Arc::clone(&build_env);
+    let root_cwd = ctx.root.clone();
+    let provider_main = {
+        let provider = Arc::clone(&provider_arc);
+        move |spec: &str| provider(spec)
+    };
+    let initial_session = session_id.clone();
+    let worker = WorkerHandle::spawn_with_handle_and_provider(
         spec.as_deref().unwrap_or(""),
         mode,
-        runtime,
-        move |parts| {
-            if parts.model.trim().is_empty() {
-                return Err(no_model_message(&config_path));
-            }
-            let live = live_config(&config_path, &build_config);
-            let (provider_name, model) =
-                split_spec(&parts.model).map_err(|error| format!("{error:#}"))?;
-            let provider =
-                build_provider(&live, provider_name).map_err(|error| format!("{error:#}"))?;
-            let settings = AgentConfig {
-                model: model.to_owned(),
-                system: build_system(),
-                max_steps,
-                ..AgentConfig::default()
-            };
-            let delegation = Delegation {
-                config: live.clone(),
-                spec: parts.model.clone(),
-                system: build_system(),
-                mode: parts.mode,
-                allow: allow.clone(),
-                writes,
-                hooks: Arc::clone(&hooks),
-                cancel: parts.cancel.clone(),
-            };
-            let ctx = ctx
-                .clone()
-                .with_profile(forced_execution.unwrap_or(live.execution));
-            let subagent = delegation.tool(&ctx, Arc::clone(&mcp_tools));
-            let mut agent = Agent::new(provider, ctx.clone(), settings)
-                .with_registry(tool_registry(mcp_tools.as_slice(), Some(subagent)))
-                .with_policy(parts.mode, allow.clone())
-                .with_writes(writes)
-                .with_hooks(Arc::clone(&hooks))
-                .with_cancel(parts.cancel)
-                .with_approver(parts.approver);
-            if let Some(notify) = &notify {
-                agent = agent.with_notify(Arc::clone(notify), parts.model.clone());
-            }
-            if let Some(session_id) = &session_id {
-                agent = agent.with_session_id(session_id.clone());
-            }
-            Ok(agent)
-        },
-        provider_builder,
+        runtime.handle().clone(),
+        move |parts| env_main.agent(parts, &root_cwd, initial_session.clone()),
+        provider_main,
     );
     app.set_processes(worker.processes());
     if let Ok(program) = std::env::current_exe() {
@@ -1542,7 +1542,13 @@ fn screen(options: Options, config: Config, config_path: PathBuf) -> Result<i32>
         });
     }
 
-    run_screen(&mut app, &mut worker).context("run the full-screen app")
+    run_supervised(SessionSupervisor::new(
+        app,
+        worker,
+        Some(Arc::new(factory)),
+        max_live,
+    ))
+    .context("run the full-screen app")
 }
 
 /// Serve the Agent Client Protocol on stdin/stdout.
@@ -1762,6 +1768,181 @@ impl Delegation {
             },
         )
         .with_cancel(self.cancel.clone())
+    }
+}
+
+/// A provider builder shared by every supervised worker.
+type ProviderFn = dyn Fn(&str) -> std::result::Result<Box<dyn Provider>, String> + Send + Sync;
+
+/// The live configuration every supervised worker builds its agents from.
+///
+/// One environment serves the starting session and every side session the
+/// supervisor spawns: the same provider and credential re-reads, the same
+/// hooks, MCP tools and delegation policy, differing only in root and
+/// session id. MCP connections live on the shared runtime, so a second
+/// session registers the same bridges without a second handshake.
+struct LiveBuildEnv {
+    config_path: PathBuf,
+    config: Config,
+    system: Arc<dyn Fn() -> String + Send + Sync>,
+    allow: AllowList,
+    writes: WriteAccess,
+    hooks: Arc<dyn HookRunner>,
+    tools: Arc<Vec<ToolBridge>>,
+    forced: Option<niki_exec::Profile>,
+    notify: Option<Arc<Notify>>,
+    max_steps: u32,
+}
+
+impl LiveBuildEnv {
+    fn agent(
+        &self,
+        parts: SessionParts,
+        cwd: &Path,
+        session_id: Option<String>,
+    ) -> std::result::Result<Agent, String> {
+        if parts.model.trim().is_empty() {
+            return Err(no_model_message(&self.config_path));
+        }
+        let live = live_config(&self.config_path, &self.config);
+        let (provider_name, model) =
+            split_spec(&parts.model).map_err(|error| format!("{error:#}"))?;
+        let provider =
+            build_provider(&live, provider_name).map_err(|error| format!("{error:#}"))?;
+        let settings = AgentConfig {
+            model: model.to_owned(),
+            system: (self.system)(),
+            max_steps: self.max_steps,
+            ..AgentConfig::default()
+        };
+        let delegation = Delegation {
+            config: live.clone(),
+            spec: parts.model.clone(),
+            system: (self.system)(),
+            mode: parts.mode,
+            allow: self.allow.clone(),
+            writes: self.writes,
+            hooks: Arc::clone(&self.hooks),
+            cancel: parts.cancel.clone(),
+        };
+        let ctx = ToolContext::new(cwd)
+            .map_err(|error| error.to_string())?
+            .with_profile(self.forced.unwrap_or(live.execution));
+        let subagent = delegation.tool(&ctx, Arc::clone(&self.tools));
+        let mut agent = Agent::new(provider, ctx.clone(), settings)
+            .with_registry(tool_registry(self.tools.as_slice(), Some(subagent)))
+            .with_policy(parts.mode, self.allow.clone())
+            .with_writes(self.writes)
+            .with_hooks(Arc::clone(&self.hooks))
+            .with_cancel(parts.cancel)
+            .with_approver(parts.approver);
+        if let Some(notify) = &self.notify {
+            agent = agent.with_notify(Arc::clone(notify), parts.model.clone());
+        }
+        if let Some(session_id) = &session_id {
+            agent = agent.with_session_id(session_id.clone());
+        }
+        Ok(agent)
+    }
+}
+
+/// The supervisor's factory: a fully wired view and worker per live session.
+struct LiveFactory {
+    env: Arc<LiveBuildEnv>,
+    provider: Arc<ProviderFn>,
+    handle: tokio::runtime::Handle,
+    home: PathBuf,
+    execution: niki_exec::Profile,
+    tool_names: Vec<String>,
+    mcp_catalog: Vec<McpServerInfo>,
+    take_program: Option<PathBuf>,
+    take_config: Option<PathBuf>,
+    take_allow: Option<String>,
+    take_sandbox: Option<String>,
+}
+
+impl SessionFactory for LiveFactory {
+    fn create(&self, seed: SessionSeed) -> (App, WorkerHandle) {
+        let config = &self.env.config;
+        let mut app = App::new(SessionInfo {
+            model: seed.model.clone(),
+            mode: seed.mode,
+            cwd: seed.cwd.clone(),
+        });
+        app.set_allow_list(self.env.allow.clone());
+        app.set_writes(self.env.writes);
+        app.set_execution(self.execution);
+        app.set_branch(git_branch(&seed.cwd));
+        app.set_approver(true);
+        app.set_skills(skill_catalog(&seed.cwd));
+        app.set_palette(palette_or_default(config.theme.as_deref()));
+        app.color_depth = niki_tui_themes::ColorDepth::from_env();
+        app.set_models(ModelPicker::from_config(config));
+        app.set_config(config.clone(), self.env.config_path.clone());
+        app.set_keymap(
+            niki_tui::Keymap::with_overrides(&config.keys)
+                .unwrap_or_else(|_| niki_tui::Keymap::standard()),
+        );
+        app.set_status_line(
+            config.status_line.program.as_deref(),
+            &config.status_line.args,
+        );
+        app.set_glyphs(GlyphMode::resolve(
+            config.glyphs.as_deref(),
+            env_value("NIKI_ASCII").as_deref(),
+        ));
+        app.set_motion(Motion::resolve(
+            config.motion.as_deref(),
+            env_value("NIKI_REDUCED_MOTION").as_deref(),
+        ));
+        app.set_effects(Effects::from_values(
+            config.effects.welcome,
+            config.effects.progress,
+            config.effects.shimmer,
+            config.effects.title,
+        ));
+        app.set_tools(self.tool_names.clone());
+        app.set_mcp(self.mcp_catalog.clone());
+        {
+            let compose = Arc::clone(&self.env.system);
+            app.set_system_refresh(move || compose());
+        }
+        if let Some(program) = &self.take_program {
+            app.set_take_runner(niki_tui_live::takes::TakeRunner {
+                program: program.clone(),
+                config: self.take_config.clone(),
+                allow: self.take_allow.clone(),
+                sandbox: self.take_sandbox.clone(),
+                env: Vec::new(),
+            });
+        }
+        match open_store(&self.home) {
+            Ok(store) => {
+                app.set_session_file(self.home.join("sessions.db"));
+                app.attach_sessions_for(store, seed.session_id.as_deref());
+            }
+            Err(error) => app
+                .transcript
+                .push_notice(format!("warning: sessions are not saved: {error:#}")),
+        }
+        app.attach_history(niki_tui_live::History::from_env());
+        app.attach_usage(niki_tui_live::CommandUsage::from_env());
+        let env = Arc::clone(&self.env);
+        let cwd = seed.cwd.clone();
+        let session_id = seed.session_id.clone();
+        let provider = {
+            let provider = Arc::clone(&self.provider);
+            move |spec: &str| provider(spec)
+        };
+        let worker = WorkerHandle::spawn_with_handle_and_provider(
+            &seed.model,
+            seed.mode,
+            self.handle.clone(),
+            move |parts| env.agent(parts, &cwd, session_id.clone()),
+            provider,
+        );
+        app.set_processes(worker.processes());
+        (app, worker)
     }
 }
 

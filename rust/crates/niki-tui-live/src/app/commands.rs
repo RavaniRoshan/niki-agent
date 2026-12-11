@@ -186,6 +186,7 @@ impl App {
                 self.open_file(&path, line);
                 None
             }
+            SlashCommand::Side(how) => self.open_side(how.as_deref()),
             SlashCommand::Compact => {
                 if self.refuse_while_busy("/compact") {
                     return None;
@@ -617,6 +618,67 @@ impl App {
         }
     }
 
+    /// The last semantic page capture, for the preview tab to draw.
+    #[must_use]
+    pub(crate) fn captured_page(&self) -> Option<&niki_preview::Capture> {
+        self.preview_capture.as_ref()
+    }
+
+    /// The last screenshot, for the preview tab's metadata lines.
+    #[must_use]
+    pub(crate) fn captured_shot(&self) -> Option<&niki_preview::Screenshot> {
+        self.preview_screenshot.as_ref()
+    }
+
+    /// The shot before the last, kept for `/preview compare`.
+    #[must_use]
+    pub(crate) fn previous_captured_shot(&self) -> Option<&niki_preview::Screenshot> {
+        self.previous_screenshot.as_ref()
+    }
+
+    /// The edit serial the last screenshot was taken at.
+    #[must_use]
+    pub(crate) fn screenshot_serial(&self) -> u64 {
+        self.shot_serial
+    }
+
+    /// The review summary text the Review tab draws.
+    ///
+    /// The same pure render `/review` writes to a file or previews in the
+    /// transcript: collected changes, real check exits with freshness, the
+    /// pinned hunk's state and any waiting decision, never conversation text.
+    #[must_use]
+    pub fn review_text(&self) -> String {
+        let title = self.review_title();
+        let session = self.session_id().unwrap_or("unsaved").to_owned();
+        let home = std::env::var("HOME").ok();
+        let anchor_state = match &self.changes {
+            Some(changes) => self.workspace.anchor_state(changes).word(),
+            None => "not pinned",
+        };
+        let data = review::Review {
+            title: &title,
+            session: &session,
+            root: &self.status.cwd,
+            model: &self.status.model,
+            mode: self.status.mode.label(),
+            writes: self.status.writes.label(),
+            version: env!("CARGO_PKG_VERSION"),
+            scope: self.changes.as_ref().map(|changes| changes.scope.label()),
+            changes: self.changes.as_ref(),
+            anchor: self.workspace.anchor.as_ref(),
+            anchor_state,
+            checks: &self.checks,
+            edit_serial: self.edit_serial,
+            decision: self
+                .pending
+                .as_ref()
+                .map(|pending| pending.command.as_str()),
+            home: home.as_deref(),
+        };
+        review::render(&data)
+    }
+
     /// Print what `/preview` found, then return to idle.
     ///
     /// The capture is kept only for `/preview attach`; nothing from the page
@@ -640,6 +702,9 @@ impl App {
                 line.push_str(" · /preview attach puts this outline in the draft");
                 self.transcript.push_notice(line);
                 self.preview_capture = Some(capture);
+                if self.workspace.open {
+                    self.workspace.show_preview();
+                }
             }
             Err(error) => self
                 .transcript
@@ -681,6 +746,9 @@ impl App {
                 self.shot_serial = self.edit_serial;
                 self.previous_screenshot = self.preview_screenshot.take();
                 self.preview_screenshot = Some(shot);
+                if self.workspace.open {
+                    self.workspace.show_preview();
+                }
             }
             Err(error) => self
                 .transcript

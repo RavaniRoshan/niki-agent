@@ -177,15 +177,12 @@ impl CheckRecord {
         } else {
             format!("evidence: call {}", self.call_id)
         };
-        lines.push(format!(
-            "{evidence} | edit serial {} | {}",
-            self.edit_serial,
-            if self.stale_at(current_serial) {
-                "stale: a file changed after this run"
-            } else {
-                "fresh"
-            }
-        ));
+        lines.push(format!("{evidence} | edit serial {}", self.edit_serial));
+        lines.push(if self.stale_at(current_serial) {
+            "stale: a file changed after this run".to_owned()
+        } else {
+            "fresh: no file changed after this run".to_owned()
+        });
         lines.push(String::new());
         lines.extend(self.tail.lines().map(str::to_owned));
         lines

@@ -46,7 +46,7 @@ pub use history::History;
 pub use niki_tui_modals::{
     Modal, ModelPicker, Outcome, QuestionModal, QuestionReply, ThreadEntry, ThreadPicker,
 };
-pub use run::run;
+pub use run::{SessionFactory, SessionSeed, SessionSupervisor, run, run_supervised};
 pub use scroll::Scroll;
 pub use status::{Status, TurnResult, TurnState, TurnSummary};
 pub use status_script::StatusScript;

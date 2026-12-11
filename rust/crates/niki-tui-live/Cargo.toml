@@ -27,6 +27,7 @@ niki-tui = { path = "../niki-tui" }
 niki-tui-modals = { path = "../niki-tui-modals" }
 niki-tui-themes = { path = "../niki-tui-themes" }
 niki-update = { path = "../niki-update" }
+niki-workspace = { path = "../niki-workspace" }
 ratatui.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"

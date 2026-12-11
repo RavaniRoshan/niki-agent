@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/KEYMAP.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: b9fada4c22ef9dfe9eb3f0241baf5e6bc8b71db8d6fb349e021a0cb906368777
+  source-sha256: 89aa58c7d467eca112d7def6363618a773f1a903faff1f1fffd8e9a6ef5219a0
 -->
 # Niki Agent -- Keymap
 
@@ -21,7 +21,7 @@ These apply when no dialog is open.
 | `Ctrl+Enter` | Steer the running turn, when the terminal reports the chord. |
 | `Shift+Enter` | Insert a newline instead of sending. |
 | `Tab` | Put the highlighted slash command in the draft, when the command list is open. On an argument list (`/model `, `/theme `, `/takes `, `/stop `), put the highlighted value in the draft. |
-| `Esc` | With the workspace open, close its top layer: a maximized inspector first, then the inspector, then a focused pane. Otherwise close the command list first, then clear a non-empty draft; with an empty draft, stop the running turn. A second `Esc` within two seconds of the first restores the last prompt. |
+| `Esc` | First cancel a pane resize in flight, putting its starting sizes back. With the workspace open, close its top layer: a maximized inspector first, then a focused activity dock, then the inspector, then a focused pane. Otherwise close the command list first, then clear a non-empty draft; with an empty draft, stop the running turn. A second `Esc` within two seconds of the first restores the last prompt. |
 | `Ctrl+C` | Close an open dialog and stop the running turn. It does not leave the app. |
 | `Ctrl+D` | Leave the app. |
 | `Ctrl+E` | Show every tool row in the transcript, or fold each run of more than three back to its newest three. Nothing is lost either way: the rows stay in the conversation and `Ctrl+T` opens all of it. |
@@ -33,10 +33,13 @@ These apply when no dialog is open.
 | `Ctrl+V` | Attach the image on the clipboard to the next prompt. |
 | `Ctrl+Y` | Copy the newest answer to the terminal clipboard (OSC 52). `NIKI_NO_CLIPBOARD=1` turns it off. |
 | `F1` | Open the key list. `?` does the same from an empty composer. |
+| `F2` / `Alt+R` | Resize a workspace pane boundary with the keyboard. Arrows move the boundary beside the focused pane, `Tab`/`Shift+Tab` choose another boundary, `Enter` keeps the new sizes and `Esc` restores the sizes the mode started from. |
 | `F3` / `Alt+S` | In the change view, switch scope between `changed this turn`, `working tree` and `all files`. |
 | `F4` / `Alt+C` | Open the change view: the files the current turn wrote, the owner of each hunk and its lines. |
 | `F5` / `Alt+W` | Open or close the workspace layout. |
 | `F6` / `Alt+N` | Move focus to the next workspace pane the width can show. |
+| `Ctrl+Tab` / `Alt+Right` | Show the next inspector tab, while the inspector has focus. `Ctrl+BackTab` / `Alt+Left` show the previous one. |
+| `Ctrl+W` | Close the showing document tab, while the inspector has focus. A closed document reopens with the `tab-reopen` palette action. |
 | `F7` / `Alt+I` | Open the inspector on the selected row, expand the selected `all files` entry, or collect the change view's current scope again. |
 | `F8` / `Alt+P` | Pin the inspected row or hunk so new output cannot move it. |
 | `F9` / `Alt+A` | Put the inspected row or hunk in the draft, at the caret. |
@@ -53,6 +56,8 @@ These apply when no dialog is open.
 | `Home` / `End` | Move the cursor to the start or end of its line. |
 | `Backspace` / `Delete` | Delete the character before or after the cursor. |
 | Mouse wheel | Scroll the transcript, or the open file while the pointer is over the file inspector. |
+| Drag a pane boundary | Resize the rail, inspector or activity dock. The drag follows the pointer outside the boundary's own cell and ends where the button comes up; `Esc` mid-drag restores the starting sizes. |
+| Click a pane or tab | Focus that pane; clicking an activity tab in the dock's title or a label in the inspector's tab strip selects it, and the `×` at a document tab's end closes it. |
 | Click a path | Open the file a transcript line names (`src/a.rs`, `src/a.rs:42`, `src/a.rs:42:7`, `src/a.rs#L42`) in the file inspector beside the chat, at that line. Only a file inside the workspace opens; a click anywhere else does nothing. Hold `Shift` to select text instead, as with any mouse-aware terminal app. |
 
 Each review key has an `Alt` chord beside its function key, for keyboards that
@@ -72,12 +77,15 @@ chord keeps working, so an override is another way in, not a replacement.
 
 ```toml
 [keys]
-"f2" = "sessions"
+"alt+q" = "sessions"
 "ctrl+q" = "transcript"
 ```
 
 The action names are `cancel`, `quit`, `new`, `sessions`, `transcript`,
-`copy`, `image`, `tools`, `editor`, `help`, `mode`, `workspace`, `focus`,
+`copy`, `image`, `tools`, `editor`, `help`, `mode`, `workspace`, `rail`,
+`rail-files`, `rail-filter`, `dock`, `dock-next`, `dock-previous`, `resize`,
+`tab-next`, `tab-previous`, `tab-close`, `tab-reopen`, `refresh-file`,
+`file-search`, `review`, `focus`,
 `changes`, `scope`, `inspect`, `pin`, `attach`, `maximize`, `checks`,
 `processes`, `stop-process` and `back`. A chord is written the way the
 help overlay spells it: `f1` to `f12`, a single character, or a combination of
@@ -92,7 +100,7 @@ A bad entry stops start-up with a line naming the problem, and `niki doctor`
 reports the same problem as a failed `config` check:
 
 ```text
-keys: "f2": unknown action `teleport`
+keys: "alt+q": unknown action `teleport`
 ```
 
 ## Composer
@@ -260,6 +268,45 @@ show; `Up`/`Down` move the selected row; `F7` opens the inspector, `F8` pins it,
 detail, `F9` puts the selected check in the draft, and `Ctrl+X` stops only the
 selected background process.
 
+Pane sizes are preferences, not measurements: the rail, inspector and
+activity dock keep the sizes you drag or arrow them to, clamped to what the
+current body can show, and widening the terminal restores the preference. The
+palette actions `rail`, `dock`, `dock-next` and `dock-previous` fold and unfold
+the rail and dock and walk the dock's tabs; clicking a pane, a dock tab or a
+rail row focuses and selects it, and `F6` cycles focus to the dock while it is
+open.
+
+The inspector is a tab strip: `Evidence`, `Changes`, `Checks`, `Processes`
+and `Review` always sit there, each document you open adds its own tab (up
+to twenty-four), and a page capture adds `Preview`. The `review` palette
+action opens the summary tab; `/review <path>` still writes it to a file. Switching tabs keeps every view's cursor,
+scroll and search where you left it; closing a document tab keeps it
+reopenable. `tab-next`, `tab-previous`, `tab-close` and `tab-reopen` are the
+palette actions, and `Ctrl+Tab`, `Alt+Left`/`Alt+Right` and `Ctrl+W` are their
+inspector-focused chords. The showing document is stat-checked about once a
+second — an external edit earns its stale line without swapping your text —
+and `refresh-file` reloads the bytes from disk (an atomic replacement or a
+symlink swap is judged against the workspace again). `file-search` types a
+query inside the document:
+printable keys edit it, `Enter` and the arrows walk its matches, `Shift+Tab`
+toggles case, and `Esc` leaves the search marked.
+
+The rail switches between `Sessions` and `Files` with `rail-files`: Sessions
+groups by project root under a heading per root, and Files is a directory
+tree over the workspace index (ignore rules applied, symlinks not followed)
+that opens with `Enter` or a click and folds the same way. `rail-filter`
+types a filter over whichever list is showing — a flat match list in Files —
+and `Enter` or `Esc` finishes it. In a ninety-cell inspector the
+change view pairs old and new lines side by side; narrower it stays unified,
+with the same cursor, pin and attach either way.
+
+Starting sizes live in `[ui.workspace]` (`left_width`,
+`right_width_percent`, `bottom_height`, `max_conversation_width`, `mode`,
+`restore_layout`, `watch_documents`, `max_live_sessions`, `image_protocol`).
+Out-of-range values name their field at startup. `mode = "workspace"` opens
+the workspace at launch; `restore_layout = false` keeps these sizes over a
+saved session view's. A session view still wins when the setting is absent.
+
 The classic layout is the default: the workspace changes nothing until `F5` or
 `/workspace` asks for it, and the composer, its chords and `Ctrl+E` keep their
 meaning in both layouts.
@@ -326,8 +373,9 @@ then a name whose letters appear in order, so `/cmpct` reaches `/compact`.
 | `/receipt` | Show what the draft will send, item by item: each reference it still contains, each image, the pinned revision and a rough estimate of the prompt. `d` removes the selected item; run it from `Ctrl+P` so the draft stays in the composer. |
 | `/recipe` | Keep the composer as a per-workspace exercise. Run it from `Ctrl+P` with the draft in the composer: it saves the draft under its first line with the newest check's command and leaves the draft in place. With an empty composer it lists this workspace's exercises; `/recipe <name>` fills an empty composer and prints the saved command without running it, and `/recipe delete <name>` removes one. `/recipe save <name>` names the exercise explicitly. |
 | `/rename` | Name the current session; with no argument, report the current name. |
-| `/resume` | List saved sessions, or resume one by id or one-based index. A restart puts back the saved selection, pin, inspected pane and scroll, and the resume names the last journaled turn, the newest check and whether the tree changed while Niki was closed. |
+| `/resume` | List saved sessions, or resume one by id or one-based index. A restart puts back the saved selection, pin, inspected pane and scroll, and the resume names the last journaled turn, the newest check and whether the tree changed while Niki was closed. With several sessions live, `/resume` switches views instead: nothing stops, drafts and scrolls stay per session, and an approval waiting in another session is named so it can be answered in its own view. |
 | `/settings` | Change the `[ui]` settings: theme, motion, glyphs and the effects. |
+| `/side` | Open a side session beside this one and switch to it: empty by default, `/side evidence` shares the selected row, hunk, check or file line, and `/side snapshot` copies this conversation. The parent turn keeps running. |
 | `/skills` | List the skills discovery found. |
 | `/status` | Show the running session's model, mode, paths and counts. |
 | `/stop` | Ask one background process to end: `/stop 2` for the id `/ps` printed. A process that already finished says so. |
