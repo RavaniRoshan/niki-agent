@@ -9,7 +9,9 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 
-use niki_update::{HttpFetch, Installation, Outcome, Target, check, current_version, install};
+use niki_update::{HttpFetch, Outcome, Target, check, current_version};
+#[cfg(unix)]
+use niki_update::{Installation, install};
 use semver::Version;
 use sha2::{Digest, Sha256};
 
@@ -136,12 +138,14 @@ fn archive_name() -> String {
 }
 
 /// A file standing in for the running executable.
+#[cfg(unix)]
 fn running(dir: &Path) -> PathBuf {
     let path = dir.join(if cfg!(windows) { "niki.exe" } else { "niki" });
     std::fs::write(&path, b"old binary").expect("write the running binary");
     path
 }
 
+#[cfg(unix)]
 fn plan_install(server: &Server) -> niki_update::Plan {
     let fetch = HttpFetch::new().expect("build the client");
     let target = Target::current().expect("this platform is covered");
