@@ -737,6 +737,11 @@ pub struct App {
     rail_filtering: bool,
     /// When the showing document was last stat-checked for staleness.
     file_check_at: Option<Instant>,
+    /// Document loads in flight, by display path; a newer load for the same
+    /// path replaces the job, so its stale answer can never paint.
+    file_jobs: BTreeMap<String, FileLoad>,
+    /// The newest document-load request number.
+    file_generation: u64,
     /// Whether the run loop's supervisor owns this view among several live
     /// sessions. Supervised, `/resume` switches views instead of reloading
     /// this worker's history, and it works while a turn runs elsewhere.
@@ -764,6 +769,28 @@ struct Evidence {
     /// The edit serial when it was attached, so the receipt can say how old
     /// the evidence is.
     revision: u64,
+}
+
+/// How a finished document load should land: a plain open, or a refresh
+/// whose notice compares against the read it replaces.
+enum RefreshOutcome {
+    Open,
+    Refresh {
+        prior_revision: String,
+        prior_problem: Option<String>,
+    },
+}
+
+/// One document load in flight and how its answer should land.
+struct FileLoad {
+    job: crate::file_view::Job,
+    /// Scroll/search/case to restore on arrival, for a reopen or refresh.
+    preserve: Option<(usize, String, bool)>,
+    /// Whether this load is a refresh (its notice names the outcome).
+    refresh: bool,
+    /// The revision the showing read held, for the refresh notice.
+    prior_revision: String,
+    prior_problem: Option<String>,
 }
 
 /// A splitter resize in flight, by pointer or by keyboard.
@@ -874,6 +901,8 @@ impl App {
             file_search: false,
             rail_filtering: false,
             file_check_at: None,
+            file_jobs: BTreeMap::new(),
+            file_generation: 0,
             supervised: false,
             view_warned: false,
             dismissed_attention: BTreeSet::new(),

@@ -82,7 +82,7 @@ fn clicking_a_path_with_a_line_opens_the_file_there_beside_the_chat() {
     assert!(app.click(column + 2, y), "the click lands on the path");
     assert!(app.workspace_open());
     assert_eq!(app.workspace().focus, Pane::Inspector);
-
+    assert!(app.wait_for_file(std::time::Duration::from_secs(5)));
     let buffer = render(&mut app, 150, 40);
     let screen = text(&buffer);
     assert!(screen.contains("File · src/lib.rs:40"), "{screen}");
@@ -119,7 +119,7 @@ fn open_shows_a_file_from_the_keyboard_and_the_keys_scroll_it() {
     type_text(&mut app, "/open src/lib.rs:5");
     let _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(app.workspace_open());
-
+    assert!(app.wait_for_file(std::time::Duration::from_secs(5)));
     let screen = text(&render(&mut app, 120, 30));
     assert!(screen.contains("File · src/lib.rs:5"), "{screen}");
     assert!(screen.contains("› 5 fn line_5() {}"), "{screen}");
@@ -142,6 +142,7 @@ fn the_wheel_over_the_file_scrolls_the_file() {
     let root = workspace();
     let mut app = app(root.path());
     app.open_file("src/lib.rs", None);
+    assert!(app.wait_for_file(std::time::Duration::from_secs(5)));
     let buffer = render(&mut app, 150, 30);
     let (column, y) = find(&buffer, " 1 fn line_1()");
     app.wheel_at(false, Some((column, y)));
@@ -156,6 +157,7 @@ fn a_file_that_cannot_be_shown_says_why() {
     let mut app = app(root.path());
     type_text(&mut app, "/open ../outside.txt");
     let _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.wait_for_file(std::time::Duration::from_secs(5)));
     let screen = text(&render(&mut app, 120, 30));
     assert!(
         screen.contains("no such file in the workspace")
@@ -172,6 +174,7 @@ fn on_a_narrow_screen_the_file_takes_the_body_and_escape_goes_back() {
     let buffer = render(&mut app, 80, 30);
     let (column, y) = find(&buffer, "src/lib.rs:12");
     assert!(app.click(column, y));
+    assert!(app.wait_for_file(std::time::Duration::from_secs(5)));
     let screen = text(&render(&mut app, 80, 30));
     assert!(screen.contains("12 fn line_12() {}"), "{screen}");
     assert!(
@@ -194,7 +197,7 @@ fn two_documents_live_in_tabs_and_clicking_switches_them() {
     let mut app = app(root.path());
     app.open_file("src/lib.rs", Some(3));
     app.open_file("src/other.rs", None);
-
+    assert!(app.wait_for_file(std::time::Duration::from_secs(5)));
     let buffer = render(&mut app, 220, 35);
     let screen = text(&buffer);
     assert!(
@@ -242,7 +245,7 @@ fn closing_a_document_tab_and_reopening_it_keeps_its_place() {
     let mut app = app(root.path());
     app.open_file("src/lib.rs", None);
     app.open_file("src/other.rs", None);
-
+    assert!(app.wait_for_file(std::time::Duration::from_secs(5)));
     let buffer = render(&mut app, 170, 35);
     let (column, y) = find(&buffer, "other.rs ×");
     // The × is the label's last cell.
@@ -312,9 +315,27 @@ fn the_rail_lists_indexed_files_and_the_filter_narrows_them() {
     assert!(!app.rail_filtering(), "enter finishes the filter");
     // A second Enter on the focused rail opens the selected file.
     let _ = app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.wait_for_file(std::time::Duration::from_secs(5)));
     let screen = text(&render(&mut app, 170, 35));
     assert!(screen.contains("File · src/other.rs"), "{screen}");
     assert!(screen.contains("other_alpha"), "{screen}");
+}
+
+#[test]
+fn a_second_open_supersedes_the_first_load_for_the_same_path() {
+    let root = workspace();
+    let mut app = app(root.path());
+    app.open_file("src/lib.rs", Some(3));
+    app.open_file("src/lib.rs", Some(40));
+    assert!(app.wait_for_file(std::time::Duration::from_secs(5)));
+    let view = app.workspace().file_view.as_ref().expect("document");
+    assert_eq!(view.line, Some(40), "the newest request wins");
+    assert!(!view.loading);
+    let screen = text(&render(&mut app, 150, 35));
+    assert!(
+        screen.contains("›40 fn line_40() {}"),
+        "the settled line is the second request's:\n{screen}"
+    );
 }
 
 #[test]
@@ -322,6 +343,7 @@ fn a_document_refreshes_after_an_external_edit_and_searches_inside() {
     let root = workspace();
     let mut app = app(root.path());
     app.open_file("src/lib.rs", None);
+    assert!(app.wait_for_file(std::time::Duration::from_secs(5)));
     let screen = text(&render(&mut app, 150, 35));
     assert!(screen.contains("fn line_1"), "{screen}");
 
@@ -331,6 +353,7 @@ fn a_document_refreshes_after_an_external_edit_and_searches_inside() {
     std::fs::write(root.path().join("src/lib.rs"), contents).expect("external edit");
 
     assert!(app.refresh_active_file());
+    assert!(app.wait_for_file(std::time::Duration::from_secs(5)));
     let last = app.transcript.rows().last().expect("notice");
     assert!(last.text.contains("reloaded"), "{}", last.text);
     let view = app.workspace().file_view.as_ref().expect("document");

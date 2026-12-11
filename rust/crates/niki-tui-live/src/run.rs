@@ -803,7 +803,11 @@ fn event_loop(screen: &mut Screen, supervisor: &mut SessionSupervisor) -> io::Re
                 changed = true;
             }
             any_pending |= slot.app.diff_pending() || slot.app.takes_running();
-            if slot.app.poll_diff() || slot.app.poll_takes() || slot.app.poll_active_file_stale() {
+            if slot.app.poll_diff()
+                || slot.app.poll_takes()
+                || slot.app.poll_file()
+                || slot.app.poll_active_file_stale()
+            {
                 changed = true;
             }
         }

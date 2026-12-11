@@ -1,7 +1,7 @@
 <!--
   Mirrored from CHANGELOG.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: 492f70497e8747e616c9bd86c47781bd26ce4f256331fde9708c076cff4ee737
+  source-sha256: 8632f5089d7ef4cb9345d4783f9318c4f79ce21f55a194c16d96dc26211cfdc7
 -->
 # Changelog
 
@@ -42,6 +42,10 @@ The product is a single Rust binary, distributed as one archive per platform.
   exactly once. At most `max_live_sessions` run at once, and two
   write-capable sessions on the same root take turns instead of writing at
   the same time.
+- Document tabs load asynchronously: opening or refreshing a file runs on a
+  background thread behind the tab's `loading…` placeholder, a newer open
+  of the same path supersedes the older read, and the showing document is
+  stat-checked about once a second for external edits.
 - Clicking a path in the transcript (`src/a.rs`, `src/a.rs:42`,
   `src/a.rs:42:7`, `src/a.rs#L42`) opens that workspace file in a file
   inspector beside the chat, scrolled to the line and with it marked.

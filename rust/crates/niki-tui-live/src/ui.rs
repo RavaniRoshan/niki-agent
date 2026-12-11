@@ -960,7 +960,12 @@ fn draw_file(frame: &mut Frame, app: &App, inner: Rect) {
         return;
     };
     let mut lines = Vec::new();
-    if let Some(problem) = &view.problem {
+    if view.loading {
+        lines.push(Line::from(Span::styled(
+            "loading\u{2026}",
+            palette.muted_style(),
+        )));
+    } else if let Some(problem) = &view.problem {
         let style = if view.lines.is_empty() {
             palette.error_style()
         } else {

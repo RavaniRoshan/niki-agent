@@ -1933,6 +1933,7 @@ mod tests {
             case_sensitive: false,
             search_matches: Vec::new(),
             search_current: None,
+            loading: false,
         }
     }
 

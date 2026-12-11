@@ -48,6 +48,8 @@ pub struct FileView {
     pub search_matches: Vec<usize>,
     /// Which match `line` currently points at, when a search jump landed.
     pub search_current: Option<usize>,
+    /// Whether this view is the placeholder of a load still in flight.
+    pub loading: bool,
 }
 
 impl FileView {
@@ -66,6 +68,7 @@ impl FileView {
             case_sensitive: false,
             search_matches: Vec::new(),
             search_current: None,
+            loading: false,
         }
     }
 
@@ -297,6 +300,7 @@ pub fn load(root: &Path, raw: &str, line: Option<usize>) -> FileView {
         case_sensitive: false,
         search_matches: Vec::new(),
         search_current: None,
+        loading: false,
     }
 }
 
@@ -308,6 +312,51 @@ fn stat_signature(metadata: &std::fs::Metadata) -> String {
         .and_then(|modified| modified.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |duration| duration.as_nanos());
     format!("{}:{nanos}", metadata.len())
+}
+
+/// The placeholder a tab shows while its first read is still in flight.
+///
+/// It carries the display path the finished view will have, so the tab and
+/// title are stable from the moment the open is asked for.
+#[must_use]
+pub fn loading_view(root: &Path, raw: &str, line: Option<usize>) -> FileView {
+    let mut view = FileView::problem(display_path(root, raw), line, "loading\\u{2026}");
+    view.loading = true;
+    view
+}
+
+/// A file load running on its own thread.
+///
+/// Dropping the job abandons the answer; the thread finishes its bounded
+/// read and its send fails. The generation names the newest request for a
+/// path, so a superseded answer is dropped rather than painted over a
+/// fresher read.
+#[derive(Debug)]
+pub struct Job {
+    receiver: std::sync::mpsc::Receiver<FileView>,
+    /// The request number this load answers.
+    pub generation: u64,
+}
+
+impl Job {
+    /// Apply the answer without blocking, when it has arrived.
+    #[must_use]
+    pub fn try_recv(&self) -> Option<FileView> {
+        self.receiver.try_recv().ok()
+    }
+}
+
+/// Start loading `raw` under `root` on a thread of its own.
+#[must_use]
+pub fn spawn(generation: u64, root: PathBuf, raw: String, line: Option<usize>) -> Job {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(load(&root, &raw, line));
+    });
+    Job {
+        receiver,
+        generation,
+    }
 }
 
 /// `raw` relative to `root` when it lies inside it, else as given.

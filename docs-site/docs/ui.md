@@ -1,7 +1,7 @@
 <!--
   Mirrored from docs/niki/UI.md by docs-site/scripts/sync-docs.mjs.
   Do not edit this copy: edit the source file and run `npm run sync`.
-  source-sha256: d3dc633c283beddee34d1494be5e775496472187f532293611b6225078a6ea8e
+  source-sha256: 066b73d767adb0b497283abad7071e87d297f8df7f3453b04eb9d955867a2f71
 -->
 # Niki Agent — the interface
 
@@ -179,9 +179,12 @@ included; opening more evicts the oldest document. Switching tabs never
 disturbs another tab's cursor, scroll or search, and a stream arriving
 elsewhere never pulls the showing tab away.
 
-A document tab is read once when it opens, inside the workspace boundary,
-capped at 2 MiB. The screen stat-checks the showing document about once a
-second (a metadata poll, never a re-read): an external edit, a deletion or a
+A document tab loads in the background when it opens — the tab shows
+`loading…` by its path until the first read lands, and a second open of the
+same path supersedes the first read rather than racing it — inside the
+workspace boundary, capped at 2 MiB. The screen stat-checks the showing
+document about once a second (a metadata poll, never a re-read): an external
+edit, a deletion or a
 symlink swap earns the stale line without touching the text under the reader,
 and `refresh-file` reloads it through the same boundary check, keeping the
 scroll, the named line and the search. `file-search` searches inside the

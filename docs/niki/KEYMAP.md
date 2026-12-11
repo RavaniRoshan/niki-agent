@@ -278,9 +278,11 @@ action opens the summary tab; `/review <path>` still writes it to a file. Switch
 scroll and search where you left it; closing a document tab keeps it
 reopenable. `tab-next`, `tab-previous`, `tab-close` and `tab-reopen` are the
 palette actions, and `Ctrl+Tab`, `Alt+Left`/`Alt+Right` and `Ctrl+W` are their
-inspector-focused chords. The showing document is stat-checked about once a
-second — an external edit earns its stale line without swapping your text —
-and `refresh-file` reloads the bytes from disk (an atomic replacement or a
+inspector-focused chords. Documents load in the background (a superseded
+load for the same path is dropped, never painted), and the showing document
+is stat-checked about once a second — an external edit earns its stale line
+without swapping your text — while `refresh-file` reloads the bytes from
+disk in the background (an atomic replacement or a
 symlink swap is judged against the workspace again). `file-search` types a
 query inside the document:
 printable keys edit it, `Enter` and the arrows walk its matches, `Shift+Tab`
